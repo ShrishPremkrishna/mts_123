@@ -8,6 +8,11 @@ tags: [cs123, workflow]
 `pupper-foundation` preserves the earlier engineering checkout. Consult the
 selected release record for what has actually run on the robot.
 
+For current **Pupper FC** work, the active integration checkout on this machine is
+`/Users/shrish/workspace/cs123` (`main`). Run its session-status command and read its
+project brief. This preserved checkout's November 4 checkpoint is historical and
+must not assign current FC work; do not restart its old Lab 6/R6 next actions.
+
 ## Start with current state
 
 Run `python3 foundation/scripts/session_status.py` from the checkout. It works
