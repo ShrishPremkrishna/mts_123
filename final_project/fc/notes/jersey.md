@@ -53,8 +53,37 @@ lime range.
 No pose → no observation (the robot goes stale and stops, as with a covered tag): the "cover it, it stops" demo
 beat still works by covering the plate.
 
-## First floor test (operator)
+## Handoff (Nov 25): parked, not merged
 
-1. Lime band on the plate. `ctl set eye_marker=both`. Alt-click the band, Alt+Shift-click the blue.
-2. A few pushes. Pass: jersey seen ≥ tag seen, heading error p95 ≤ 5°, 0 flips (error > 90°). Apply the suggested offsets.
-3. Cover the tag with blue, `eye_marker=jersey`, repeat; cover the plate by hand: robot stops.
+Work is on branch `claude/pupper-fc-vision-localization-df6bff` (worktree
+`.claude/worktrees/pupper-fc-vision-localization-df6bff`), one commit on top of `fc-v1` 7cd07fd. Not merged; the app
+running from the main checkout does not have it. Default `eye_marker` = `tag`, so merging changes nothing on the
+floor until the marker is switched. Tests: `.venv-fc/bin/python -m pytest -q fc/tests fc/robot/tests` (443 passed).
+
+**Before the floor (no robot):**
+1. Merge: in the main checkout, `git merge claude/pupper-fc-vision-localization-df6bff` (resolve if `fc-v1` moved;
+   the touched shared files are `eye.py`, `app.py`, `ctl.py`, `ui/index.html`). Rerun the tests.
+2. Optional rehearsal: `python -m fc.app --source camera --video synthetic --no-link --dry-run-ops`, then
+   `python -m fc.ctl set eye_marker=both` and `python -m fc.ctl jerseycal --show`: blue jersey seen ~1.0, yaw error p95 < 5°.
+3. Buy or cut matte lime that leans green (not neon yellow). Optional: with the app running live,
+   `python -m fc.tools.jersey_colors http://127.0.0.1:8800/view.jpg` with the swatch on the field: lime should stay near 0 big blobs.
+
+**On the floor (robot on the stand or standing, app restarted after the merge):**
+1. Tape the lime band across the front edge of the blue plate (full width, ~4-5 cm, flat, tag uncovered). Measure
+   the distance from the centre of the remaining blue to the band centre; `ctl set eye_jersey_front_m=<m>` (~0.06).
+2. `ctl set eye_marker=both`. On `/ops`, Alt-click the lime band, Alt+Shift-click the blue (saved to
+   `config/jersey_colors.json`). `/frame.jpg` draws a white line from the blue centre to a green dot on the band.
+3. `ctl jerseycal --show` with the robot still, then a few `push_ball` runs (the tag still drives). Each summary has
+   a `jersey (both)` line.
+4. **Pass:** jersey seen ≥ tag seen, heading error p95 ≤ 5°, position error p95 ≤ 3 cm, 0 flips. Then
+   `ctl set eye_jersey_yaw_offset_deg=<suggest> eye_jersey_offset_x=<suggest>`; keep them in params.json or a preset.
+5. Tag-free: cover the tag with blue card, `ctl set eye_marker=jersey`, repeat the pushes; cover the whole plate by
+   hand mid-run: the robot must stop (stale pose), as with a covered tag.
+
+**If it fails:** `jersey seen` low → recalibrate colours (Alt-clicks), check glare on the tape, check
+`eye_jersey_front_m`. Flips or no heading → a second lime or blue blob near the plate (look at `/frame.jpg`); the
+face screen is handled by the biggest-patch rule. Back to the tag any time: `ctl set eye_marker=tag`.
+
+**Open:** robot 2's team colour (red fights the carpet stripes; try swatches); two robots touching may share a
+front band (not handled; one robot only so far); the printable plate template was not made (not needed for this
+test); the `seen_frac` run metric counts poses under 1 s old, so it overstates per-frame detection for tag and jersey alike.
