@@ -60,6 +60,10 @@ PARAM_FALLBACKS = {
     "eye_tag_offset_x": 0.065,  # robot tag centre ahead of body centre, m
     "eye_yaw_offset_deg": 0.0,  # add if the tag top does not point at the nose (Tej used -180)
     "eye_latency_s": 0.12,      # glass-to-python delay
+    "eye_marker": "tag",        # robot pose from: tag | jersey (colour plate, fc/notes/jersey.md) | both (tag drives, jersey compared)
+    "eye_jersey_front_m": 0.09,  # jersey: back-patch centre -> front-band centre, m (measure the plate)
+    "eye_jersey_offset_x": 0.0,  # jersey: body centre ahead of the back-patch centre, m (both mode suggests it)
+    "eye_jersey_yaw_offset_deg": 0.0,  # jersey: added to the back->front heading (both mode suggests it)
     **FLOW_DEFAULTS,            # Play screen match flow (see play.py)
     "restart_mode": "ball_rest",  # after a goal: resume when the ball rests anywhere | walk to kickoff spots
     "record": 1,                # camera source: write each run's overhead video to <run>/overhead.mp4
@@ -79,6 +83,7 @@ LIMITS = {
     "deadman_vx": (0.03, 0.2), "deadman_drive_s": (0.5, 5.0), "deadman_mute_s": (0.5, 5.0),
     "eye_floor_size": (0.03, 0.5), "eye_tag_height": (0.0, 0.5),
     "eye_tag_offset_x": (-0.3, 0.3), "eye_yaw_offset_deg": (-360, 360), "eye_latency_s": (0.0, 1.0),
+    "eye_jersey_front_m": (0.03, 0.3), "eye_jersey_offset_x": (-0.3, 0.3), "eye_jersey_yaw_offset_deg": (-360, 360),
     "k_turn": (0.0, 6.0), "k_vy": (0.0, 5.0), "search_wz": (0.0, 2.0), "predict_self": (0, 1),
     "yaw_learn": (0, 1), "yaw_learn_rate": (0.0, 0.2), "act_lag_s": (0.0, 1.0),
 }
@@ -89,7 +94,8 @@ LIMITS.update(FLOW_LIMITS, record=(0, 1), rec_fps=(2, 30))
 LIMITS.update(shot_vmin=(0.05, 3.0), shot_horizon_s=(0.5, 10.0), shot_mouth_margin=(0.0, 0.5), shot_end_s=(0.1, 2.0),
               ball_decel=(0.0, 3.0))
 CHOICES = {"role_mode": ["auto", "attack", "defend"], "contact_mode": ["push", "headbutt"],
-           "ball_lost": ["hold", "search"], "goalie_style": ["sideways", "facing"], "restart_mode": RESTART_MODES}
+           "ball_lost": ["hold", "search"], "goalie_style": ["sideways", "facing"], "restart_mode": RESTART_MODES,
+           "eye_marker": ["tag", "jersey", "both"]}
 TESTS = ["drive", "goto", "step", "deadman", "push_ball", "goalie", "match", "sim_eval"]
 ONE_ROBOT_TESTS = {"drive", "goto", "step", "deadman", "push_ball", "goalie"}
 BRAIN_MODES = {"play", "goto", "push_ball", "goalie", "match"}
@@ -529,6 +535,7 @@ class App:
         self.field_json = (self.field.length, self.field.width)
         self.field_source = "field.json"
         self.ball_color_path = CONFIG / "ball_color.json"
+        self.jersey_color_path = CONFIG / "jersey_colors.json"
         self.all_robots, cfg_udp = load_robot_config()
         self.udp_hosts = {**cfg_udp, **(udp_hosts or {})}
         ids = robot_ids or [r.id for r in self.all_robots]
@@ -943,6 +950,35 @@ class App:
         except (ValueError, TypeError) as e:
             return {"ok": False, "error": str(e)}
 
+    def jerseycal(self, body: dict) -> dict:
+        """Jersey plate colour on the live frame. body: {part: front|team, x, y} pixel or {u, v}
+        0..1 of the frame, optional robot (team colour of that robot) and k; {show: true} reports
+        the colours, marker and jersey-vs-tag stats. Applied live, saved to config/jersey_colors.json."""
+        if self.eye is None:
+            return {"ok": False, "error": "no camera (sim source)"}
+        try:
+            if body.get("show"):
+                return {"ok": True, "marker": self.eye.marker(), "colors": self.eye.jersey_colors,
+                        "jersey": self.eye.jersey.report(), "saved": str(self.jersey_color_path)}
+            x, y = body.get("x"), body.get("y")
+            if body.get("u") is not None and body.get("v") is not None:
+                frame, _ = self.eye.frame()
+                if frame is None:
+                    raise ValueError("no camera frame yet")
+                x, y = float(body["u"]) * frame.shape[1], float(body["v"]) * frame.shape[0]
+            if x is None or y is None:
+                raise ValueError("jerseycal needs the pixel: x, y (or u, v)")
+            res = self.eye.jersey_calibrate(str(body.get("part", "")), float(x), float(y), body.get("robot"),
+                                            float(body.get("k", 3.0)))
+            from . import jersey
+            jersey.save_colors(self.jersey_color_path, res.pop("all"), saved=time.strftime("%Y-%m-%d %H:%M:%S"))
+            res["saved"] = str(self.jersey_color_path)
+            self.say(f"jersey {res['part']}{' (' + res['team'] + ')' if res['team'] else ''} colour set at "
+                     f"{res['u']:.0f},{res['v']:.0f}: {res['colors']}")
+            return {"ok": True, **res}
+        except (ValueError, TypeError) as e:
+            return {"ok": False, "error": str(e)}
+
     def _goal_events(self, world: World | None, now: float) -> list[str]:
         """Teams that scored since last tick."""
         if self.sim is not None:
@@ -1125,6 +1161,8 @@ class App:
                          for rid, st in lstat.items()}}
         self.run = RunLog(name, dict(self.params), meta, root=self.runs_root)
         self.metrics = Metrics([r.id for r in self.active], time.monotonic(), self.loop_stats["overruns"], lstat)
+        if getattr(self.eye, "jersey", None) is not None:
+            self.eye.jersey.reset()   # jersey-vs-tag stats cover this run only
         self.test["run_dir"] = str(self.run.dir)
         if self.eye is not None and self.params.get("record"):
             self.recorder = Recorder(self.run.dir / "overhead.mp4", self.eye.frame, fps=float(self.params["rec_fps"]))
@@ -1151,6 +1189,8 @@ class App:
         if not t:
             return
         m = metrics.summary(time.monotonic(), self.loop_stats["overruns"], self.link_status()) if metrics else None
+        if getattr(self.eye, "jersey", None) is not None and self.eye.marker() != "tag":
+            summary["jersey"] = {"marker": self.eye.marker(), **self.eye.jersey.report()}
         summary = clean({"result": result, "robot": t.get("robot"), "preset": self.preset_name, **summary,
                          "metrics": m})
         self.last_summary = {"run": run.dir.name if run else None, **summary}
@@ -1808,7 +1848,8 @@ def make_handler(app: App):
             except ValueError as e:
                 return self._json({"ok": False, "error": f"bad JSON: {e}"}, 400)
             route = {"/action": app.action, "/params": app.set_params, "/robot": app.robot_op,
-                     "/preset": app.preset, "/ballcal": app.ballcal}.get(self.path)
+                     "/preset": app.preset, "/ballcal": app.ballcal,
+                     "/jerseycal": app.jerseycal}.get(self.path)
             if route is None:
                 return self._json({"ok": False, "error": "not found"}, 404)
             res = route(body)

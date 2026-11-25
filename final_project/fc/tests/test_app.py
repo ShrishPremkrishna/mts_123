@@ -1,4 +1,5 @@
 """App endpoints in-process with the sim source, plus runlog and param validation."""
+import importlib.util
 import json
 import time
 import urllib.error
@@ -1006,3 +1007,36 @@ def test_camera_paused_is_logged_and_bannered(server):
     msgs = [e["msg"] for e in app.events]
     assert sum("CAMERA PAUSED" in m for m in msgs) == 1 and "camera picture moving again" in msgs
     assert banners[0]["kind"] == "camera" and "CAMERA PAUSED" in banners[0]["text"]
+
+
+# ---- jersey plate (fc/notes/jersey.md) on the synthetic camera -----------------------------------
+@pytest.mark.skipif(importlib.util.find_spec("cv2") is None, reason="needs OpenCV (.venv-fc)")
+def test_jersey_marker_calibration_and_summary(tmp_path):
+    app = App("camera", video="synthetic", no_link=True, dry_run_ops=True, runs_root=tmp_path / "runs",
+              presets_dir=tmp_path / "presets")
+    app.jersey_color_path = tmp_path / "jersey_colors.json"
+    app.start()
+    try:
+        assert app.jerseycal({"show": True})["marker"] == "tag"
+        assert app.set_params({"eye_marker": "both"})["ok"]
+        assert not app.set_params({"eye_marker": "plate"})["ok"]
+        assert wait(lambda: app.eye.jersey.report().get("blue", {}).get("both", 0) > 5, 20), app.eye.message
+        js = app.eye.jersey.last["blue"]
+        res = app.jerseycal({"part": "front", "x": js.front_uv[0], "y": js.front_uv[1]})
+        assert res["ok"] and res["part"] == "front", res
+        res = app.jerseycal({"part": "team", "x": js.back_uv[0] + 3, "y": js.back_uv[1], "robot": "blue"})
+        assert res["ok"] and res["team"] == "blue", res
+        saved = json.loads(app.jersey_color_path.read_text())
+        assert saved["front"] == app.eye.jersey_colors["front"] and "blue" in saved["teams"]
+        assert not app.jerseycal({"part": "nose", "x": 1, "y": 1})["ok"]
+        n0 = app.eye.jersey.report()["blue"]["jersey_frac"]
+        with app.lock:
+            assert app.action({"action": "test", "test": "drive", "robot": "blue"})["ok"]
+        assert wait(lambda: app.eye.jersey.report().get("blue", {}).get("both", 0) > 5, 20)   # still seen after calibration
+        app.stop()
+        assert wait(lambda: app.last_summary is not None, 3)
+        j = app.last_summary["jersey"]
+        assert j["marker"] == "both" and j["blue"]["flips"] == 0 and j["blue"]["yaw_err_deg_p95"] < 5, j
+        assert n0 > 0.8
+    finally:
+        app.close()

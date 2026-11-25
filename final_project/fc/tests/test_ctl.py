@@ -600,3 +600,15 @@ def test_rollcal_live_against_sim_app(live, capsys, monkeypatch):
     fitted = float(out.split("ROLLCAL ball_decel ")[1].split()[0])
     assert abs(fitted - app.params["sim_ball_decel"]) < 0.08, out
     th.join(5)
+
+
+def test_fmt_summary_shows_jersey_vs_tag():
+    s = {**STEP, "jersey": {"marker": "both", "blue": {
+        "frames": 300, "tag_frac": 0.95, "jersey_frac": 0.99, "both": 280, "pos_err_cm_p50": 0.8,
+        "pos_err_cm_p95": 2.1, "yaw_err_deg_p50": 1.2, "yaw_err_deg_p95": 3.9, "flips": 0,
+        "suggest": {"eye_jersey_yaw_offset_deg": 6.5, "eye_jersey_offset_x": -0.021}}}}
+    lines = ctl.fmt_summary(s)
+    j = next(x for x in lines if x.startswith("jersey (both) blue:"))
+    assert "jersey seen 0.99" in j and "yaw err 1.2/3.9 deg" in j and "eye_jersey_yaw_offset_deg=6.5" in j
+    assert len(lines) <= 7
+    assert ctl.fmt_jersey({}) == ["no jersey stats (eye_marker tag, or no frames yet)"]

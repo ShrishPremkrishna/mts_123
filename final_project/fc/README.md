@@ -21,6 +21,7 @@ python -m fc.ctl test step vx=0.2 --wait           # also ready/down/estop/pi/pr
 python -m fc.ctl batch fc/sessions/S1.batch        # first floor session (RUNBOOK) as one batch; pauses wait for Enter
 python -m fc.ctl rollcal --apply                   # roll the ball a few times: fits ball_decel (brain prediction), sets it live
 python -m fc.ctl ballcal [X Y]                     # ball colour from the ball (or pixel X Y); --show; also Shift-click on /ops
+python -m fc.ctl jerseycal front|team X Y          # jersey plate colour (fc/notes/jersey.md); --show; also Alt(+Shift)-click on /ops
 ```
 
 Flags: `--port 8800`, `--host <LAN IP>` (UI from another device; default 127.0.0.1), `--camera NAME|INDEX`,

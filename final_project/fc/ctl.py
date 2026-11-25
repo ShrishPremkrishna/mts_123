@@ -21,6 +21,10 @@
     ballcal [X Y] [--k K] | --show          ball HSV range from the live frame: at pixel X Y, else the most
                                             saturated compact blob in the field; applied live, saved to
                                             fc/config/ball_color.json. --show: current range + candidates
+    jerseycal front|team X Y [--robot R] | --show   jersey plate colour (fc/notes/jersey.md) at pixel X Y of
+                                            the live frame: the lime front band, or the robot's team patch;
+                                            applied live, saved to fc/config/jersey_colors.json. --show:
+                                            colours, eye_marker and jersey-vs-tag error (eye_marker both)
     rollcal [--secs S] [--apply]            roll the ball across the field a few times (no robot near it):
                                             fits the rolling deceleration and prints the ball_decel to set
                                             (--apply sets it live; keep it with a preset save)
@@ -248,6 +252,9 @@ def fmt_summary(s: dict | None, run: str | None = None, run_dir: str | None = No
         who = []
     for rid in who[:2]:
         lines.append(robot_line(rid, robots[rid]))
+    js = s.get("jersey") or {}
+    if js:
+        lines += [f"jersey ({js.get('marker')}) " + x for x in fmt_jersey({k: v for k, v in js.items() if k in who[:2]})]
     probs = []
     for key in ("estop", "imu", "hold", "error"):
         if s.get(key):
@@ -893,6 +900,39 @@ def cmd_ballcal(c: Client, a) -> None:
     say(*fmt_ballcal(need_ok(c.post("/ballcal", body), "ballcal")))
 
 
+def fmt_jersey(rep: dict) -> list[str]:
+    """jersey-vs-tag report lines (Eye jersey.report())."""
+    out = []
+    for rid, r in (rep or {}).items():
+        if not isinstance(r, dict):
+            continue
+        line = (f"{rid}: {r.get('frames')} frames, tag seen {num(r.get('tag_frac'))}, jersey seen {num(r.get('jersey_frac'))}"
+                f", both {r.get('both')}")
+        if r.get("both"):
+            line += (f" | pos err p50/p95 {num(r.get('pos_err_cm_p50'))}/{num(r.get('pos_err_cm_p95'))} cm"
+                     f", yaw err {num(r.get('yaw_err_deg_p50'))}/{num(r.get('yaw_err_deg_p95'))} deg, flips {r.get('flips')}"
+                     f" | suggest {' '.join(f'{k}={v}' for k, v in (r.get('suggest') or {}).items())}")
+        out.append(line)
+    return out or ["no jersey stats (eye_marker tag, or no frames yet)"]
+
+
+def cmd_jerseycal(c: Client, a) -> None:
+    if a.show:
+        res = need_ok(c.post("/jerseycal", {"show": True}), "jerseycal")
+        cols = res.get("colors") or {}
+        rng = lambda rs: " ".join(f"[{x['lo']}..{x['hi']}]" for x in rs or [])   # noqa: E731
+        say(f"eye_marker {res.get('marker')} · front {rng(cols.get('front'))}",
+            *[f"team {t}: {rng(v)}" for t, v in (cols.get("teams") or {}).items()], *fmt_jersey(res.get("jersey")))
+        return
+    if a.part not in ("front", "team") or len(a.xy) != 2:
+        raise Usage("jerseycal front|team X Y (pixels of the live frame) [--robot R], or jerseycal --show")
+    body = {"part": a.part, "x": a.xy[0], "y": a.xy[1], "k": a.k, **({"robot": a.robot} if a.robot else {})}
+    res = need_ok(c.post("/jerseycal", body), "jerseycal")
+    say(f"jersey {res['part']}{' (team ' + res['team'] + ')' if res.get('team') else ''} colour from pixel "
+        f"({num(res.get('u'), 0)},{num(res.get('v'), 0)}) r {num(res.get('r_px'), 0)}px, {res.get('n_pixels')} px: "
+        + " ".join(f"[{x['lo']}..{x['hi']}]" for x in res.get("colors") or []) + f" -> applied live, saved {res.get('saved')}")
+
+
 ROLLCAL_POLL_S = 0.5
 
 
@@ -1016,6 +1056,13 @@ def build_parser() -> Parser:
     p.add_argument("--k", type=float, default=3.0)
     p.add_argument("--show", action="store_true")
     p.set_defaults(fn=cmd_ballcal)
+    p = sub.add_parser("jerseycal")
+    p.add_argument("part", nargs="?", default="", help="front | team")
+    p.add_argument("xy", nargs="*", type=float)
+    p.add_argument("--robot", default=None)
+    p.add_argument("--k", type=float, default=3.0)
+    p.add_argument("--show", action="store_true")
+    p.set_defaults(fn=cmd_jerseycal)
     p = sub.add_parser("rollcal")
     p.add_argument("--secs", type=float, default=40.0, help="collect this long (default 40)")
     p.add_argument("--rolls", type=int, default=4, help="ask for this many rolls")

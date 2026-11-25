@@ -34,7 +34,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import ballcal
+from . import ballcal, jersey
 from .ballvel import BallVelocity, fit_decel  # noqa: F401 - fit_decel re-exported
 from .core import CONFIG, Ball, Field, Pose, RobotCfg, RobotObs, World, wrap
 
@@ -179,8 +179,38 @@ class SyntheticSource:
         t = time.monotonic()
         robots, ball = self.poses(t - self.t0)
         frame = self.arena.render(robots, ball)
+        self._draw_jerseys(frame, robots)
         self.truth = {"t": t, "robots": robots, "ball": ball}
         return frame, t
+
+    JERSEY_BGR = {"blue": (200, 90, 30), "red": (30, 20, 210), "front": (40, 230, 160)}
+    JERSEY_FRONT_M = 0.10   # back-patch centre -> lime band centre on the synthetic plate
+
+    def _draw_jerseys(self, frame, robots: dict) -> None:
+        """Jersey plate at tag height around each tag: a team-colour ring (tag + quiet zone left
+        visible, as on the real blue plate) and a lime band at the front (fc/notes/jersey.md)."""
+        cv2, np = _fieldcam()
+        team = {r.id: r.team for r in self.robots}
+        for name, (x, y, yaw) in robots.items():
+            rc = self.arena.cfg["robots"][name]
+            c, s = math.cos(yaw), math.sin(yaw)
+            centre = np.array([x, y]) + rc["tag_offset"][0] * np.array([c, s])
+
+            def quad(fwd0, fwd1, half_w, yaw_=yaw):
+                c_, s_ = math.cos(yaw_), math.sin(yaw_)
+                f, l = np.array([c_, s_]), np.array([-s_, c_])
+                pts = [centre + fwd1 * f + half_w * l, centre + fwd1 * f - half_w * l,
+                       centre + fwd0 * f - half_w * l, centre + fwd0 * f + half_w * l]
+                px = self.arena.cam.project(np.array([[p[0], p[1], rc["tag_height"]] for p in pts]))
+                return np.int32(np.round(np.asarray(px).reshape(-1, 2)))
+            half_tag = 0.75 * self.arena.robot_tag_size
+            over = frame.copy()
+            cv2.fillConvexPoly(over, quad(-0.08, 0.08, 0.07), self.JERSEY_BGR.get(team.get(name), (128, 128, 128)))
+            cv2.fillConvexPoly(over, quad(0.08, 0.12, 0.06), self.JERSEY_BGR["front"])
+            keep = np.zeros(frame.shape[:2], np.uint8)
+            cv2.fillConvexPoly(keep, quad(-half_tag, half_tag, half_tag, yaw - rc["yaw_offset"]), 255)
+            over[keep > 0] = frame[keep > 0]
+            frame[:] = over
 
     def close(self):
         pass
@@ -189,7 +219,8 @@ class SyntheticSource:
 # ---------------------------------------------------------------------------------------
 class Eye:
     def __init__(self, field: Field, robots: list[RobotCfg], params: dict, source="phone",
-                 width: int = 1920, height: int = 1080, ball_color_path: Path | None = CONFIG / "ball_color.json"):
+                 width: int = 1920, height: int = 1080, ball_color_path: Path | None = CONFIG / "ball_color.json",
+                 jersey_color_path: Path | None = CONFIG / "jersey_colors.json"):
         cv2, np = _fieldcam()
         from fieldcam.config import load_config, set_field_size
         self.cv2, self.np = cv2, np
@@ -214,6 +245,9 @@ class Eye:
             "yaw_offset": mount["yaw_offset"],
         } for r in robots}
         self.cfg = cfg
+        self.jersey_color_path = jersey_color_path
+        self.jersey_colors = jersey.load_colors(jersey_color_path)
+        self.jersey = jersey.Tracker(self.jersey_colors, width)   # used when eye_marker is jersey / both
         self._lock = threading.Lock()
         self._world: World | None = None
         self._jpeg: bytes | None = None
@@ -256,12 +290,21 @@ class Eye:
     def mount(self) -> dict:
         """Tag mount knobs, read from the live params dict on every frame so UI edits apply at
         once. The synthetic renderer has its own fixed geometry."""
-        if self.synthetic:
-            return {"floor_size": 0.15, "tag_height": 0.18, "tag_offset_x": 0.0, "yaw_offset": 0.0}
         p = self.params
+        if self.synthetic:
+            return {"floor_size": 0.15, "tag_height": 0.18, "tag_offset_x": 0.0, "yaw_offset": 0.0,
+                    "jersey_front_m": SyntheticSource.JERSEY_FRONT_M, "jersey_offset_x": 0.0, "jersey_yaw_offset": 0.0}
         return {"floor_size": float(p.get("eye_floor_size", 0.15875)), "tag_height": float(p.get("eye_tag_height", 0.24)),
                 "tag_offset_x": float(p.get("eye_tag_offset_x", 0.065)),
-                "yaw_offset": math.radians(float(p.get("eye_yaw_offset_deg", 0.0)))}
+                "yaw_offset": math.radians(float(p.get("eye_yaw_offset_deg", 0.0))),
+                "jersey_front_m": float(p.get("eye_jersey_front_m", 0.09)),
+                "jersey_offset_x": float(p.get("eye_jersey_offset_x", 0.0)),
+                "jersey_yaw_offset": math.radians(float(p.get("eye_jersey_yaw_offset_deg", 0.0)))}
+
+    def marker(self) -> str:
+        """eye_marker: "tag" (default), "jersey" (plate only), "both" (tag drives; jersey compared)."""
+        m = str(self.params.get("eye_marker", "tag"))
+        return m if m in ("tag", "jersey", "both") else "tag"
 
     def _apply_floor_size(self, size: float) -> None:
         """A changed corner-tag size changes the whole calibration: recalibrate."""
@@ -287,6 +330,7 @@ class Eye:
         self.src = self._open_source()
         pipeline.CALIBRATION_DRIFT_LIMIT_PX = 8.0 * self.src.width / 896.0
         self.perc = Perception(self.cfg, self.src.width, self.src.height)
+        self.jersey.px = self.src.width / 1920.0
         self._install_tracking()
         self.message = f"{self.src.width}x{self.src.height}, calibrating from corner tags 0-3"
 
@@ -411,7 +455,8 @@ class Eye:
                 tags = self._scan_det.detect(gray)
                 with self._seed_lock:
                     seen = {tid: s[2] for tid, s in self._seeds.items()}
-                lost = {tid for tid in self._robot_tags - tags.keys() if t_recv - seen.get(tid, -1e9) > DEEP_AFTER_S}
+                lost = {tid for tid in self._robot_tags - tags.keys() if t_recv - seen.get(tid, -1e9) > DEEP_AFTER_S
+                        and self.marker() != "jersey"}
                 now = time.monotonic()
                 if lost and now >= next_deep:
                     next_deep = now + DEEP_PERIOD_S
@@ -570,12 +615,17 @@ class Eye:
                 self.message = f"calibration lost: {perc.calibration_reason}"
             return None
         cam, tags = perc.cam, perc.debug.get("tags", {})
+        marker = self.marker()
+        tag_poses = {}
         for rid, rc in perc.cfg["robots"].items():
             tag = tags.get(rc["tag_id"])
             if tag is None:
                 continue
-            x, y, yaw = self.tag_pose(cam.pixel_to_plane(tag, mount["tag_height"]), mount)
-            self._last[rid] = RobotObs(rid, Pose(x, y, yaw), t_cap)
+            tag_poses[rid] = self.tag_pose(cam.pixel_to_plane(tag, mount["tag_height"]), mount)
+            if marker != "jersey":
+                self._last[rid] = RobotObs(rid, Pose(*tag_poses[rid]), t_cap)
+        if marker != "tag":
+            self._jersey_poses(frame, cam, mount, marker, tag_poses, t_cap)
         robots = {k: v for k, v in self._last.items() if t_cap - v.t < KEEP_ROBOT_S}
         ball = None
         px = perc.debug.get("ball_px")
@@ -588,6 +638,23 @@ class Eye:
         if self._ball is not None and t_cap - self._ball.t < KEEP_ROBOT_S:
             ball = self._ball
         return World(now, ball, robots)
+
+    def _jersey_poses(self, frame, cam, mount: dict, marker: str, tag_poses: dict, t_cap: float) -> None:
+        """Jersey plates (fc/jersey.py): "jersey" -> they are the robots' poses; "both" -> each is
+        compared with the tag pose of the same frame (status()["jersey"], run summary)."""
+        t0 = time.perf_counter()
+        h = mount["tag_height"]
+        teams = {r.id: r.team for r in self.robots if r.id in self.perc.cfg["robots"]}
+        seen = self.jersey.observe(frame, lambda uv: cam.pixel_to_plane(uv, h), self.perc.roi_mask, teams,
+                                   mount["jersey_front_m"], t_cap)
+        for rid in teams:
+            s = seen.get(rid)
+            jp = jersey.pose(s, mount["jersey_offset_x"], mount["jersey_yaw_offset"]) if s else None
+            if marker == "both":
+                self.jersey.compare(rid, tag_poses.get(rid), s, jp)
+            elif jp is not None:
+                self._last[rid] = RobotObs(rid, Pose(*jp), t_cap)
+        self._add("jersey", t0)
 
     @staticmethod
     def tag_pose(c, mount: dict) -> tuple[float, float, float]:
@@ -604,6 +671,13 @@ class Eye:
             out = self.perc.draw(frame, self._state) if getattr(self, "_state", None) else frame.copy()
         except Exception:  # noqa: BLE001 - drawing must never stop perception
             out = frame.copy()
+        if self.marker() != "tag":
+            for rid, js in self.jersey.last.items():
+                b, f = tuple(int(round(v)) for v in js.back_uv), tuple(int(round(v)) for v in js.front_uv)
+                cv2.line(out, b, f, (255, 255, 255), 3)
+                cv2.circle(out, b, 9, (255, 255, 255), 2)
+                cv2.circle(out, f, 6, (0, 255, 0), -1)
+                cv2.putText(out, f"{rid} jersey", (b[0] + 12, b[1] + 28), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 255), 2)
         cv2.putText(out, self.message[:110], (20, out.shape[0] - 20), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 255), 2)
         scale = 1280 / out.shape[1]
         if scale < 1:
@@ -767,7 +841,8 @@ class Eye:
                 "ball_age": round(now - w.ball.t, 3) if w and w.ball else None,
                 "paused": self.paused or (self.src is not None and now - self._t_new > FROZEN_S), "picture_age": round(now - self._t_new, 2), "pauses": self.pauses,
                 "ball_vel": {"resets": self.ball_vel.resets, "outliers": self.ball_vel.outliers},
-                "stage_ms": dict(self.stage_ms)}
+                "stage_ms": dict(self.stage_ms), "marker": self.marker(),
+                "jersey": self.jersey.report() if self.marker() != "tag" else None}
 
     def ball_track(self, since: float = -math.inf) -> list[tuple[float, float, float]]:
         """Raw ball sightings (t_capture, x, y) newer than `since` (for ctl rollcal)."""
@@ -834,6 +909,31 @@ class Eye:
         out.update({"how": how, "u": round(float(u), 1), "v": round(float(v), 1), "r_px": round(r_px, 1),
                     "n_pixels": int(len(px)), "frame": [int(frame.shape[1]), int(frame.shape[0])]})
         return out
+
+    def jersey_calibrate(self, part: str, u: float, v: float, robot: str | None = None, k: float = ballcal.K_MAD) -> dict:
+        """Sample the plate at pixel (u, v): part "front" (lime band, shared) or "team" (the
+        robot's team colour; robot defaults to the first configured one). Applied live."""
+        if part not in ("front", "team"):
+            raise ValueError('part must be "front" or "team"')
+        rc = next((r for r in self.robots if robot in (None, r.id)), None)
+        if part == "team" and rc is None:
+            raise ValueError(f"unknown robot {robot!r}")
+        frame, _ = self._cal_frame()
+        r_px = 6.0 * frame.shape[1] / 1920.0
+        perc = self.perc
+        if perc is not None and perc.calibration_valid and perc.cam is not None:   # ~1.5 cm on the plate
+            h = self.mount()["tag_height"]
+            p = perc.cam.pixel_to_plane([[u, v], [u + 10.0, v]], h)
+            r_px = max(3.0, 0.015 * 10.0 / max(float(math.dist(p[0], p[1])), 1e-6))
+        px = ballcal.sample_disk(frame, u, v, r_px)
+        colors = ballcal.hsv_ranges(px, k)
+        if part == "front":
+            self.jersey_colors["front"] = colors
+        else:
+            self.jersey_colors["teams"][rc.team] = colors
+        return {"part": part, "team": rc.team if part == "team" else None, "colors": colors,
+                "u": round(float(u), 1), "v": round(float(v), 1), "r_px": round(r_px, 1), "n_pixels": int(len(px)),
+                "all": self.jersey_colors}
 
     def close(self) -> None:
         self._stop = True

@@ -23,9 +23,10 @@ BLUE = RobotCfg("blue", "blue", 10, "", "stock")
 RED = RobotCfg("red", "red", 11, "", "stock")   # configured, not on the field
 
 
-def run_eye(seconds: float):
+def run_eye(seconds: float, params: dict | None = None):
     field = load_field()
-    eye = Eye(field, [BLUE, RED], {}, source="synthetic")
+    eye = Eye(field, [BLUE, RED], dict(params or {}), source="synthetic", ball_color_path=None,
+              jersey_color_path=None)
     src = {}
 
     def only_blue():
@@ -85,6 +86,29 @@ def test_crop_search_outlives_a_short_tag_gap():
         eye._detect_tags(gray)
         assert bool(looked) == expect, (age, looked)
     assert eye_mod.SEED_KEEP_S >= 1.0
+
+
+@needs_cv2
+def test_jersey_plate_alone_tracks_the_robot():
+    """eye_marker jersey: the pose comes from the plate (team ring + lime band), not the tag."""
+    eye, errs = run_eye(6.0, {"eye_marker": "jersey"})
+    assert eye.perc.calibration_valid, eye.message
+    assert len(errs) > 15
+    pos = sorted(e[0] for e in errs)
+    assert pos[len(pos) // 2] < 0.03 and max(e[1] for e in errs) < math.radians(8), (pos[-1], max(e[1] for e in errs))
+    assert "jersey" in eye.stage_ms and "deep" not in eye.stage_ms   # no slow tag search for tag-less robots
+    st = eye.status()
+    assert st["marker"] == "jersey" and st["jersey"] is not None
+
+
+@needs_cv2
+def test_both_markers_report_jersey_vs_tag_error():
+    eye, errs = run_eye(6.0, {"eye_marker": "both"})
+    r = eye.jersey.report()["blue"]
+    assert r["both"] > 15 and r["jersey_frac"] > 0.9 and r["tag_frac"] > 0.9, r
+    assert r["pos_err_cm_p95"] < 3 and r["yaw_err_deg_p95"] < 5 and r["flips"] == 0, r
+    assert abs(r["suggest"]["eye_jersey_yaw_offset_deg"]) < 3 and abs(r["suggest"]["eye_jersey_offset_x"]) < 0.02, r
+    assert "red" not in r and eye.jersey.report().get("red", {}).get("jersey_frac", 0) == 0
 
 
 # ---- ball velocity (fc.ballvel, stdlib) -------------------------------------------------------

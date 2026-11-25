@@ -52,6 +52,7 @@ tilt; it seized once while standing ([RCA](notes/rca-20261124-shaking.md), [filt
 | **`athletic` preset**: fast-light + planned committed arcs (Dubins to a stage behind the predicted intercept, pure pursuit, replan on real change, `plan_flip_s`), prediction-led intercept, coast on a stale pose (`coast_s` 0.3), `fast_yaw_bias_deg` −8. `--floor`, 100 seeds vs fast-light: wz reversals −23 %, fast reversals −45 %, moving-ball hits 72 → 84, solo median 14.0 → 14.5 s (not faster), 1v1 goals 3.7 → 4.5 ([notes/brain.md](notes/brain.md)) | **sim** only |
 | New 7 in purple ball (radius 0.089 m); new rigid tag mount on blue (`eye_tag_height` 0.267 m, `eye_tag_offset_x` −0.02 m) | config from measurements; not run live |
 | Eye keeps the robot-tag crop search 1.5 s after a miss (`c52e180`): offline replay 32 → 56 %, 43 → 63 % tag-seen | **device-free** (replay) |
+| **Jersey plate** (tag-free pose, [notes/jersey.md](notes/jersey.md)): `eye_marker` tag (default) / jersey / both; blue back patch + lime front band; `ctl jerseycal`, Alt-click on `/ops`; `both` logs jersey-vs-tag error and suggests offsets. Replay of 2 Nov 25 runs: blue plate one patch in 121/159 tag-seen frames, centre 0.3–0.5 cm from the tag | **device-free** + synthetic camera; heading not yet seen on real frames (needs the lime band) |
 
 ## Unverified
 
