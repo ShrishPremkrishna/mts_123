@@ -383,6 +383,13 @@ modes) needs Linux and is skipped on the Mac; run it with (`--init` reaps zombie
 
 ## IMU driver on mts (v4 since 2026-11-27, operator-approved)
 
+**red runs v5 since 2026-11-28** (operator-approved): v4 + SHTP continuation fix, link to
+`~/fc-v1/build/imu-filter-v5/install/control_board_hardware_interface/lib/libcontrol_board_hardware_interface.so`
+(sha256 `d6017999…1ae9360`; [imu-filter.md v5](../notes/imu-filter.md#v5-shtp-continuation-reads-2026-11-28-installed-on-red)).
+v4 copied zero padding from a not-ready continuation read into the accel (5–7 % bad frames, 37 % frozen gyro on red);
+v5: 0 % and 0 % over 3 stack starts, `imu-level check` 0.01°. Undo (stack stopped): relink the `imu-filter-v4` build.
+The patch in this repo is now v5; mts still runs its v4 build.
+
 `~/pupperv3-monorepo/ros2_ws/install/control_board_hardware_interface/lib/libcontrol_board_hardware_interface.so`
 links to **v4** `~/fc-v1/build/imu-filter-v4/install/control_board_hardware_interface/lib/libcontrol_board_hardware_interface.so`
 (sha256 `f849f254…69779c6`). v4 = filter (`FC_IMU_FILTER`, on by default in `stock.sh`; [imu-filter.md](../notes/imu-filter.md))

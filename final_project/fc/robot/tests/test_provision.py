@@ -243,7 +243,7 @@ MTS_CFG = ("dtparam=spi=on\ndtparam=i2c_arm=on,i2c_arm_baudrate=100000\n"       
            + "dtoverlay=hifiberry-dac\n\n# --- Pupper FC heat reduction (2026-11-24); undo: delete this block, reboot ---\n"
            + "[all]\ndtparam=pciex1=off\n" + "".join(f + "\n" for f in FAN) + "# --- end Pupper FC ---\n")
 LIBREL = "pupperv3-monorepo/ros2_ws/install/control_board_hardware_interface/lib/libcontrol_board_hardware_interface.so"
-V4REL = "fc-v1/build/imu-filter-v4/install/control_board_hardware_interface/lib/libcontrol_board_hardware_interface.so"
+V4REL = "fc-v1/build/imu-filter-v5/install/control_board_hardware_interface/lib/libcontrol_board_hardware_interface.so"
 
 
 @pytest.fixture
@@ -280,7 +280,7 @@ def _snapshot(root):
 def _fake_v4(card):
     v4 = card["home"] / V4REL
     v4.parent.mkdir(parents=True)
-    v4.write_bytes(b"\x7fELF ... FC_IMU_CAL ...\n")
+    v4.write_bytes(b"\x7fELF ... FC_IMU_CAL ... FC_SHTP ...\n")
     return v4
 
 

@@ -1,8 +1,8 @@
 # IMU crutch: our own tilt filter in the stock driver (2026-11-24)
 
-**Nov 27:** v4 = v3 + accel bias calibration (`FC_IMU_CAL`), built, not installed: [RCA](rca-20261127-tilt.md). **Status (Nov 25):** v3 (stall guard) built, not installed: [v3](#v3-bno-stall-guard-2026-11-25-built-not-installed). **Nov 24:** v2 installed on mts and on by default in the stock profile (`FC_IMU_FILTER=0` = stock behaviour); see [Deployment status](#deployment-status-2026-11-24).
+**Nov 28:** v5 = v4 + SHTP continuation fix, **installed on red** (not mts): [v5](#v5-shtp-continuation-reads-2026-11-28-installed-on-red). **Nov 27:** v4 = v3 + accel bias calibration (`FC_IMU_CAL`), built, not installed: [RCA](rca-20261127-tilt.md). **Status (Nov 25):** v3 (stall guard) built, not installed: [v3](#v3-bno-stall-guard-2026-11-25-built-not-installed). **Nov 24:** v2 installed on mts and on by default in the stock profile (`FC_IMU_FILTER=0` = stock behaviour); see [Deployment status](#deployment-status-2026-11-24).
 
-**Patch:** `fc/robot/imu/stock-imu-filter.patch`, sha `b0d57361…` (v3 = v2 + stall guard; v2 was `983a6e49…`, in git history).
+**Patch:** `fc/robot/imu/stock-imu-filter.patch`, sha `e5d41fef…` (v5 = v4 + SHTP continuation reads; v4 was `5e8ab726…`, v3 `b0d57361…`, v2 `983a6e49…`, in git history).
 - Applies to the Pi stock driver (`~/pupperv3-monorepo` `0e50afb`, `control_board_hardware_interface` at `e333272`).
 - It edits the same files as `stock-bno-dyncal.patch`, so apply one or the other, not both.
 
@@ -221,3 +221,55 @@ ln -sfn ~/fc-v1/build/imu-filter-v2/install/control_board_hardware_interface/lib
 sha256sum $L     # 19d60fad...a3a2 (v2)
 ```
 Robot files: `git checkout <previous commit> -- final_project/fc/robot && fc/robot/stage.sh mts`. The v2 driver with the new bridge is safe: the marker never appears, so the behaviour is as before.
+
+## v5: SHTP continuation reads (2026-11-28, installed on red)
+
+**Bug (all earlier versions, stock included):** a BNO085 reply longer than one I2C read comes as continuation chunks, each with
+its own 4-byte header (length = remaining + 4, continuation bit, same channel, sequence + 1). If the continuation is not ready
+the chip answers with a zero header and zero padding. Stock `getData()` never looked at the chunk header and copied the padding
+as payload, and `receivePacket()` ignored its result. Since v1 enables accel 0x01, a packet is `[timestamp 5][rotvec 14][accel 10]`
+= 29 bytes, so byte 28 (accel Z high byte) became 0x00. On red with v4: **4.6–6.7 % of `/imu_sensor_broadcaster/imu` frames had
+accel ≈ (−5.8, −0.3, 4.6)**, and the filter flagged **37 % of gyro steps frozen** (accel motion > 0.3), so the published tilt
+was held. `imu-level` refused (> 5 % outliers). With accel off (stock) the padded byte lands in the rotation vector's accuracy field, which nothing uses.
+
+**Fix** (new header `include/rt/fc_shtp_read.hpp`, mirrors `read_packet()` in the u6 driver's `bno_protocol.hpp`):
+- On a zero chunk header, wait 200 µs and re-read the 4-byte header until the continuation appears (25 ms budget), check
+  length / channel / continuation bit / sequence, then re-read the chunk. A mismatch or timeout drops the packet
+  (`receivePacket()` returns false); nothing is parsed from it.
+- `dataAvailable()` skips a packet whose first header has the continuation bit (the drained tail of a dropped one).
+- Counters at the end of the 10 s `FC_IMU_FILTER` line: `shtp_waited` (packets that needed a wait), `shtp_dropped`,
+  `shtp_orphans`; a drop also logs `FC_SHTP dropped a packet (...)` at most once per second.
+- Filter, stall guard and `FC_IMU_CAL` unchanged.
+- Test `test_fc_shtp_read` (real captures from the u6 fixtures): it shows the stock loop reading 0x00 at byte 28, v5 reading
+  the delayed 0x32, and invalid / timed-out / orphan / over-capacity cases. `colcon test`: 4 tests, 0 failures.
+
+**Build:** red `~/fc-v1/build/imu-filter-v5/install/control_board_hardware_interface/lib/libcontrol_board_hardware_interface.so`,
+**sha256 `d6017999a16c3722838c4f05f4682a9754442b791e8b7d39134c3cf8a1ae9360`**, RelWithDebInfo, same recipe as `provision/os_items.sh`
+(only the stock `unused sequence_number` warning).
+
+**Measured on red, on the stand, legs off** (`/tmp/imuprobe.py 10` ×3 over ~2.5 min per stack start; frozen = Δfrozen/Δgyro
+over 12 consecutive 10 s `FC_IMU_FILTER` lines):
+
+| Driver, start | bad accel frames | frozen gyro steps | tilt max (quat) |
+|---|---|---|---|
+| v4 (run `230619Z`) | 4.6 / 6.7 / 5.2 % | 37 % (16–57 % per window) | 2.5–4.1° |
+| v5 start 1 (`233011Z`) | 0.0 / 0.0 / 0.0 % | 0 % (12/12 windows) | 1.70° |
+| v5 start 2 (`233407Z`) | 0.0 / 0.0 / 0.0 % | 0 % | 1.71° |
+| v5 start 3, cal applied (`233800Z`) | 0.0 / 0.0 / 0.0 % | 0 % | 0.06° |
+
+- `shtp_waited` ≈ 7–8 packets/s (the bug's rate, all recovered); `shtp_dropped` = 1 per start: the channel-0 advertisement
+  (284 bytes) right after reset times out once; "Correct Product ID" follows. No I2C errors, no stall lines; report rates
+  unchanged (gyro 100/s, accel 127/s; topic 252 Hz). 1–4 stock "Bad IMU sample [0,0,0,0]" retries in the first ~20 ms
+  after activation, before the first rotation vector and before homing.
+- `imu-level` passed: bias (0.352, −0.289, −0.247) m/s², σ 0.017; after a restart `check` 0.01° (max 0.03°), `show` stored =
+  applied.
+
+**Install / undo (red, stack stopped):**
+```
+L=~/pupperv3-monorepo/ros2_ws/install/control_board_hardware_interface/lib/libcontrol_board_hardware_interface.so
+ln -sfn ~/fc-v1/build/imu-filter-v5/install/control_board_hardware_interface/lib/libcontrol_board_hardware_interface.so $L   # v5
+ln -sfn ~/fc-v1/build/imu-filter-v4/install/control_board_hardware_interface/lib/libcontrol_board_hardware_interface.so $L   # undo -> v4
+```
+**mts** still runs v4 (`f849f254…`): same latent bug wherever accel 0x01 is on. Its rate depends on the chip/bus timing; check
+with the probe before deciding (`imu-level` refusing on > 5 % outliers is the symptom). Build v5 there in a new directory the same way.
+

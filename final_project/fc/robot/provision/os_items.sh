@@ -12,10 +12,11 @@
 #   gui     pupper-gui (face screen) is neither enabled nor running
 #   touch   no active `dtoverlay=waveshare-4dpic-*` line: the kernel no longer drives the GT911 touch
 #           controller (0x5d) on the IMU's I2C-1 bus (the I2C bus change of 2026-11-25)
-#   imu_v4  the stock driver .so links to our v4 build (filter + stall guard + accel bias from imu_cal.json)
+#   imu_v4  the stock driver .so links to our current driver build, v5 (filter + stall guard + accel bias from
+#           imu_cal.json + SHTP continuation fix). The item keeps its v4 name; a v4 build reads missing.
 # Never touched: ~/fc-v1/run (imu_cal.json is the accel bias of THIS chip; run `fcctl.sh imu-level` here).
 # apply: config.txt items need passwordless sudo and a reboot; imu_v4 needs the stack stopped, builds
-# ~/fc-v1/build/imu-filter-v4 from this card's own driver source + the staged patch (a few minutes) and
+# ~/fc-v1/build/imu-filter-v5 from this card's own driver source + the staged patch (a few minutes) and
 # refuses if the patch does not apply. Idempotent: items already ok are not touched.
 # Exit: 0 all ok, 1 something missing (check/plan) or not done (apply), 2 usage.
 export LC_ALL=C   # no set -u: the Mac's bash 3.2 (tests) treats an empty array as unbound
@@ -27,7 +28,7 @@ PKG=control_board_hardware_interface
 SRC=$MONO/ros2_ws/src/$PKG
 LIBDIR=$MONO/ros2_ws/install/$PKG/lib
 LIB=$LIBDIR/libcontrol_board_hardware_interface.so
-B=$HOME/fc-v1/build/imu-filter-v4
+B=$HOME/fc-v1/build/imu-filter-v5
 V4=$B/install/$PKG/lib/libcontrol_board_hardware_interface.so
 PATCH=$HOME/fc-v1/robot/imu/stock-imu-filter.patch
 FAN=(
@@ -73,11 +74,11 @@ st_touch() {
   if [ "$n" -eq 0 ]; then detail="no active waveshare-4dpic overlay ($(grep -c '^#fc-off(.*i2c touch)' "$CFG") commented)"
   else detail="$n active waveshare-4dpic overlay line(s) (GT911 touch on the IMU's I2C bus)"; return 1; fi
 }
-v4_built() { [ -f "$V4" ] && grep -qa FC_IMU_CAL "$V4"; }
+v4_built() { [ -f "$V4" ] && grep -qa FC_IMU_CAL "$V4" && grep -qa FC_SHTP "$V4"; }   # v4 cal + v5 SHTP fix
 st_imu_v4() {
   if [ ! -e "$LIB" ] && [ ! -L "$LIB" ]; then detail="no stock driver at $LIB"; return 1; fi
   if [ -L "$LIB" ] && v4_built && [ "$(readlink -f "$LIB")" = "$(readlink -f "$V4")" ]; then
-    detail="driver -> imu-filter-v4 (sha256 $(sha12 "$V4"))"; return 0; fi
+    detail="driver -> imu-filter-v5 (sha256 $(sha12 "$V4"))"; return 0; fi
   detail="driver -> $(readlink -f "$LIB" | sed "s|^$HOME/|~/|") (sha256 $(sha12 "$LIB")); v4 build: $(v4_built && echo present || echo none)"
   return 1
 }
@@ -164,7 +165,7 @@ if need imu_v4; then (
     [ -f "$PATCH" ] || { echo "  imu_v4: no $PATCH (stage fc/robot first)" >&2; exit 1; }
     [ -z "$want_sha" ] || [ "$(sha256sum "$PATCH" | cut -d' ' -f1)" = "$want_sha" ] ||
       { echo "  imu_v4: staged patch differs from the laptop's; re-stage" >&2; exit 1; }
-    [ ! -e "$B" ] || { echo "  imu_v4: $B exists without a v4 .so; move it aside by hand, then rerun" >&2; exit 1; }
+    [ ! -e "$B" ] || { echo "  imu_v4: $B exists without a v5 .so; move it aside by hand, then rerun" >&2; exit 1; }
     mkdir -p "$B/src" && cp -a "$SRC" "$B/src/" && cp "$PATCH" "$B/"
     (cd "$B/src" && patch -p1 --dry-run -s < "$PATCH" >/dev/null) ||
       { rm -rf "$B"; echo "  imu_v4: the patch does not apply to this card's $PKG source; nothing linked" >&2; exit 1; }
@@ -180,7 +181,7 @@ if need imu_v4; then (
     colcon test-result --test-result-base build > test_result.txt 2>&1 &&
       grep -qE 'Summary: [1-9][0-9]* tests, 0 errors, 0 failures' test_result.txt ||
       { echo "  imu_v4: driver tests failed or did not run ($B/test_result.txt); nothing linked" >&2; exit 1; }
-    v4_built || { echo "  imu_v4: build has no FC_IMU_CAL marker; nothing linked" >&2; exit 1; }
+    v4_built || { echo "  imu_v4: build has no FC_IMU_CAL/FC_SHTP marker; nothing linked" >&2; exit 1; }
     if ldd "$V4" | grep -q "not found"; then echo "  imu_v4: unresolved libraries (ldd); nothing linked" >&2; exit 1; fi
     sha256sum "$V4" > so.sha256
   fi
