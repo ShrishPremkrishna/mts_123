@@ -551,3 +551,34 @@ also while the ball is hidden. Gallery before -> after: 90.7 -> 92.3% (43 better
 Human rows at 72 x 3 min: saves 60 -> 60%, conceded 6.4 -> 6.3; vsH dribbler conceded 7.0 -> 7.5, dominant 13.8 ->
 13.1 (noise level ~0.4). 24 x 3 min: goalie 30/30, lat err 0.09 both; solo 29 -> 30/30; 1v1 3.9 -> 4.0 goals, 13
 deadlocks both; return 23/29 both. Floor check: before a shot the keeper stands ~0.13 m off centre toward its back.
+
+### Show 1v1: where the 90 s go, and what raises goals (2026-11-28, sim only)
+
+Method (scratch harness, not in the repo): the real `App("sim")` with preset `play`, show flow (kickoff 25 %, 3-2-1,
+spin celebration, kickoff restart) ticked headless on a fake clock; 300 games per row, same seeds. It reproduces the
+Nov 28 rehearsal (first 25 seeds: 1.08 goals, 7/25 >= 2). Two models: **app** = field.json 2.68 x 2.19 with the app's
+sim errors (ball decel 0.45); **floor** = 3.38 x 2.62 (Nov 27 camera field) + FLOOR25-like errors (fast gait 0.77 at
+1.0, ball decel 0.149, latency 0.07, -8 deg veer). Run-to-run noise ~0.03 goals; SE of a row ~0.07.
+
+**Show overhead does not cost goals**: the match clock runs only in play. Per game, wall time = 90 s play + kickoff
+walk 16-19 s + countdowns 7-8 s + celebration ~5 s (~118-122 s). **Play time (base)**: ball in a corner 26 s (both
+models), on a side fence 20 s, both robots within 0.5 m of it 17-22 s, open play 21-28 s; first touch 1.1-1.6 s after
+each 3-2-1. Corner episodes: 3.8 per game, 80 % at the attacked end; the ball rolls along the side fence (1.5 s before:
+|y| ~0.95, |x| ~0.7) with the attacker chasing/carrying (`dr_carry` 22 s of the 26), the other robot on its line.
+With `wall_margin_m` 0.28 a cornered ball can only be pushed into the corner (see Fences), so 3.3 of 3.8 episodes end
+only by the sim referee (6 s rule).
+
+| row (300 games) | app: goals, >= 2 | floor: goals, >= 2 | bumps / hard (> 0.3 m/s) per game, app; floor |
+|---|---|---|---|
+| base (`play`, trap 6 s) | 1.33, 38 % | 1.56, 53 % | 7.0 / 0.39; 5.3 / 0.41 |
+| referee frees a wedged ball after 3 s (0.35 m nudge) | 1.59, 49 % | 1.93, 60 % | 7.9 / 0.58; 6.1 / 0.46 |
+| ... and re-spots it at the centre | 1.85, 58 % | 1.90, 61 % | 4.8 / 0.64; 2.6 / 0.27 |
+| ... centre + `max_vx` 1.2 | 2.13, 67 % | 2.01, 64 % | 4.8 / 0.73; 2.9 / 0.45 |
+| `max_vx` 1.2 alone | 1.39, 37 % | 1.75, 58 % | 7.0 / 0.46; 5.5 / 0.43 |
+
+Closing max is 0.6-0.85 m/s in every row (a 300-game tail). Trap rule 1 s is worse than 3 s (app 1.51, floor 1.68:
+early nudges break up balls about to be played); 2 s ~ 3 s. No gain (within noise, or worse in one model):
+`aggression` 1.0 (app 1.18, floor 1.72, hard bumps 0.8 / 0.7), `wall_margin_m` 0.22, `kickoff_x_frac` 0.2 / 0.33,
+`wall_ball_m` 0 / 0.2 / 0.45 (0.45: 0.95), `dribble_shot_m` 1.5, `dribble_close` 0.8, `goalie_dist` 0.5,
+`goalie_vmax` 0.4, Coach aim toward the centre. `jockey_m` 1.2: floor +0.3 but app 0.96, and worse with only the
+field or only the errors changed: not robust.
