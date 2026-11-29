@@ -597,15 +597,37 @@ def _open_device(dev: dict, w: int, h: int, fps: int):
 
 
 def _capture_child(spec_json: str) -> None:
-    """Child process: one camera connection. Exits when the parent dies or replaces it (owner generation)."""
+    """Child process: one camera connection. Exits when the parent dies or replaces it (owner generation).
+
+    Always leaves through os._exit, holding `shm` until then. A normal exit (sys.exit or an uncaught error) frees
+    the SharedMemory, whose __del__ unmaps it while the watchdog thread is still reading the header: the child
+    segfaulted on every exit (Nov 28 crash reports, LONG_copyswap in the watchdog). The parent owns the memory."""
     spec = json.loads(spec_json)
-    cv2, np = _fieldcam()
     from multiprocessing import resource_tracker, shared_memory
     shm = shared_memory.SharedMemory(name=spec["shm"])
     try:   # the parent owns and unlinks the memory; this process's tracker must not remove it when we exit
         resource_tracker.unregister(shm._name, "shared_memory")  # noqa: SLF001
     except Exception:  # noqa: BLE001
         pass
+    code = 1
+    try:
+        _capture_run(spec, shm)
+        code = 0
+    except SystemExit as e:
+        code = e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
+    except BaseException:  # noqa: BLE001 - report it like Python would, then leave the same safe way
+        sys.excepthook(*sys.exc_info())
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.flush()
+        except Exception:  # noqa: BLE001
+            pass
+    os._exit(code)
+
+
+def _capture_run(spec: dict, shm) -> None:
+    """The child's work: open the camera and write frames into `shm` until retired. Leaves by sys.exit(code)."""
+    cv2, np = _fieldcam()
     W, H, gen, parent, fd = spec["w"], spec["h"], spec["gen"], spec["parent"], spec["notify_fd"]
     hi, hf, slots = _cam_views(np, shm.buf, W, H)
 
