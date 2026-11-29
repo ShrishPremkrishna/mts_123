@@ -423,8 +423,11 @@ harmless under v3). Stock: `cd ~/pupperv3-monorepo/ros2_ws/install/control_board
 
 ## I2C bus change on mts (2026-11-25, operator-approved)
 
-The BNO085 shares I2C-1 with the battery ADC (0x48) and the face screen's GT911 touch controller (0x5d). A stuck bus
-(SDA held low; kernel "SDA stuck at low", every op timing out) froze the IMU mid-walk and only a power cycle cleared it.
-The three `dtoverlay=waveshare-4dpic-*` lines in `/boot/firmware/config.txt` are commented out (`#fc-off(2026-11-25 i2c touch)`)
-so the kernel no longer drives the touch controller (screen/touch unused; GUI is off). Backup:
-`/boot/firmware/config.txt.bak-pre-fc-i2c-20261125`. Undo: uncomment the three lines, reboot.
+The BNO085 shares I2C-1 with the battery ADC (0x48) and the face screen's GT911 touch controller (0x5d). On Nov 25 a
+stuck bus ("SDA stuck at low") froze the IMU mid-walk, so the three `dtoverlay=waveshare-4dpic-*` lines were commented out.
+
+**Since Nov 28 (operator decision, both robots):** the overlays are on at boot again, so the touchscreen works for Wi-Fi
+setup. `touch.sh off` unbinds the GT911's kernel driver before `fcctl.sh start` homes; `touch.sh on` binds it back after
+`fcctl.sh stop` (and `down` without `--keep-stack`) has fully stopped the stack. Check: `bash ~/fc-v1/robot/touch.sh status`
+(`on` / `off` / `absent`); each switch is a `touch:` line in fcctl's log. Residual risk: the GT911 is live on the bus while
+the robot is idle (boot, setup), never while a stack runs. Back to overlays off: `provision/os_items.sh` undo for `touch`.

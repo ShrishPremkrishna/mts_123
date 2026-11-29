@@ -10,8 +10,9 @@
 #   hailo   /boot/firmware/config.txt has an active `dtparam=pciex1=off` (Hailo-8 off; fc does not use it)
 #   fan     config.txt has mts's earlier fan curve (4 fan_temp lines, full speed from 55-60 C)
 #   gui     pupper-gui (face screen) is neither enabled nor running
-#   touch   no active `dtoverlay=waveshare-4dpic-*` line: the kernel no longer drives the GT911 touch
-#           controller (0x5d) on the IMU's I2C-1 bus (the I2C bus change of 2026-11-25)
+#   touch   an active `dtoverlay=waveshare-4dpic-*` line AND ~/fc-v1/robot/touch.sh: touchscreen on at boot (Wi-Fi
+#           setup), GT911 unbound while a stack runs (fcctl.sh start/stop call touch.sh; policy of 2026-11-28,
+#           replacing the overlays-off change of 2026-11-25). apply uncomments `#fc-off(<date> i2c touch) ` lines.
 #   imu_v4  the stock driver .so links to our current driver build, v5 (filter + stall guard + accel bias from
 #           imu_cal.json + SHTP continuation fix). The item keeps its v4 name; a v4 build reads missing.
 # Never touched: ~/fc-v1/run (imu_cal.json is the accel bias of THIS chip; run `fcctl.sh imu-level` here).
@@ -40,12 +41,14 @@ FAN=(
 BLOCK_START="# --- Pupper FC heat reduction"
 BLOCK_END="# --- end Pupper FC ---"
 TOUCH_RE='^[[:space:]]*dtoverlay=waveshare-4dpic'
+TOUCH_OFF_RE='^#fc-off([^)]*i2c touch) '
+TOUCH_SH=$HOME/fc-v1/robot/touch.sh
 STACK_RE='[r]os2_control_node|[d]rive_bridge|[p]ersistent_session.py'
 
 UNDO_hailo="sudo sed -i '/^$BLOCK_START/,/^$BLOCK_END\$/{/^dtparam=pciex1=off\$/d}' $CFG && sudo reboot"
 UNDO_fan="sudo sed -i '/^$BLOCK_START/,/^$BLOCK_END\$/{/^dtparam=fan_temp[0-3]=/d}' $CFG && sudo reboot"
 UNDO_gui="sudo systemctl link $MONO/pupper-rs/pupper-gui.service && sudo systemctl enable --now pupper-gui"
-UNDO_touch="sudo sed -i 's/^#fc-off([^)]*i2c touch) //' $CFG && sudo reboot"
+UNDO_touch="sudo sed -i 's/^[[:space:]]*dtoverlay=waveshare-4dpic/#fc-off($(date +%F) i2c touch) dtoverlay=waveshare-4dpic/' $CFG && sudo reboot"
 UNDO_imu_v4="$HOME/fc-v1/robot/fcctl.sh stop; cd $LIBDIR && rm libcontrol_board_hardware_interface.so && mv libcontrol_board_hardware_interface.so.stock-link libcontrol_board_hardware_interface.so"
 
 has_line() { [ -r "$CFG" ] && grep -qxF -- "$1" "$CFG"; }
@@ -68,11 +71,17 @@ st_gui() {
   case $en in enabled*|linked*|static|alias|indirect|generated|transient) return 1 ;; esac
   [ "$act" != active ] && [ "$act" != activating ]
 }
+touch_on() { local n; n=$(grep -cE "$TOUCH_RE" "$CFG" 2>/dev/null); echo "${n:-0}"; }   # active overlay lines
 st_touch() {
   [ -r "$CFG" ] || { detail="cannot read $CFG"; return 1; }
-  local n; n=$(grep -cE "$TOUCH_RE" "$CFG")
-  if [ "$n" -eq 0 ]; then detail="no active waveshare-4dpic overlay ($(grep -c '^#fc-off(.*i2c touch)' "$CFG") commented)"
-  else detail="$n active waveshare-4dpic overlay line(s) (GT911 touch on the IMU's I2C bus)"; return 1; fi
+  local n; n=$(touch_on)
+  if [ "$n" -eq 0 ]; then
+    detail="no active waveshare-4dpic overlay ($(grep -c "$TOUCH_OFF_RE" "$CFG") '#fc-off(... i2c touch)' line(s)): touchscreen off"
+    return 1; fi
+  if [ ! -f "$TOUCH_SH" ]; then
+    detail="$n overlay line(s) on but no ~/fc-v1/robot/touch.sh (stage fc/robot): GT911 would stay on the IMU's bus while a stack runs"
+    return 1; fi
+  detail="$n active waveshare-4dpic overlay line(s): touch on at boot, off while a stack runs (touch.sh)"
 }
 v4_built() { [ -f "$V4" ] && grep -qa FC_IMU_CAL "$V4" && grep -qa FC_SHTP "$V4"; }   # v4 cal + v5 SHTP fix
 st_imu_v4() {
@@ -104,7 +113,9 @@ what() {   # what apply would do for one item
     hailo) echo "append 'dtparam=pciex1=off' in a marked '$BLOCK_START' block to $CFG (backup first; reboot)" ;;
     fan)   echo "append mts's 4 fan_temp lines in a marked '$BLOCK_START' block to $CFG (backup first; reboot)" ;;
     gui)   echo "sudo systemctl disable --now pupper-gui (screen goes dark now)" ;;
-    touch) echo "comment out the waveshare-4dpic dtoverlay lines in $CFG with '#fc-off(<date> i2c touch) ' (backup first; reboot)" ;;
+    touch)
+      if [ "$(touch_on)" -eq 0 ]; then echo "uncomment the '#fc-off(<date> i2c touch) ' waveshare-4dpic lines in $CFG (backup first; reboot)"
+      else echo "nothing in $CFG; stage fc/robot so ~/fc-v1/robot/touch.sh exists (provision.sh does)"; fi ;;
     imu_v4)
       if v4_built; then echo "relink $LIB -> existing $V4 (stack stopped; old target kept as .so.stock-link)"
       else echo "build $B from $SRC + ~/fc-v1/robot/imu/stock-imu-filter.patch (colcon, a few min), run its tests, then relink $LIB (stack stopped; old target kept as .so.stock-link)"; fi ;;
@@ -129,11 +140,12 @@ scan
 [ ${#missing[@]} -eq 0 ] && { show; echo "  nothing to change"; exit 0; }
 need() { local i; for i in "${missing[@]}"; do [ "$i" = "$1" ] && return 0; done; return 1; }
 fail=0 reboot=0
-cfg_items=0; for i in hailo fan gui touch; do need $i && cfg_items=1; done
+touch_cfg=0; need touch && [ "$(touch_on)" -eq 0 ] && touch_cfg=1   # touch.sh alone missing: no config edit
+cfg_items=$touch_cfg; for i in hailo fan gui; do need $i && cfg_items=1; done
 if [ $cfg_items -eq 1 ] && ! $SUDO true 2>/dev/null; then
   echo "  REFUSED hailo/fan/gui/touch: need passwordless sudo on $(hostname)" >&2; exit 1; fi
 
-if need hailo || need fan || need touch; then
+if need hailo || need fan || [ $touch_cfg -eq 1 ]; then
   bak="$CFG.bak-pre-fc-os-$(date +%Y%m%d)"
   if [ -e "$bak" ]; then echo "  backup: $bak (kept from an earlier run today)"
   else $SUDO cp -p "$CFG" "$bak" || { echo "  REFUSED: could not back up $CFG" >&2; exit 1; }; echo "  backup: $bak"; fi
@@ -146,12 +158,17 @@ if need hailo || need fan; then
     echo "$BLOCK_END"
   } | $SUDO tee -a "$CFG" >/dev/null && reboot=1
 fi
-if need touch; then
-  tmp=$(mktemp)   # sed to a temp file + cp back (portable, keeps the file's owner/mode on the FAT boot partition)
-  if sed "s/^[[:space:]]*dtoverlay=waveshare-4dpic/#fc-off($(date +%F) i2c touch) dtoverlay=waveshare-4dpic/" "$CFG" > "$tmp" &&
-     [ -s "$tmp" ] && $SUDO cp "$tmp" "$CFG"; then reboot=1; else echo "  touch: edit failed; $CFG unchanged" >&2; fail=1; fi
-  rm -f "$tmp"
+if [ $touch_cfg -eq 1 ]; then
+  if ! grep -q "$TOUCH_OFF_RE" "$CFG"; then
+    echo "  touch: no '#fc-off(... i2c touch)' lines to uncomment; add the waveshare-4dpic overlays by hand" >&2; fail=1
+  else
+    tmp=$(mktemp)   # sed to a temp file + cp back (portable, keeps the file's owner/mode on the FAT boot partition)
+    if sed "s/$TOUCH_OFF_RE//" "$CFG" > "$tmp" && [ -s "$tmp" ] && $SUDO cp "$tmp" "$CFG"; then reboot=1
+    else echo "  touch: edit failed; $CFG unchanged" >&2; fail=1; fi
+    rm -f "$tmp"
+  fi
 fi
+need touch && [ ! -f "$TOUCH_SH" ] && echo "  touch: no $TOUCH_SH; stage fc/robot (provision.sh without --check)" >&2
 if need gui; then
   echo "  pupper-gui was $(gui_state); unit file $(systemctl show -p FragmentPath --value pupper-gui 2>/dev/null)"
   $SUDO systemctl disable --now pupper-gui || fail=1

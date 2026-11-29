@@ -11,13 +11,13 @@ E-STOP** = signed burst, legs off, damped drop, latched until **Ready** ("NOT CO
 same drop, works with no laptop or link (each robot needs its own paired DualSense). The bridge also drops a robot tilted
 past 45°. `down` lowers it gently; STILL STANDING → R3 or support it, never `down --force`. Pi side: [robot/README.md](robot/README.md).
 
-## Wi-Fi in a new place (no touchscreen)
+## Wi-Fi in a new place
 
-Touch overlays stay off on both robots (the GT911 touch chip shares I2C-1 with the IMU), so there is no on-screen Wi-Fi.
-Both robots auto-join their saved networks (Shrish's iPhone hotspot, TP-Link_03CC_5G, Stanford…). In a new place:
-turn on the phone hotspot, wait for the robot to join, `ssh mts` / `ssh pupper-red` (over the hotspot or Tailscale), then
-Shrish runs `nmcli dev wifi connect <SSID> --ask` for the new network. Update `udp_host` in `fc/config/robots.json` if the
-LAN IP changed.
+Both robots auto-join their saved networks (Shrish's iPhone hotspot, TP-Link_03CC_5G, Stanford…). For a new one,
+before **Ready**, pick and sign in to the network on the robot's touchscreen (touch turns off when Ready homes and
+comes back after `down`/stop). Fallback: turn on the phone hotspot (a saved network), wait for the robot to join,
+`ssh mts` / `ssh pupper-red`, then `nmcli dev wifi connect <SSID> --ask`. Update `udp_host` in `fc/config/robots.json`
+if the LAN IP changed.
 
 ## Checklist (blue first; red follows the robot 2 block)
 

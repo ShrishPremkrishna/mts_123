@@ -238,17 +238,20 @@ FRESH_CFG = ("dtparam=spi=on\ndtparam=i2c_arm=on,i2c_arm_baudrate=100000\n"     
              "dtoverlay=hifiberry-dac\n")
 FAN = [f"dtparam=fan_temp{i}={t},fan_temp{i}_hyst=3000,fan_temp{i}_speed={s}"
        for i, t, s in ((0, 40000, 125), (1, 50000, 175), (2, 55000, 250), (3, 60000, 255))]
-MTS_CFG = ("dtparam=spi=on\ndtparam=i2c_arm=on,i2c_arm_baudrate=100000\n"         # as changed Nov 24 + 25
-           + "".join(f"#fc-off(2026-11-25 i2c touch) dtoverlay=waveshare-4dpic-{n}b\n" for n in (3, 4, 5))
-           + "dtoverlay=hifiberry-dac\n\n# --- Pupper FC heat reduction (2026-11-24); undo: delete this block, reboot ---\n"
-           + "[all]\ndtparam=pciex1=off\n" + "".join(f + "\n" for f in FAN) + "# --- end Pupper FC ---\n")
+HEAT = ("\n# --- Pupper FC heat reduction (2026-11-24); undo: delete this block, reboot ---\n"
+        "[all]\ndtparam=pciex1=off\n" + "".join(f + "\n" for f in FAN) + "# --- end Pupper FC ---\n")
+TOUCH_OFF = "".join(f"#fc-off(2026-11-25 i2c touch) dtoverlay=waveshare-4dpic-{n}b\n" for n in (3, 4, 5))
+MTS_CFG = FRESH_CFG + HEAT                          # since Nov 28: touch overlays on at boot (touch.sh off while a stack runs)
+NOV25_CFG = (FRESH_CFG.replace("dtoverlay=waveshare-4dpic-3b\ndtoverlay=waveshare-4dpic-4b\ndtoverlay=waveshare-4dpic-5b\n",
+                               TOUCH_OFF) + HEAT)   # Nov 25-28: overlays commented out
 LIBREL = "pupperv3-monorepo/ros2_ws/install/control_board_hardware_interface/lib/libcontrol_board_hardware_interface.so"
 V4REL = "fc-v1/build/imu-filter-v5/install/control_board_hardware_interface/lib/libcontrol_board_hardware_interface.so"
 
 
 @pytest.fixture
 def card(fake, tmp_path):
-    """The fake Pi as a fresh class card: stock config.txt, a stock driver .so, a per-chip imu_cal.json."""
+    """The fake Pi as a fresh class card: stock config.txt, a stock driver .so, a per-chip imu_cal.json, and
+    a staged ~/fc-v1/robot/touch.sh."""
     cfg = tmp_path / "config.txt"
     cfg.write_text(FRESH_CFG)
     home = fake["home"]
@@ -258,6 +261,9 @@ def card(fake, tmp_path):
     cal = home / "fc-v1" / "run" / "imu_cal.json"
     cal.parent.mkdir(parents=True)
     cal.write_text('{"accel_bias_chip": [3.05, -0.34, -0.09]}\n')
+    tsh = home / "fc-v1" / "robot" / "touch.sh"
+    tsh.parent.mkdir(parents=True)
+    tsh.write_text("#!/bin/sh\n")
     env = {**fake["env"], "HOME": str(home), "FC_BOOT_CONFIG": str(cfg)}
     return {**fake, "cfg": cfg, "lib": lib, "cal": cal, "osenv": env}
 
@@ -289,9 +295,9 @@ def test_os_check_fresh_card_is_read_only_and_names_every_item(card):
     for mode in ("check", "plan"):
         r = run_os(card, mode)
         assert r.returncode == 1, r.stdout + r.stderr
-        assert os_states(r.stdout) == {"hailo": "missing", "fan": "missing", "gui": "ok", "touch": "missing",
+        assert os_states(r.stdout) == {"hailo": "missing", "fan": "missing", "gui": "ok", "touch": "ok",
                                        "imu_v4": "missing"}
-    assert "undo:" in r.stdout and r.stdout.count("undo:") == 4
+    assert "undo:" in r.stdout and r.stdout.count("undo:") == 3
     assert _snapshot(card["home"]) == before and card["cfg"].read_text() == cfg_before
 
 
@@ -318,11 +324,9 @@ def test_os_apply_matches_mts_and_is_idempotent(card):
     assert r.returncode == 0, r.stdout + r.stderr
     assert "REBOOT needed" in r.stdout
     text = card["cfg"].read_text()
-    assert text.startswith("dtparam=spi=on\ndtparam=i2c_arm=on,i2c_arm_baudrate=100000\n#fc-off(")   # rest kept
-    assert "dtoverlay=hifiberry-dac\n" in text
+    assert text.startswith(FRESH_CFG)                                   # touch overlays kept on, rest kept
     assert all(f in text.splitlines() for f in FAN + ["dtparam=pciex1=off"])
-    assert not [ln for ln in text.splitlines() if ln.startswith("dtoverlay=waveshare-4dpic")]
-    assert len([ln for ln in text.splitlines() if ln.startswith("#fc-off(") and "i2c touch) dtoverlay=waveshare" in ln]) == 3
+    assert "#fc-off(" not in text
     assert list(card["cfg"].parent.glob("config.txt.bak-pre-fc-os-*"))[0].read_text() == FRESH_CFG
     assert card["lib"].is_symlink() and card["lib"].resolve() == v4.resolve()
     assert Path(str(card["lib"]) + ".stock-link").read_text() == "stock driver\n"
@@ -331,6 +335,36 @@ def test_os_apply_matches_mts_and_is_idempotent(card):
     r2 = run_os(card, "apply", FC_OS_SUDO="")
     assert r2.returncode == 0 and "nothing to change" in r2.stdout, r2.stdout + r2.stderr
     assert _snapshot(card["home"]) == snap and card["cfg"].read_text() == cfg_after
+
+
+def test_os_touch_commented_overlays_are_uncommented(card):
+    card["cfg"].write_text(NOV25_CFG)            # the Nov 25 change: touchscreen off at boot
+    v4 = _fake_v4(card)
+    card["lib"].rename(str(card["lib"]) + ".stock-link")
+    card["lib"].symlink_to(v4)
+    r = run_os(card, "plan")
+    assert r.returncode == 1 and os_states(r.stdout)["touch"] == "missing", r.stdout
+    assert "3 '#fc-off(... i2c touch)' line(s)" in r.stdout and "uncomment" in r.stdout
+    assert "#fc-off($(date" not in r.stdout and "i2c touch) dtoverlay=waveshare-4dpic/'" in r.stdout   # undo re-adds it
+    r = run_os(card, "apply", FC_OS_SUDO="")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "REBOOT needed" in r.stdout
+    assert card["cfg"].read_text() == MTS_CFG
+    assert list(card["cfg"].parent.glob("config.txt.bak-pre-fc-os-*"))[0].read_text() == NOV25_CFG
+    assert set(os_states(r.stdout.split("after apply:")[-1]).values()) == {"ok"}
+
+
+def test_os_touch_without_touch_sh_is_missing_and_config_untouched(card):
+    card["cfg"].write_text(MTS_CFG)
+    v4 = _fake_v4(card)
+    card["lib"].rename(str(card["lib"]) + ".stock-link")
+    card["lib"].symlink_to(v4)
+    (card["home"] / "fc-v1" / "robot" / "touch.sh").unlink()
+    r = run_os(card, "check")
+    assert r.returncode == 1 and os_states(r.stdout)["touch"] == "missing" and "no ~/fc-v1/robot/touch.sh" in r.stdout
+    r = run_os(card, "apply")                    # no config edit needed, so no sudo needed; staging fixes it
+    assert r.returncode == 1 and "stage fc/robot" in r.stderr and "passwordless" not in r.stderr, r.stdout + r.stderr
+    assert card["cfg"].read_text() == MTS_CFG and not list(card["cfg"].parent.glob("*.bak-*"))
 
 
 def test_os_apply_driver_refusals_leave_the_stock_driver(card, fake, tmp_path):

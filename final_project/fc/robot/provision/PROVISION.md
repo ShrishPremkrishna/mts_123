@@ -31,7 +31,7 @@ the boot drive or any mounted disk. `--print-excludes` lists the excludes; `--ex
    `ssh mts 'sudo nohup bash /tmp/clone_live.sh --yes --serial <SERIAL> --hostname pupper-red --robot-id red >/dev/null 2>&1 &'`. Poll with
    `ssh mts 'cat /var/log/fc-clone-pupper-red.log.done 2>/dev/null || tail -c 300 /var/log/fc-clone-pupper-red.log'`:
    `.done` holds the exit code (0 cloned + verified, 1 failed, 2 refused). Not `pgrep -f`: it matches the ssh command itself.
-4. Move the drive to robot 2 and boot it on the stand. It joins the saved Wi-Fi networks ([RUNBOOK Wi-Fi](../../RUNBOOK.md#wi-fi-in-a-new-place-no-touchscreen)).
+4. Move the drive to robot 2 and boot it on the stand. It joins the saved Wi-Fi networks ([RUNBOOK Wi-Fi](../../RUNBOOK.md#wi-fi-in-a-new-place)).
    Laptop: add `Host pupper-red` to `~/.ssh/config`. Optional: `sudo tailscale up --hostname=pupper-red` (browser login).
 5. `fc/robot/provision/provision.sh --check pupper-red red red 11`, set red's `host` / `udp_host` in `robots.json`, then
    `stage.sh` + `sha_check.sh` and the per-robot steps below.
@@ -72,13 +72,13 @@ identity reset on the booted clone (needs passwordless sudo; keep mts off until 
 | `hailo` | `config.txt` has `dtparam=pciex1=off` | append it in a marked `# --- Pupper FC heat reduction` block (`[all]`) | `sudo sed -i '/^# --- Pupper FC heat reduction/,/^# --- end Pupper FC ---$/{/^dtparam=pciex1=off$/d}' /boot/firmware/config.txt && sudo reboot` |
 | `fan` | mts's 4 `dtparam=fan_temp*` lines (full speed from 55–60 °C) | the same block | `sudo sed -i '/^# --- Pupper FC heat reduction/,/^# --- end Pupper FC ---$/{/^dtparam=fan_temp[0-3]=/d}' /boot/firmware/config.txt && sudo reboot` |
 | `gui` | `pupper-gui` not enabled, not running | `sudo systemctl disable --now pupper-gui` | `sudo systemctl link /home/pi/pupperv3-monorepo/pupper-rs/pupper-gui.service && sudo systemctl enable --now pupper-gui` |
-| `touch` | no active `dtoverlay=waveshare-4dpic-*` (GT911 off the IMU's I2C-1 bus) | prefix those lines with `#fc-off(<date> i2c touch) ` | `sudo sed -i 's/^#fc-off([^)]*i2c touch) //' /boot/firmware/config.txt && sudo reboot` |
+| `touch` | an active `dtoverlay=waveshare-4dpic-*` line and `~/fc-v1/robot/touch.sh` (touch on at boot, unbound while a stack runs; [policy since Nov 28](../README.md#i2c-bus-change-on-mts-2026-11-25-operator-approved)) | remove the `#fc-off(<date> i2c touch) ` prefix (touch.sh itself comes from staging) | `sudo sed -i 's/^[[:space:]]*dtoverlay=waveshare-4dpic/#fc-off(<date> i2c touch) dtoverlay=waveshare-4dpic/' /boot/firmware/config.txt && sudo reboot` |
 | `imu_v4` | the stock driver `.so` is a link to `~/fc-v1/build/imu-filter-v5/...` and that build contains `FC_IMU_CAL` and `FC_SHTP` (v5 since Nov 28; a v4 build reads missing) | stack stopped: copy this card's `control_board_hardware_interface` source, apply the staged `imu/stock-imu-filter.patch` (refuses if it does not apply, or differs from the laptop's), colcon build + `test_fc*` tests (same recipe as on mts), then move the old `.so` to `.so.stock-link` and link v4 | `~/fc-v1/robot/fcctl.sh stop; cd ~/pupperv3-monorepo/ros2_ws/install/control_board_hardware_interface/lib && rm libcontrol_board_hardware_interface.so && mv libcontrol_board_hardware_interface.so.stock-link libcontrol_board_hardware_interface.so` |
 
 - The `config.txt` items need passwordless sudo and a reboot. `apply` first copies `config.txt` to `config.txt.bak-pre-fc-os-<date>`. `imu_v4` needs no sudo.
 - `imu_cal.json` is never copied or touched. The accel bias belongs to one chip, so each robot runs `fcctl.sh imu-level` itself (`--check` shows `info imu_cal`).
 - Builds differ in sha256 per card, so the check looks for the `FC_IMU_CAL` + `FC_SHTP` markers instead of a sha. red: v5 `d6017999…` (Nov 28); mts: the same v5 build, copied from red (same monorepo `0e50afb`), linked Nov 28.
-- Verified on a fake Pi (tests) and with a read-only `--check mts blue blue 10` on 2026-11-27: all five items read `ok` on mts, and the v4 sha is `f849f2547da2`. `apply` has not yet run on a real card.
+- Verified on a fake Pi (tests) and with a read-only `--check mts blue blue 10` on 2026-11-27: all five items read `ok` on mts (`touch` then meant overlays off), and the v4 sha is `f849f2547da2`. `apply` has not yet run on a real card.
 
 ## Per-robot calibration (red, ~20 min; repeat for blue if its tag is ever remounted)
 

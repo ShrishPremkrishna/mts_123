@@ -47,7 +47,8 @@ Nov 27 evening runs are named `20261128T…`).
 
 Cloned from mts on Nov 28 (live file copy onto a USB drive + offline identity reset, [PROVISION.md](robot/provision/PROVISION.md#path-a-clone-mts-used-nov-28)).
 **device-free**: boots (Pi 5), `ssh pupper-red`, LAN 10.5.6.37, Tailscale node `pupper-red`; `provision.sh --check`: 20 pass,
-1 fail (no paired DualSense); all Pi OS items ok incl. `imu_v4`; I2C shows IMU 0x4B + ADC 0x48.
+1 fail (no paired DualSense); all Pi OS items ok incl. `imu_v4` (`touch` under the old overlays-off rule); I2C shows IMU 0x4B + ADC 0x48.
+**Touchscreen (Nov 28, operator, both robots):** overlays on at boot for Wi-Fi setup; `touch.sh` unbinds the GT911 from start to stop ([robot/README.md](robot/README.md#i2c-bus-change-on-mts-2026-11-25-operator-approved)). **device-free** (tests); not yet seen on a robot.
 **robot** (Nov 28, on the stand, legs off): homes 12/12 in 3.6–3.7 s (×3); IMU driver **v5** (SHTP continuation fix,
 [imu-filter.md](notes/imu-filter.md#v5-shtp-continuation-reads-2026-11-28-installed-on-red)): 0 % bad accel frames, 0 % frozen gyro over
 3 starts (v4: 5–7 %, 37 %); `imu-level` saved, `check` 0.01°. **Stand, legs moving (Nov 28, both robots):** Ready
