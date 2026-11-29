@@ -14,8 +14,8 @@
 #                  state (never `tailscale logout`: that would log out the source robot too), clear the
 #                  copied ~/fc-v1/run state. Done once (marker /var/lib/fc-provision/identity). Reboot after.
 #   --apply-os     ALSO, after staging, apply the Pi OS/driver changes mts has and a fresh card lacks
-#                  (provision/os_items.sh: Hailo off, fan curve, pupper-gui off, GT911 touch overlays off,
-#                  v4 IMU driver built from this card's source + linked). Prints each missing item, what it
+#                  (provision/os_items.sh: Hailo off, fan curve, pupper-gui off, GT911 touch overlays ON (touch.sh turns touch off while a stack runs),
+#                  v5 IMU driver built from this card's source + linked). Prints each missing item, what it
 #                  will change and its undo, then asks you to type the Pi's hostname. Boot changes need a
 #                  reboot (printed). Never copies imu_cal.json: run `fcctl.sh imu-level` on each robot.
 #   --yes          do not ask before --fix-clone-identity or --apply-os.
