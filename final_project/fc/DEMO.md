@@ -71,7 +71,7 @@ rehearse ×5, no code, charge. Thu 3 two warm-up goals, demo. **Do not build:** 
 |---|---|---|
 | Fall | Fallen cutoff drops it (or R3). Lift it out; play on solo or show film | "No get-up yet. It cut its own motors." |
 | `imu_bad` / tracking lost | App already zeroed it. Wait 3 s, referee checks the tag | "It lost sight of itself, so it stopped." |
-| Ball stuck in a corner / robots tangled | Referee stick, counter +1 | "Referee touch, that's one." |
+| Ball pinned on the fence or in a corner ~3 s / robots tangled | Referee pushes it off the fence toward the middle (stick), counter +1. Sim: corners eat ~26 s of 90; this rule lifts ~1.4 → ~1.9 goals/game ([brain notes](notes/brain.md)) | "Referee touch, that's one." |
 | App crash | Bridge stops the robot within 0.25 s; one relaunch (< 10 s), else film | "Laptop goes quiet, robot stops." |
 | E-STOP not confirmed | R3 | — |
 
