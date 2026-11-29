@@ -77,7 +77,7 @@ identity reset on the booted clone (needs passwordless sudo; keep mts off until 
 
 - The `config.txt` items need passwordless sudo and a reboot. `apply` first copies `config.txt` to `config.txt.bak-pre-fc-os-<date>`. `imu_v4` needs no sudo.
 - `imu_cal.json` is never copied or touched. The accel bias belongs to one chip, so each robot runs `fcctl.sh imu-level` itself (`--check` shows `info imu_cal`).
-- Builds differ in sha256 per card, so the check looks for the `FC_IMU_CAL` + `FC_SHTP` markers instead of a sha. red: v5 `d6017999…` (Nov 28); mts still v4 `f849f254…` (reads missing until it gets v5).
+- Builds differ in sha256 per card, so the check looks for the `FC_IMU_CAL` + `FC_SHTP` markers instead of a sha. red: v5 `d6017999…` (Nov 28); mts: the same v5 build, copied from red (same monorepo `0e50afb`), linked Nov 28.
 - Verified on a fake Pi (tests) and with a read-only `--check mts blue blue 10` on 2026-11-27: all five items read `ok` on mts, and the v4 sha is `f849f2547da2`. `apply` has not yet run on a real card.
 
 ## Per-robot calibration (red, ~20 min; repeat for blue if its tag is ever remounted)

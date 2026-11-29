@@ -388,7 +388,7 @@ modes) needs Linux and is skipped on the Mac; run it with (`--init` reaps zombie
 (sha256 `d6017999…1ae9360`; [imu-filter.md v5](../notes/imu-filter.md#v5-shtp-continuation-reads-2026-11-28-installed-on-red)).
 v4 copied zero padding from a not-ready continuation read into the accel (5–7 % bad frames, 37 % frozen gyro on red);
 v5: 0 % and 0 % over 3 stack starts, `imu-level check` 0.01°. Undo (stack stopped): relink the `imu-filter-v4` build.
-The patch in this repo is now v5; mts still runs its v4 build.
+**mts runs the same v5 build since 2026-11-28** (copied from red, same monorepo `0e50afb`): v4 showed 7–8 % bad accel frames there (3 × 10 s), v5 0 % (3 × 10 s), homing 12/12 in 3.7 s, `imu-level check` 0.83° with its Nov 27 calibration. Undo: same relink.
 
 `~/pupperv3-monorepo/ros2_ws/install/control_board_hardware_interface/lib/libcontrol_board_hardware_interface.so`
 links to **v4** `~/fc-v1/build/imu-filter-v4/install/control_board_hardware_interface/lib/libcontrol_board_hardware_interface.so`

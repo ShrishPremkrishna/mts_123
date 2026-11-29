@@ -28,7 +28,7 @@ Nov 27 evening runs are named `20261128T…`).
 | Keeper (shuffle mid-mouth, shift toward the ball, lateral response 0eafdc5) | **robot** Nov 27: 78 % on-target saves vs Shrish |
 | Show flow (W warm-up, walk to spot, K 3-2-1, 90 s, spin celebration, reset), one robot vs a human | **robot** Nov 27 (5–1) + sim |
 | Signed UDP link, 50 Hz bridge, 0.25 s dead-man, fallen cutoff 45° (fired Nov 27 ×2), E-STOP latched until Ready | **robot** + **device-free** |
-| IMU health hold; bridge auto lie-down on a sustained bad IMU; IMU driver v4 + `fcctl.sh imu-level` on mts; driver v5 (SHTP continuation fix) on red | **robot** Nov 25/27; mts chip still degraded ([RCA](notes/rca-20261127-tilt.md)) |
+| IMU health hold; bridge auto lie-down on a sustained bad IMU; IMU driver v5 (SHTP continuation fix) + `fcctl.sh imu-level` on both robots (mts: 7–8 % bad accel frames on v4 → 0 %, Nov 28) | **robot** Nov 25/27; mts chip still degraded ([RCA](notes/rca-20261127-tilt.md)) |
 | Field from corner tags, `ctl ballcal`, `rollcal`, `robotcal`; Play screen, `/ops`, run logs, presets, `fc.ctl` | **robot** + **device-free** |
 
 ## Built since the Nov 27 evening session — not on the floor yet
