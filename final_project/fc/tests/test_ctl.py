@@ -184,7 +184,7 @@ def test_fmt_status_camera():
                         " · loop 30Hz ovr 2 · ball (0.1,-0.2) 0.1s")
     assert lines[1].startswith("eye 29.6fps calib ok err 0.84px")
     b = lines[2]
-    for part in ("blue: OK 'ready'", "phase ready", "link ok p95 9.4ms loss 0 ack 0", "imu ok 2.1°", "cap 0.8 hh on",
+    for part in ("blue: OK 'ready'", "phase ready", "link ok p95 9.4ms loss 0% ack 0", "imu ok 2.1°", "cap 0.8 hh on",
                  "pose (-0.8,0,3°) 0.1s", "op ready rc 0"):
         assert part in b, part
 
@@ -207,10 +207,12 @@ def test_check_robot_gates():
     bad = {**CAMERA_STATE, "eye": {**CAMERA_STATE["eye"], "fps": 9, "calib_err_px": 2.0},
            "link": {"blue": {**CAMERA_STATE["link"]["blue"], "rtt_p95_ms": 310.0, "loss": 0.05}}}
     ok, notes = ctl.check_robot(bad, "blue", yaw=90)
-    assert not ok and all(k in notes[0] for k in ("eye 9fps", "calib 2px", "p95 310ms", "loss 0.05", "yaw 3°"))
+    assert not ok and all(k in notes[0] for k in ("eye 9fps", "calib 2px", "p95 310ms", "loss 5% (max 2%)", "yaw 3°"))
     wifi = {**CAMERA_STATE, "link": {"blue": {**CAMERA_STATE["link"]["blue"], "loss": 0.002}}}   # real Wi-Fi: 0.2 %
     assert ctl.check_robot(wifi, "blue", ball=True, yaw=0)[0]
-    assert not ctl.check_robot(wifi, "blue", ball=True, yaw=0, loss=0.0)[0]
+    ok, notes = ctl.check_robot(wifi, "blue", ball=True, yaw=0, loss=0.0)
+    assert not ok and "loss 0.2% (max 0%)" in notes[0]                 # not "loss 0 (max 0)"
+    assert ctl.pct(0.0007) == "0.07%" and ctl.pct(None) == "-"
 
 
 def test_check_robot_rtt_warns_then_fails_like_real_networks():
@@ -480,8 +482,11 @@ def test_ready_refuses_to_home_without_flag(capsys):
         ctl.cmd_ready(c, ap.parse_args(["ready", "blue"]))
     c = RealOpsClient("off", READY_LINES)
     ctl.cmd_ready(c, ap.parse_args(["ready", "blue", "--home"]))
-    assert c.posts[-1] == ("/robot", {"robot": "blue", "op": "ready", "confirm": True})
+    assert c.posts[-1] == ("/robot", {"robot": "blue", "op": "ready", "confirm": True, "home": True})
     out = capsys.readouterr().out
+    c = RealOpsClient("homed", READY_LINES)                    # no --home: the app sends fcctl ready --no-home
+    ctl.cmd_ready(c, ap.parse_args(["ready", "blue"]))
+    assert c.posts[-1] == ("/robot", {"robot": "blue", "op": "ready", "confirm": True, "home": False})
     assert "homed [speed_cap 0.49] [heading_hold on]" in out and out.rstrip().endswith("READY blue · cap 0.49 hh on")
 
 
@@ -490,7 +495,7 @@ def test_ready_back_cap_flag(capsys):
     lines = [READY_LINES[0], {**READY_LINES[1], "speed_cap": 1.5, "back_cap": 0.45}, READY_LINES[2]]
     c = RealOpsClient("off", lines)
     ctl.cmd_ready(c, ap.parse_args(["ready", "blue", "--home", "--back-cap", "0.45"]))
-    assert c.posts[-1] == ("/robot", {"robot": "blue", "op": "ready", "confirm": True, "back_cap": 0.45})
+    assert c.posts[-1] == ("/robot", {"robot": "blue", "op": "ready", "confirm": True, "home": True, "back_cap": 0.45})
     out = capsys.readouterr().out
     assert "[speed_cap 1.5] [back_cap 0.45]" in out and out.rstrip().endswith("READY blue · cap 1.5 hh on back 0.45")
     c = RealOpsClient("off", lines)                             # the stack runs another back cap: refused

@@ -957,6 +957,22 @@ class App:
                         for rid in ids)
         return f"{why}, or start a mode without {'it' if len(ids) == 1 else 'them'}"
 
+    def not_ready(self, rid: str) -> str | None:
+        """Why a Play mode must not start with this real robot (None = go): it needs fcctl phase ready AND bridge acks
+        (the pretend robot of --dry-run-ops without a link counts as linked). The sim is always ready. Caller holds
+        the lock. Shown on the mode tile and refused by mode.start."""
+        if self.sim is not None:
+            return None
+        n = rid.upper()
+        if rid in self.estops:
+            return f"{n} e-stopped: Get up (G)"
+        if self.robot_phase.get(rid) != "ready":
+            return f"{n} not ready: press Ready on Home"
+        pretend = self.dry_run_ops and self.link is None
+        if not pretend and not (self.link is not None and (self._lstat.get(rid) or {}).get("connected")):
+            return f"{n} not ready: no link acks (Wi-Fi?)"
+        return None
+
     def out_of_play(self, rid: str) -> str | None:
         """halted(), or "no_link": the link is on and the robot's bridge has not acked within
         link.CONNECTED_AGE_S (it cannot move on our commands). For the Coach and the kickoff wait."""
@@ -1831,6 +1847,9 @@ class App:
             halted = [r for r in want if self.halted(r)]
             if halted:            # say so before ending what runs now
                 return {"ok": False, "error": self.halt_reason(halted)}
+            unready = [w for w in (self.not_ready(r) for r in want) if w]
+            if unready:           # a real robot that is not standing and linked would just stand there
+                return {"ok": False, "error": "; ".join(unready)}
             if mode in ("human", "pvp") and seconds is not None:
                 lo, hi = LIMITS["match_s"]
                 if not lo <= seconds <= hi:
@@ -2077,7 +2096,10 @@ class App:
                 return {"ok": False, "error": "; ".join(serr)}
             # The operator confirmed in the UI: ready homes (stack not running) or stands (homed), and
             # re-arms a latched e-stop; fcctl needs --confirm for each. Stack options come last.
-            args = [op, profile, "--confirm", *stack_args(stack)]
+            # Only an explicit Home (home=true) may start the stack: every other ready sends --no-home, so a stack
+            # that died after the status check is refused on the Pi instead of homing on the floor.
+            home = op == "start" or body.get("home") is True
+            args = [op, profile, "--confirm", *([] if home else ["--no-home"]), *stack_args(stack)]
             pov = body.get("pov")
             if pov is not None and not isinstance(pov, bool):
                 return {"ok": False, "error": "pov must be true or false"}
@@ -2136,6 +2158,11 @@ class App:
         lines: list = []
         if op == "status":
             lines = [[0.2, {"phase": ph, "light": "dry run", "phase_detail": "pretend robot (--dry-run-ops)"}]]
+        elif op == "ready" and ph == "off" and home is not True:   # --no-home, like fcctl: never homes
+            lines = [[0.3, {"phase": "error", "ok": False, "action": "refused", "at": "not_homed",
+                            "msg": "not homed (stack not running): put it on the stand and press Home (pretend)",
+                            "done": True}]]
+            rc = 7
         elif op in ("ready", "start") and ph == "off":
             lines = [[d, {"phase": "starting", "ok": True, "msg": "homing (pretend)"}],
                      [d, {"phase": "homed", "ok": True, "msg": "homed. Move the robot to the floor (pretend)", "done": True}]]
@@ -2450,6 +2477,7 @@ class App:
                 "ready": hl["level"] == "ok" and (self.sim is not None or self.robot_phase.get(r.id) == "ready"),
                 "estop": estop_view(r.id, self.estops[r.id], now, self.link is not None, self.sim is not None,
                                     ESTOP_RESEND_S) if r.id in self.estops else None,
+                "not_ready": self.not_ready(r.id),   # why a Play mode cannot start with it (None = can)
                 "phase": self.robot_phase.get(r.id), "playing": r.id in self.playing,
                 "phase_age": None if self.phase_age(r.id, now) is None else round(self.phase_age(r.id, now), 1),
                 "setup": setup_step(self.source, r.host, self.dry_run_ops, self.robot_phase.get(r.id), self.ops.get(r.id),

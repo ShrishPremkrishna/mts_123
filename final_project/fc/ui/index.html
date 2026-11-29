@@ -349,7 +349,7 @@ function renderRobots() {
             `<button data-op="${op}" data-r="${esc(r.id)}">${op.replace("_", " ")}</button>`).join("")}
         </div>
         <div class="row">
-          <button data-op="ready" data-r="${esc(r.id)}" class="danger" title="fcctl ready --confirm: stack off -> home on the stand; homed -> stand + bridge; also re-arms after E-STOP">ready</button>
+          <button data-op="ready" data-r="${esc(r.id)}" class="danger" title="fcctl ready --confirm --no-home: homed -> stand + bridge; also re-arms after E-STOP. Stack off: refused (start homes, on the stand)">ready</button>
           <button data-op="start" data-r="${esc(r.id)}" class="danger">start</button>
           profile <select id="prof-${esc(r.id)}" data-prof="${esc(r.id)}"></select>
         </div>
@@ -367,7 +367,9 @@ function renderRobots() {
       if (body.op === "start" || body.op === "ready") {
         body.profile = $("prof-" + body.robot).value;
         const st = stackTxt(S.preset.stack);
-        if (!confirm(`${body.op} ${body.robot} with profile ${body.profile}${st ? " (" + st + ")" : ""}? Stack off: HOMES THE LEGS (robot on the stand). Homed: ready STANDS it up${S.estop[body.robot] ? " and clears the E-STOP" : ""}. Area clear, R3 within reach?`)) return;
+        if (!confirm(body.op === "start"
+            ? `start ${body.robot} with profile ${body.profile}${st ? " (" + st + ")" : ""}? HOMES THE LEGS: robot on the stand?`
+            : `ready ${body.robot}? Homed: STANDS it up${S.estop[body.robot] ? " and clears the E-STOP" : ""}; stack off: refused (never homes). Area clear, R3 within reach?`)) return;
         body.confirm = true;
       }
       if (body.op === "imu_test") {

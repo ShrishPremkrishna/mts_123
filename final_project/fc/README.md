@@ -103,10 +103,12 @@ One look and one set of building blocks: [ui/kit/](ui/kit/) (`tokens.css` every 
   Each robot card has two named buttons and says in capitals where the robot must be:
   **Home** (PUT BLUE ON THE STAND: homes the legs, only from stack off, asks "on the stand?") and **Ready**
   (MOVE BLUE TO THE FLOOR: stands up and starts the link, asks "on the floor?"; off with a reason until homed; it
-  never homes). The one other action that applies shows next to them: **Get up** (e-stopped / fallen, no homing),
+  never homes: the app sends `fcctl ready --no-home`, so a stack that died since the check is refused on the Pi).
+  The one other action that applies shows next to them: **Get up** (e-stopped / fallen, no homing),
   Check again (unreachable), Stop stack (fault), Re-arm on Ready (IMU fault). **Lie down (stay homed)** =
-  `down --keep-stack` (Ready stands it again, no stand needed); **Lie down + stack off** = full down (next time:
-  Home on the stand). Every button runs `fcctl status` first and acts only if the fresh phase is that button's
+  `down --keep-stack` (Ready stands it again, no stand needed); **Lie down + stack off** = full down, asks first
+  (next time: Home on the stand). While e-stopped, a refused Get up / Ready says why on the card and tile (e.g.
+  not upright). Every button runs `fcctl status` first and acts only if the fresh phase is that button's
   step; a page checks an unknown robot once by itself. FIELD CAM: **Fit field** = `eye.recalibrate` (field empty,
   4 corner tags visible; idle only; a failed fit keeps the old calibration and says so). **Simulation** shows the
   sim field; **Test bench** opens `/ops`. Choosing the mode that is not running asks, then restarts the app in
@@ -114,14 +116,15 @@ One look and one set of building blocks: [ui/kit/](ui/kit/) (`tokens.css` every 
 - **Play `/play`**: field camera with the overlays (C: drawn map), player tiles (robot camera on top when it
   has one; 1/2 swap it into the big view), the decision ticker, one banner per fact and, while idle (or a match
   is paused), the **modes strip**: Goalie, Offense, Human vs Pupper, Pupper vs Pupper, each with a robot picker
-  and a duration (remembered per browser) and Start = `mode.start`. Goalie = test goalie for N s (live plate:
+  and a duration (remembered per browser) and Start = `mode.start` (off with the reason, and refused server side,
+  while a selected real robot is not phase ready with link acks: "BLUE not ready: press Ready on Home"). Goalie = test goalie for N s (live plate:
   saves / conceded / shots). Offense = autoplay `reset=none after_roll=attack` for N min: the robot dribbles to a
   goal, waits for a person to put the ball back in play, attacks again (alternate goals); it never carries the
   ball back. The two match modes set `match_s` and kick off. The header clock counts down for all four; each
   ends on an end card (H hides it). Starting a mode while another runs or a match is paused asks first
   (`replace=true`); K is refused while a goalie / offense / test run is on (it still ends a warm-up). Keys: **Space stop** and **Esc E-STOP**
   always (even over a dialog), K kickoff (current players), P play / start now / pause / resume, R back to the
-  kickoff spots, E end match, T / shift+T referee touch, G get up the e-stopped robot (sim: clear), W warm-up,
+  kickoff spots, E end match (asks first), T / shift+T referee touch, G get up the e-stopped robot (sim: clear), W warm-up,
   C field view, 1/2 robot cameras, Tab Robots drawer (the same robot cards, plus match jobs), H hide the end card.
   A (autoplay with the ball brought back) and V (cycle players) stay on `/ops` / ctl only.
 - **Rehearsal without robots**: `--source camera --video synthetic --no-link --dry-run-ops` gives each robot a
@@ -243,7 +246,8 @@ Network: `link.py` sends to robots.json `udp_host` (or `--udp-host`) when set, e
 
 Robot ops run `ssh <host> bash ~/fc-v1/robot/fcctl.sh ...` or `fc/robot/stage.sh <host>` in the
 background; `start` and `ready` ask for confirmation because they home the legs or stand the robot up, and
-the app then passes `--confirm` (`ready <profile> --confirm [stack options]`: stack off → homes and stops;
+the app then passes `--confirm` (`ready <profile> --confirm [--no-home] [stack options]`: stack off → homes and
+stops, only for Home (`home=true`; every other Ready adds `--no-home`: stack off → refused, exit 7);
 homed → stands, starts the bridge and re-arms an e-stop). `ready` and `down` stream their JSON progress lines
 (`phase`, `elapsed`, `ok`, `msg`/`error`) into the op state and the Play card (timeout 300 s / 90 s); `phase`
 from `ready`/`status` feeds the health light. `stop` and `down` are never refused, and never get `--force`. The host comes only from

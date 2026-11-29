@@ -1039,7 +1039,8 @@ def _setup_next(source, host, dry_run, phase, op, estopped, detail, age, linked,
         return {**out, "step": "unreachable", "label": "Retry", "op": "robot.status", "reason": "not reachable over ssh"}
     if phase == "ready" and linked and not estopped:
         return {**out, "step": "ready", "label": "Ready", "op": None, "reason": "Standing, linked"}
-    if phase == "ready" and not linked:
+    # e-stopped with no acks is not a dead end: Get up restarts the latched bridge (below), so it skips "No link"
+    if phase == "ready" and not linked and not estopped:
         if fresh:   # the Pi says bridge up, the laptop gets no acks: checking again will not fix it
             return {**out, "step": "nolink", "label": "No link", "op": None,
                     "reason": "Pi bridge up, no acks here: wifi, udp_host or --no-link"}
@@ -1186,6 +1187,21 @@ def calibration_note(cal: dict | None) -> str | None:
     return None
 
 
+REFUSED_AT = {"upright", "imu_fault", "stack", "not_homed", "args", "profile"}   # fcctl "at" = nothing moved
+
+
+def rearm_failure(op: dict | None) -> str | None:
+    """'Get up refused: <fcctl reason>' for a finished, failed ready / getup op; None otherwise."""
+    if not op or op.get("op") not in ("ready", "getup") or op.get("running"):
+        return None
+    prog = op.get("progress") or {}
+    if op.get("rc") in (0, None) and prog.get("ok") is not False and not prog.get("error"):
+        return None
+    word = "Get up" if op["op"] == "getup" else "Ready"
+    verb = "refused" if prog.get("at") in REFUSED_AT else "failed"
+    return f"{word} {verb}: {prog.get('error') or prog.get('msg') or 'rc ' + str(op.get('rc'))}"
+
+
 def health(source: str, active: bool, seen: bool, L: dict | None, has_link: bool, op: dict | None,
            phase: str | None, imu_bad: bool, mux_lost: bool, estopped: bool = False) -> dict:
     """One traffic light per robot: level ok|warn|bad|off and a short text. Never claims ready
@@ -1193,6 +1209,9 @@ def health(source: str, active: bool, seen: bool, L: dict | None, has_link: bool
     if not active:
         return {"level": "off", "text": "not in this session"}
     if estopped:
+        why = rearm_failure(op)
+        if why:     # the last Get up / Ready was refused: say why (e.g. not upright), not just "Get up"
+            return {"level": "bad", "text": f"E-STOPPED · {why}"[:160], "fail": True}
         return {"level": "bad", "text": "E-STOPPED · stack off: Home on the stand" if phase == "off"
                 else "E-STOPPED · re-arm = Get up"}
     if down_failed(op):

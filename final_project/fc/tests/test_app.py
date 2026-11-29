@@ -710,7 +710,7 @@ def test_ready_streams_progress_and_down_never_refused(live_ops, monkeypatch):
     gate.set()
     assert wait(lambda: app.robot_phase.get("blue") == "ready" and not ready_state["running"], 2)
     assert ready_state["rc"] == 0 and ready_state["progress"]["ok"] is True
-    assert calls[0][-3:] == ["--", "mts", "bash ~/fc-v1/robot/fcctl.sh ready stock --confirm"]
+    assert calls[0][-3:] == ["--", "mts", "bash ~/fc-v1/robot/fcctl.sh ready stock --confirm --no-home"]
     assert calls[1][-3:] == ["--", "mts", "bash ~/fc-v1/robot/fcctl.sh down"]
     assert not any("--force" in " ".join(map(str, c)) for c in calls)
     # a refused down (still standing) is loud on the light and the Play screen banners
@@ -884,7 +884,7 @@ def test_preset_stack_passes_allowlisted_options_to_ready(live_ops, monkeypatch,
     r = app.preset({"op": "load", "name": "fastbot"})
     assert r["ok"] and not r["errors"] and app.preset_stack == {"speed_cap": 0.8, "heading_hold": "off"}
     assert app.robot_op({"robot": "blue", "op": "ready", "confirm": True})["ok"]
-    assert seen[-1][-1] == "bash ~/fc-v1/robot/fcctl.sh ready stock --confirm --speed-cap 0.80 --heading-hold off"
+    assert seen[-1][-1] == "bash ~/fc-v1/robot/fcctl.sh ready stock --confirm --no-home --speed-cap 0.80 --heading-hold off"
     for bad in ({"speed_cap": 1.51}, {"speed_cap": "0.8; reboot"}, {"heading_hold": "maybe"}, {"rm": 1}, "x"):
         stack, err = fcapp.validate_stack(bad)
         assert err and stack == {}, bad
@@ -892,7 +892,7 @@ def test_preset_stack_passes_allowlisted_options_to_ready(live_ops, monkeypatch,
     r = app.preset({"op": "load", "name": "badstack"})
     assert r["errors"] and app.preset_stack == {}
     assert app.robot_op({"robot": "blue", "op": "ready", "confirm": True})["ok"]
-    assert seen[-1][-1] == "bash ~/fc-v1/robot/fcctl.sh ready stock --confirm"     # no options without _stack
+    assert seen[-1][-1] == "bash ~/fc-v1/robot/fcctl.sh ready stock --confirm --no-home"     # no options without _stack
     app.preset({"op": "load", "name": "fastbot"})
     assert app.preset({"op": "save", "name": "copy"})["ok"]
     assert json.loads((app.presets_dir / "copy.json").read_text())["_stack"] == {"speed_cap": 0.8, "heading_hold": "off"}
@@ -918,12 +918,12 @@ def test_back_cap_preset_and_ready_override(live_ops, monkeypatch):
     (app.presets_dir / "backer.json").write_text(json.dumps({"_stack": {"speed_cap": 1.5, "back_cap": 0.45}}))
     assert app.preset({"op": "load", "name": "backer"})["ok"] and app.preset_stack == {"speed_cap": 1.5, "back_cap": 0.45}
     assert app.robot_op({"robot": "blue", "op": "ready", "confirm": True})["ok"]
-    assert seen[-1][-1].endswith("ready stock --confirm --speed-cap 1.50 --back-cap 0.45")
+    assert seen[-1][-1].endswith("ready stock --confirm --no-home --speed-cap 1.50 --back-cap 0.45")
     # ctl ready --back-cap: this start only, on top of the preset's _stack (like play: speed cap 1.5)
     (app.presets_dir / "plain.json").write_text(json.dumps({"_stack": {"speed_cap": 1.5}}))
     assert app.preset({"op": "load", "name": "plain"})["ok"]
     assert app.robot_op({"robot": "blue", "op": "ready", "confirm": True, "back_cap": 0.4})["ok"]
-    assert seen[-1][-1].endswith("ready stock --confirm --speed-cap 1.50 --back-cap 0.40")
+    assert seen[-1][-1].endswith("ready stock --confirm --no-home --speed-cap 1.50 --back-cap 0.40")
     assert app.preset_stack == {"speed_cap": 1.5}                    # the preset is not changed
     for bad in (0.29, 0.61, "0.4; reboot", True):
         r = app.robot_op({"robot": "blue", "op": "ready", "confirm": True, "back_cap": bad})
@@ -1253,6 +1253,13 @@ def test_dry_run_pretend_robot_walks_home_ready_down(server):
     assert op("robot.down")["play"]["robots"]["blue"]["phase"] == "off"
     s = op("robot.getup", confirm=True)                             # stack off: get up refuses, like fcctl
     assert s["ops"]["blue"]["rc"] == 1 and s["play"]["robots"]["blue"]["phase"] == "off"
+    # a Ready that slipped past the status check (stack died since): --no-home, refused, nothing homes
+    r = app.robot_op({"robot": "blue", "op": "ready", "confirm": True})
+    assert r["ok"] and r["cmd"].endswith("ready stock --confirm --no-home")
+    assert wait(lambda: not state(base)["ops"]["blue"]["running"], 5)
+    s = state(base)
+    assert s["ops"]["blue"]["rc"] == 7 and s["ops"]["blue"]["progress"]["at"] == "not_homed"
+    assert s["play"]["robots"]["blue"]["phase"] == "off"
 
 
 def test_mode_start_runs_each_mode_and_asks_before_replacing(server):
@@ -1280,7 +1287,7 @@ def test_mode_start_runs_each_mode_and_asks_before_replacing(server):
     assert r["ok"] and s["play"]["playing"] == ["red"] and s["test"]["show"] == "human" and s["params"]["match_s"] == 90
     assert s["play"]["last_match"]["result"] == "ended"                # the replaced match kept its final score
     post(base, "/api/op", {"op": "stop"})
-    post(base, "/api/op", {"op": "match.end"})
+    post(base, "/api/op", {"op": "match.end", "args": {"confirm": True}})
     assert run(mode="pvp", seconds=5)["code"] == "bad_args"            # below the 10 s floor
     assert state(base)["mode"] == "idle"
 

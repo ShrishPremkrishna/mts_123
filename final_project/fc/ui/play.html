@@ -77,6 +77,7 @@
   .mode[aria-disabled="true"] { opacity:.45; }
   .mode .mt { font-size:var(--t-4); }
   .mode .md { color:var(--c-ink-3); font-size:var(--t-1); font-weight:600; min-height:2.4em; }
+  .mode .md[data-level="bad"] { color:var(--c-red-soft); }
   .mode .seg button { padding:var(--s-1) var(--s-2); }
   .stepper { display:flex; align-items:center; gap:var(--s-1); }
   .stepper .btn { padding:var(--s-1) var(--s-3); }
@@ -212,8 +213,12 @@ function busyLabel(s) {
   if (s.test) return SHOW[s.test.show] || cap(String(s.test.name).replace("_", " "));
   return null;
 }
+// why a mode cannot start: a selected real robot not standing + linked (server play_state robots[id].not_ready)
+const blockOf = (m, s) => (m.solo ? [robotOf(m, s)] : s.active).map((rid) => (s.play.robots[rid] || {}).not_ready).find(Boolean) || null;
 async function startMode(m) {
   const s = store.get(); if (!s) return;
+  const block = blockOf(m, s);
+  if (block) { toast(block, "bad"); return; }
   const busy = busyLabel(s);
   if (busy && !await ask({ title: `End ${busy}?`, lines: [`${busy} is ${s.play.flow && s.play.flow.phase === "paused" ? "paused" : "running"}.`,
         `Starting ${m.title} ends it now${s.play.flow ? " (its score so far becomes the final score)" : ""}.`], yes: `End it, start ${m.title}` })) return;
@@ -230,16 +235,16 @@ function renderModes(s) {
       s.active.map((rid) => h("span", { class: "pip", "data-team": teamOf(s, rid) }, h("i", { class: "light", "data-level": (s.play.robots[rid] || {}).ready ? "ok" : "off" }), NAME(rid))),
       ready.length < s.active.length ? h("span", null, h("span", { class: "key" }, "Tab"), " Robots") : null),
     h("div", { class: "row" }, MODES.map((m) => {
-      const off = !m.solo && s.active.length < 2, rid = robotOf(m, s);
+      const off = !m.solo && s.active.length < 2, rid = robotOf(m, s), block = off ? null : blockOf(m, s);
       return h("div", { class: "mode", "aria-disabled": String(off) },
         h("span", { class: "mt display" }, m.title),
-        h("span", { class: "md" }, off ? "Needs two robots" : m.what),
+        h("span", { class: "md", "data-level": block ? "bad" : null }, off ? "Needs two robots" : block || m.what),
         m.solo && s.active.length > 1 ? h("div", { class: "seg" }, s.active.map((q) => h("button", { type: "button", "data-team": teamOf(s, q),
           "aria-pressed": String(q === rid), onclick: () => setRobot(m, q) }, NAME(q)))) : null,
         h("div", { class: "stepper" }, h("button", { class: "btn", type: "button", title: "shorter", onclick: () => stepDur(m, -1) }, "−"),
           h("span", { class: "v num", title: m.id === "goalie" || m.id === "offense" ? "how long it runs" : "match length" }, clock(durOf(m))),
           h("button", { class: "btn", type: "button", title: "longer", onclick: () => stepDur(m, 1) }, "+"),
-          h("button", { class: "btn go", type: "button", "data-tone": "go", "aria-disabled": String(off),
+          h("button", { class: "btn go", type: "button", "data-tone": "go", "aria-disabled": String(off || !!block), title: block || null,
             "data-team": m.solo ? teamOf(s, rid) : null, onclick: () => startMode(m) }, "Start")));
     }))];
   patch(el, keyOf(nodes), () => nodes);
@@ -296,7 +301,7 @@ function tileBody(s, r) {
   return [
     h("div", { class: "tile-head" }, h("span", { class: "tile-name display" }, NAME(r.id)), h("i", { class: "light", "data-level": hl.level, title: hl.text })),
     h("div", null, h("span", { class: "plate role display", "data-fill": es ? "stop" : role === "ATTACK" ? "team" : "outline" }, h("span", null, role))),
-    h("div", { class: "action" }, es ? "Legs off. Get up (G) re-arms it." : playing && s.play.flow ? cap(pr.action || "") : cap(hl.text)),
+    h("div", { class: "action" }, es ? (hl.fail ? hl.text : "Legs off. Get up (G) re-arms it.") : playing && s.play.flow ? cap(pr.action || "") : cap(hl.text)),
     h("div", { class: "stats num" }, active ? [
       h("div", { class: "stat", "data-level": seen ? null : "warn" }, icon("eye"), seen ? `${Math.round(me.age * 1000)} ms` : "not seen"),
       h("div", { class: "stat", "data-level": bseen ? null : "warn" }, icon("ball"), bseen && me ? `${Math.hypot(b.x - me.x, b.y - me.y).toFixed(2)} m` : "not seen"),

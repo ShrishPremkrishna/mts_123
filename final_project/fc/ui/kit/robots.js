@@ -105,8 +105,13 @@ export function robotCard(s, r, ops, opt = {}) {
                                      onclick: () => setupPress(ops, r, "alt") }, mine && su.primary === "alt" ? "Checking…" : su.alt.label) : null,
       real && running && ["standing", "ready"].includes(pr.phase) ? btn("Lie down (stay homed)", "robot.down", { robot: r.id, keep_stack: true },
         { title: "Lies down, the stack keeps running: Ready stands it again, no stand needed" }) : null,
-      real && running ? btn("Lie down + stack off", "robot.down", { robot: r.id },
-        { title: "Lies down and stops the stack: next time it needs Home on the stand" }) : null,
+      real && running ? h("button", { class: "btn", type: "button", title: "Lies down and stops the stack: next time it needs Home on the stand",
+        onclick: async () => {   // asks first: undoing it means Home on the stand (~1 min), not just Ready
+          const yes = `Lie down + stack off ${NAME(r.id)}`;
+          if (await ask({ title: yes, team: r.team, yes, lines: ["Lies down and STOPS THE STACK.",
+                "Getting back needs Home ON THE STAND, then Ready.", "Lie down (stay homed) keeps it homed instead."] }))
+            ops.run("robot.down", { robot: r.id }, { confirmed: true });
+        } }, "Lie down + stack off") : null,
       es && !real ? btn("Clear e-stop", "estop.clear", { robot: r.id }, { "data-tone": "go" }) : null,
       btn(`E-stop ${NAME(r.id)}`, "estop", { robot: r.id }, { "data-tone": "stop" }, { done: `E-stop sent to ${NAME(r.id)}`, level: "bad" })));
 }

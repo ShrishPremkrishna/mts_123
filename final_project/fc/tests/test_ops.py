@@ -107,7 +107,8 @@ def test_explicit_match_ops_are_deterministic(app):
     assert ops.call(app, "match.players", nxt["args"])["playing"] == ["blue"]
     with app.lock:
         assert ops.availability(app)["match.players"]["label"] == "BLUE solo"
-    assert ops.call(app, "match.end")["ok"] and app.flow is None
+    assert ops.call(app, "match.end")["code"] == "bad_args" and app.flow is not None   # E asks first
+    assert ops.call(app, "match.end", {"confirm": True})["ok"] and app.flow is None
 
 
 def test_estop_unknown_robot_stops_everyone_and_says_so(app):
@@ -159,7 +160,11 @@ def test_robot_ready_needs_a_fresh_phase_and_home_to_home(app):
     assert "old" in go()["error"] and not app.ops
     app._set_phase("blue", "off")
     r = go(home=True)
-    assert r["ok"] and "fcctl.sh ready stock --confirm" in r["cmd"] and r["seq"] == app.ops["blue"]["seq"]
+    assert r["ok"] and r["cmd"].endswith("fcctl.sh ready stock --confirm") and r["seq"] == app.ops["blue"]["seq"]
+    app.ops.clear()
+    app._set_phase("blue", "homed")
+    r = go()                                                                 # Ready: fcctl never homes (--no-home)
+    assert r["ok"] and r["cmd"].endswith("fcctl.sh ready stock --confirm --no-home")
 
 
 def test_api_ops_and_op_over_http(server):
@@ -208,7 +213,7 @@ def test_source_switch_restarts_only_when_idle(app):
     assert ops.call(app, "match.kickoff")["ok"]
     r = ops.call(app, "app.source", go)
     assert r["code"] == "unavailable" and "Stop" in r["error"]                           # never mid-match
-    assert ops.call(app, "match.end")["ok"]
+    assert ops.call(app, "match.end", {"confirm": True})["ok"]
     app.presets_dir.mkdir(parents=True, exist_ok=True)
     (app.presets_dir / "fast.json").write_text(json.dumps({"max_vx": 0.3}))
     assert ops.call(app, "preset.load", {"name": "fast"})["ok"]
@@ -257,3 +262,23 @@ def test_every_op_with_a_question_accepts_the_confirm_the_ui_adds():
     for o in REGISTRY.values():
         if o.ask:
             assert o.extra or ("confirm" in o.params and o.params["confirm"].choices == [True]), o.name
+
+
+def test_mode_start_refuses_a_real_robot_that_is_not_standing_and_linked(app):
+    """Play mode Start with a robot that is not phase ready + bridge acks would leave it standing there: refused
+    server side, and play_state robots[id].not_ready gives the tile its reason. The sim is always ready."""
+    with app.lock:
+        assert app.play_state(0)["robots"]["blue"]["not_ready"] is None             # sim
+    app.sim = None                                                                  # as with real robots (camera)
+    r = ops.call(app, "mode.start", {"mode": "goalie", "robot": "blue", "seconds": 30})
+    assert r["code"] == "refused" and r["error"] == "BLUE not ready: press Ready on Home" and app.test is None
+    app._set_phase("blue", "ready")
+    app.dry_run_ops = False                                                         # no pretend link: needs acks
+    assert "no link acks" in ops.call(app, "mode.start", {"mode": "goalie", "robot": "blue", "seconds": 30})["error"]
+    app.dry_run_ops = True                                                          # pretend robot counts as linked
+    assert ops.call(app, "mode.start", {"mode": "goalie", "robot": "blue", "seconds": 30})["ok"]
+    r = ops.call(app, "mode.start", {"mode": "pvp", "seconds": 60, "replace": True})
+    assert r["code"] == "refused" and "RED not ready" in r["error"] and app.test["name"] == "goalie"   # nothing ended
+    with app.lock:
+        nr = {rid: v["not_ready"] for rid, v in app.play_state(0)["robots"].items()}
+    assert nr == {"blue": None, "red": "RED not ready: press Ready on Home"}

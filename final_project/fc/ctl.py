@@ -118,6 +118,13 @@ def num(v, nd: int = 2) -> str:
     return str(v)
 
 
+def pct(v) -> str:
+    """A fraction as a percent with enough digits for link loss (0.002 -> '0.2%', not num()'s '0')."""
+    if v is None or isinstance(v, bool) or not isinstance(v, (int, float)):
+        return "-"
+    return num(float(v) * 100, 2) + "%"
+
+
 def deg(rad) -> str:
     return "-" if rad is None else f"{math.degrees(rad):.0f}"
 
@@ -255,7 +262,7 @@ def autoplay_line(t: dict) -> str:
 def robot_line(rid: str, m: dict) -> str:
     return (f"{rid}: seen {num(m.get('seen_frac'))} path {num(m.get('path_m'))}m stale {num(m.get('stale_stops'))}"
             f" rev {num(m.get('wz_reversals'))}/{num(m.get('fast_reversals'))}fast spin {num(m.get('spin_frac'))}"
-            f" imu {m.get('imu_worst') or '-'} loss {num(m.get('loss'))} rtt95 {num(m.get('rtt_p95_ms'), 1)}ms"
+            f" imu {m.get('imu_worst') or '-'} loss {pct(m.get('loss'))} rtt95 {num(m.get('rtt_p95_ms'), 1)}ms"
             f" final {pose_str(m.get('final'))}")
 
 
@@ -311,7 +318,7 @@ def robot_status_line(rid: str, st: dict) -> list[str]:
         parts.append("link none")
     else:
         conn = "" if L.get("connected") else " NOT-CONNECTED"
-        parts.append(f"link {L.get('auth')}{conn} p95 {num(L.get('rtt_p95_ms'), 1)}ms loss {num(L.get('loss'))}"
+        parts.append(f"link {L.get('auth')}{conn} p95 {num(L.get('rtt_p95_ms'), 1)}ms loss {pct(L.get('loss'))}"
                      f" ack {num(L.get('ack_age'), 1)}s")
         imu = L.get("imu") or {}
         parts.append(f"imu {imu.get('level') or '-'} {num(imu.get('tilt_deg'), 1)}°")
@@ -527,7 +534,7 @@ def check_robot(st: dict, rid: str, ball: bool = False, yaw: float | None = None
         else:
             good.append(f"p95 {num(p95, 1)}ms (max {num(rtt)})")
         lo = L.get("loss")
-        (good if lo is not None and lo <= loss else bad).append(f"loss {num(lo)} (max {num(loss)})")
+        (good if lo is not None and lo <= loss else bad).append(f"loss {pct(lo)} (max {pct(loss)})")
         lvl = (L.get("imu") or {}).get("level")
         (bad if lvl == "bad" else good).append(f"imu {lvl or '-'}")
     return not bad, ((["bad: " + "; ".join(bad)] if bad else []) + (["warn: " + "; ".join(warn)] if warn else [])
@@ -886,7 +893,8 @@ def cmd_ready(c: Client, a) -> None:
     timeout = 330
     pov = {"on": {"pov": True}, "off": {"pov": False}}.get(a.pov or "", {})   # default: on if robots.json has cam_url
     back = {"back_cap": a.back_cap} if a.back_cap is not None else {}
-    op = run_op(c, rid, {"op": "ready", "confirm": True, **pov, **back}, timeout, stream=True)
+    # home only with --home: otherwise fcctl ready --no-home refuses if the stack died since the check above
+    op = run_op(c, rid, {"op": "ready", "confirm": True, "home": bool(a.home), **pov, **back}, timeout, stream=True)
     if is_dry(op):
         say(f"  dry-run: {short(op.get('out') or op.get('cmd'), 200)}")
         say(f"READY {rid} (dry run: nothing ran)")
@@ -1108,7 +1116,7 @@ def cmd_drive(c: Client, a) -> None:
     say(f"DRIVE {rid} vx {num(a.vx)} vy {num(a.vy)} wz {num(a.wz)} {num(secs, 1)}s"
         + (f" (clipped to {', '.join(clip)})" if clip else "")
         + f": path {num(m.get('path_m'))}m final {pose_str(m.get('final'))} seen {num(m.get('seen_frac'))}"
-        f" imu {m.get('imu_worst') or '-'} loss {num(m.get('loss'))} · {run}")
+        f" imu {m.get('imu_worst') or '-'} loss {pct(m.get('loss'))} · {run}")
     if why:
         if result in HEALTH_RESULTS - {"stopped"}:
             raise HealthStop(f"drive ended {result}: {why}")

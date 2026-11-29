@@ -317,7 +317,8 @@ def _reposition(app, a):
 
 
 @op("match.end", "End match", "End the match now and show the final score.", "match", key="E", safety="match",
-    when=_need_match)
+    when=_need_match, ask="Ends the match now: the score so far becomes the final score.",
+    confirm=P("bool", "must be true", required=True, choices=[True]))
 def _end(app, a):
     return _play(app, "end")
 
@@ -404,7 +405,8 @@ def _ready(app, a):
     why = ready_refusal(app.robot_phase.get(rid), app.phase_age(rid), a["home"])
     if why:
         return {"ok": False, "error": why}
-    return _robot(app, "ready", a, confirm=True, **({"pov": a["pov"]} if "pov" in a else {}))
+    # home=false -> fcctl ready --no-home: refused on the Pi if the stack died since the status check
+    return _robot(app, "ready", a, confirm=True, home=a["home"], **({"pov": a["pov"]} if "pov" in a else {}))
 
 
 @op("robot.getup", "Get up", "fcctl getup: a fallen / e-stopped robot back into play WITHOUT homing (~20 s): tilt gate "

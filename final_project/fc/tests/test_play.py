@@ -268,6 +268,34 @@ def test_setup_step_never_trusts_an_old_phase():
     assert st("ready", old, linked=True)["step"] == "ready"                  # live acks are evidence enough
 
 
+def test_estopped_with_no_link_acks_still_offers_get_up():
+    """An e-stopped robot whose latched bridge sends no acks (Wi-Fi dropped, controller still reading active, so
+    fcctl says phase ready) was step nolink with no button: Get up restarts the bridge, so it is offered."""
+    from fc.play import PHASE_FRESH_S, setup_step
+    st = lambda age: setup_step("camera", "mts", False, "ready", None, True, age=age, linked=False, rid="blue")  # noqa: E731
+    up = st(1.0)
+    assert up["step"] == "getup" and up["op"] == "robot.getup" and up["alt"]["op"] == "robot.getup"
+    assert up["primary"] == "alt" and not up["ready"]["on"] and not up["home"]["on"]
+    stale = st(PHASE_FRESH_S + 1)                                              # old phase: check, Get up still there
+    assert stale["op"] == "robot.status" and stale["alt"]["op"] == "robot.getup"
+    assert setup_step("camera", "mts", False, "ready", None, False, age=1.0)["step"] == "nolink"   # not e-stopped: as before
+
+
+def test_health_says_why_a_get_up_was_refused_while_estopped():
+    from fc.play import health
+    h = lambda op, phase="homed": health("camera", True, True, None, True, op, phase, False, False, estopped=True)  # noqa: E731
+    assert h(None) == {"level": "bad", "text": "E-STOPPED · re-arm = Get up"}
+    tilt = {"op": "getup", "running": False, "rc": 6, "progress": {"ok": False, "at": "upright", "error":
+            "robot not upright (tilt 76.04 deg, limit 25): set it on its belly or feet, then Get up"}}
+    r = h(tilt)
+    assert r["level"] == "bad" and r["fail"] and r["text"].startswith("E-STOPPED · Get up refused: robot not upright")
+    assert "belly or feet" in r["text"]
+    assert h({**tilt, "running": True})["text"] == "E-STOPPED · re-arm = Get up"   # still running: no verdict yet
+    lost = {"op": "ready", "running": False, "rc": 1, "progress": {"ok": False, "at": "bridge", "error": "bridge start failed"}}
+    assert h(lost)["text"] == "E-STOPPED · Ready failed: bridge start failed"
+    assert "fail" not in h({"op": "getup", "running": False, "rc": 0, "progress": {"ok": True, "phase": "ready"}})
+
+
 def test_ready_refusal_needs_fresh_phase_and_home_flag():
     from fc.play import PHASE_FRESH_S, ready_refusal
     assert "robot.status" in ready_refusal(None, None, False)
