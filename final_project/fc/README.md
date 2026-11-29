@@ -99,19 +99,34 @@ One look and one set of building blocks: [ui/kit/](ui/kit/) (`tokens.css` every 
 `ui.css` one class per component, `kit.js` DOM helpers + the /state poller + the operations client,
 `pitch.js` overhead renderer, `robots.js` robot/camera cards, `feeds.js` robot cameras). No build step.
 
-- **Home `/`**: arrow keys + Enter. **Play** shows the live field camera and a card per robot whose one button
-  does the next setup step (Check → Home legs → Stand up → Start link → Ready; Re-arm after an E-stop; Stop
-  stack on a fault). The button always runs `fcctl status` first and decides on that fresh phase; a `ready`
-  without link acks shows Check / No link, never Ready. **Simulation** shows the sim field; **Test bench** opens
-  `/ops`. The selection starts on the running mode; choosing the other one asks, then restarts the app in place
-  with the other `--source` and the loaded preset (`app.source confirm=true`; refused mid-match; live param
-  edits are lost).
+- **Home `/`**: arrow keys + Enter. **Play** shows the live field camera, a card per robot and the FIELD CAM card.
+  Each robot card has two named buttons and says in capitals where the robot must be:
+  **Home** (PUT BLUE ON THE STAND: homes the legs, only from stack off, asks "on the stand?") and **Ready**
+  (MOVE BLUE TO THE FLOOR: stands up and starts the link, asks "on the floor?"; off with a reason until homed; it
+  never homes). The one other action that applies shows next to them: **Get up** (e-stopped / fallen, no homing),
+  Check again (unreachable), Stop stack (fault), Re-arm on Ready (IMU fault). **Lie down (stay homed)** =
+  `down --keep-stack` (Ready stands it again, no stand needed); **Lie down + stack off** = full down (next time:
+  Home on the stand). Every button runs `fcctl status` first and acts only if the fresh phase is that button's
+  step; a page checks an unknown robot once by itself. FIELD CAM: **Fit field** = `eye.recalibrate` (field empty,
+  4 corner tags visible; idle only; a failed fit keeps the old calibration and says so). **Simulation** shows the
+  sim field; **Test bench** opens `/ops`. Choosing the mode that is not running asks, then restarts the app in
+  place with the other `--source` and the loaded preset (refused mid-match; live param edits are lost).
 - **Play `/play`**: field camera with the overlays (C: drawn map), player tiles (robot camera on top when it
-  has one: `cam_url` on a robot, a rendered robot's-eye view in sim; 1/2 swap it into the big view), the
-  decision ticker, one banner per fact, a ready check before kickoff, and the Robots drawer (Tab: jobs, setup,
-  lie down, per-robot E-stop). Keys: **Space stop** and **Esc E-STOP** always (even over a dialog), K kickoff,
-  P play / start now / pause / resume (whichever applies), R back to kickoff spots, V who plays, T / shift+T
-  referee touch, W show warm-up (again: to the spots), C field view, 1/2 robot cameras, Tab robots, H hide the end card.
+  has one; 1/2 swap it into the big view), the decision ticker, one banner per fact and, while idle (or a match
+  is paused), the **modes strip**: Goalie, Offense, Human vs Pupper, Pupper vs Pupper, each with a robot picker
+  and a duration (remembered per browser) and Start = `mode.start`. Goalie = test goalie for N s (live plate:
+  saves / conceded / shots). Offense = autoplay `reset=none after_roll=attack` for N min: the robot dribbles to a
+  goal, waits for a person to put the ball back in play, attacks again (alternate goals); it never carries the
+  ball back. The two match modes set `match_s` and kick off. The header clock counts down for all four; each
+  ends on an end card (H hides it). Starting a mode while another runs or a match is paused asks first
+  (`replace=true`); K is refused while a goalie / offense / test run is on (it still ends a warm-up). Keys: **Space stop** and **Esc E-STOP**
+  always (even over a dialog), K kickoff (current players), P play / start now / pause / resume, R back to the
+  kickoff spots, E end match, T / shift+T referee touch, G get up the e-stopped robot (sim: clear), W warm-up,
+  C field view, 1/2 robot cameras, Tab Robots drawer (the same robot cards, plus match jobs), H hide the end card.
+  A (autoplay with the ball brought back) and V (cycle players) stay on `/ops` / ctl only.
+- **Rehearsal without robots**: `--source camera --video synthetic --no-link --dry-run-ops` gives each robot a
+  pretend fcctl (phase starts `off`; Home homes, Ready stands and links, Get up / Lie down move it on, ~1 s per
+  step), so Home → Ready → modes → E-stop → Get up can be clicked through end to end.
 
 Every button is an operation in [ops.py](ops.py): `GET /api/ops` lists them (label, key, safety, typed
 params), `POST /api/op {"op", "args"}` runs one (`{ok, op, ...}` or `{ok: false, code, error}`), and
@@ -131,7 +146,7 @@ E-STOP (Esc or the striped key-bar prompt = all robots; the robot card button = 
 burst of 5 `"estop": true` packets 20 ms apart (SPEC v1.1), then one e-stop packet per tick until an ack reports
 `estopped` (at most 3 s). The bridge does the R3 action (legs off, damped drop) and latches. The app latches too
 (`state.estop`): zero commands to that robot, its test ends `estop`/`estopped`, new tests are refused, the light
-and a pitch banner say `E-STOPPED · re-arm = Ready`. Nothing clears it by itself: only a Ready on that robot that
+and a pitch banner say `E-STOPPED · re-arm = Get up`. Nothing clears it by itself: only a Get up / Ready on that robot that
 ends in phase `ready` and started after the e-stop (sim: "clear (sim)" stands in for Ready). An ack with
 `estopped: true` that the operator did not cause (fallen-robot cutoff, another laptop) latches it the same way
 ("E-STOPPED by the robot"). No confirming ack within 3 s: "E-STOP NOT CONFIRMED by the robot: use R3".
