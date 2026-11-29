@@ -1815,16 +1815,23 @@ class App:
         with self.lock:
             self.teleop.clear()
             self.prev.clear()
-            f = self.flow
-            if f is not None and self.mode == "match" and (self.test or {}).get("flow") and f.phase != "full_time":
-                if f.phase != "paused":
-                    f.pause(time.monotonic())
-                    self.say(f"STOP: match paused at {f.score['blue']}-{f.score['red']} (Resume = countdown, End match ends it)")
+            if self._pause_match("STOP"):
                 return {"ok": True, "paused": True}
             if self.test:
                 self._finish("stopped")
             self.mode = "idle"
         return {"ok": True}
+
+    def _pause_match(self, why: str) -> bool:
+        """A running show-flow match pauses (every robot holds zero, the score is kept; Resume = countdown, End
+        match ends it). True if a match is (now) paused. Caller holds the lock."""
+        f = self.flow
+        if f is None or self.mode != "match" or not (self.test or {}).get("flow") or f.phase == "full_time":
+            return False
+        if f.phase != "paused":
+            f.pause(time.monotonic())
+            self.say(f"{why}: match paused at {f.score['blue']}-{f.score['red']} (Resume = countdown, End match ends it)")
+        return True
 
     def estop(self, robot: str | None = None) -> dict:
         """E-STOP (SPEC v1.1): signed e-stop burst first, then bookkeeping. robot None/"all" = every
@@ -1836,7 +1843,9 @@ class App:
         sent = self.link.estop(targets) if self.link else []
         with self.lock:
             whole = len(targets) == len(active)
-            if self.test and (whole or self.test.get("robot") in targets):
+            # E-STOP all during a match pauses it like Space (score kept, operator Nov 28); the robots stay latched
+            # until Get up / Ready, then Resume. Any other test ends.
+            if self.test and (whole or self.test.get("robot") in targets) and not (whole and self._pause_match("E-STOP")):
                 self._finish("estop", estop=targets)
             if whole:
                 self.teleop.clear()

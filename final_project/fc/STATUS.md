@@ -73,7 +73,7 @@ only), tag board + `robotcal red`, dead-man (needs the camera), step tests, the 
   yaw 0 until its step test). The brain's `act_lag_s` per robot is still not wired (app).
 - **Two-robot floor test**: anti-ram at `max_vx` ≤ 1.0, then the 1v1. Sim show rehearsal (Nov 28, fake bridge, 25 games):
   ~7 bumps per game, ~0.7 of them closing > 0.3 m/s; fall → Get up → rejoin, link loss, Space/resume all recover
-  without a wedge (link-return jump fixed in d283ebf). Open: E-STOP all ends the match (Space keeps it).
+  without a wedge (link-return jump fixed in d283ebf). E-STOP all now pauses a match and keeps the score like Space (Nov 28; robots stay latched until Get up, then Resume).
 - **Goals per game**: show-flow sim 1v1 at 1.0 gives ~1.0 goals per 90 s (7/25 games reach 2; target ≥ 2). Corner traps
   are the main loss; `aggression` 1.0 scores more but bumps harder (needs the floor anti-ram check first).
 - **Clone script**: `fc/robot/provision/clone_live.sh` (15db04f; guards + dry-run tested, erase/copy steps not yet run from the repo copy).

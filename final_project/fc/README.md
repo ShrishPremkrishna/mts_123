@@ -144,7 +144,7 @@ Recording: with the camera source and `record: 1`, every run writes `<run>/overh
 
 ## Ops page (`/ops`)
 
-UI: **space = stop all, Esc = E-STOP all, always** (per-robot E-STOP on each card). Pick a robot, press a test button; each run writes
+UI: **space = stop all, Esc = E-STOP all, always** (per-robot E-STOP on each card). During a match both pause it and keep the score (after Esc: Get up each robot, then Resume); End match ends it. Pick a robot, press a test button; each run writes
 `fc/runs/<UTC>-<test>/{params.json,events.jsonl,summary.json}` and shows in the Runs list.
 
 | Test | What it does | Summary |

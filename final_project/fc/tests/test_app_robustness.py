@@ -381,6 +381,30 @@ def test_space_pauses_a_match_and_keeps_the_score(running):
     assert app.mode == "idle"
 
 
+def test_estop_all_pauses_a_match_and_keeps_the_score(running):
+    """Operator, Nov 28: E-STOP all during a match keeps the score like Space. One robot's E-STOP leaves play on."""
+    app = running
+    assert app.action({"action": "play_here"})["ok"]
+    with app.lock:
+        app.flow._set("play", time.monotonic())
+        app.flow.score = {"blue": 1, "red": 2}
+        app.estop("red")                                        # one robot: the match plays on (the other robot plays)
+        assert app.mode == "match" and app.flow.phase == "play" and app.halted("red") == "estopped"
+        app._estop_clear_sim("red")
+        r = app.estop("all")
+        assert r["ok"] and sorted(r["robots"]) == sorted(x.id for x in app.active)
+        assert app.mode == "match" and app.flow.phase == "paused"
+        assert all(app.halted(x.id) == "estopped" for x in app.active)   # latched until Get up / Ready
+    time.sleep(0.15)
+    assert all(c.vx == 0 and c.vy == 0 and c.wz == 0 for c in app.cmds.values())
+    assert app.score == {"blue": 1, "red": 2}
+    with app.lock:
+        app.estop("all")                                        # again: still paused, still one match
+        assert app.flow.phase == "paused" and app.mode == "match"
+    assert app.action({"action": "end"})["ok"] and app.mode == "idle"
+    assert app.last_match["score"] == {"blue": 1, "red": 2}
+
+
 # ---- eye calibration (self-healing eye, 0571987): recalibrate op, honest suspect state, run log ----------
 class FakeEye:
     """The eye's calibration surface only: recalibrate / cal_status / calibrated_size / status."""
