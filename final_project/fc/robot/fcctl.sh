@@ -523,6 +523,8 @@ cmd_start() {
   local run; run=$FC_RUNS/$(date -u +%Y%m%dT%H%M%SZ)-$name
   mkdir -m 700 -p "$run"
   printf '%s\n%s\n%s\n' "$name" "$run" "$(boot_id)" > "$FC_RUN/active"
+  # Touch shares I2C-1 with the IMU (Nov 25 bus hang): off while a stack runs, back on at stop (touch.sh).
+  fc_log "touch: $(FC_RUN=$FC_RUN bash "$HERE/touch.sh" off 2>&1 | tail -1)"
   fc_log "!!! HOMING: starting '$name' moves the legs. Robot ON THE STAND, R3 in reach."
   fc_log "temp $(vcgencmd measure_temp 2>/dev/null) $(vcgencmd get_throttled 2>/dev/null) run $run"
   FC_STACK_SPEED_CAP=$STACK_SPEED_CAP FC_STACK_BACK_CAP=$STACK_BACK_CAP FC_STACK_HEADING_HOLD=$STACK_HH FC_STACK_LEAN=$STACK_LEAN FC_STACK_CAMERA=$STACK_CAMERA \
@@ -731,7 +733,7 @@ cmd_stop() {
   profile_stop "$run" || rc=1
   local left=""
   for r in launch teleop mux starter bridge; do fc_alive "$r" && left+="$r "; done
-  if [ -z "$left" ] && ! profile_alive "$run"; then rm -f "$FC_RUN/active"; else rc=1; fi
+  if [ -z "$left" ] && ! profile_alive "$run"; then rm -f "$FC_RUN/active"; fc_log "touch: $(FC_RUN=$FC_RUN bash "$HERE/touch.sh" on 2>&1 | tail -1)"; else rc=1; fi
   printf '{"ok":%s,"stopped":"%s","run_dir":"%s","left_running":"%s","deactivate":%s}\n' \
     "$([ $rc = 0 ] && echo true || echo false)" "$prof" "$run" "$left" "$deact"
   return $rc
