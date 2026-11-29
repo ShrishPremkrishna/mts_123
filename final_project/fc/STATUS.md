@@ -50,9 +50,17 @@ Cloned from mts on Nov 28 (live file copy onto a USB drive + offline identity re
 1 fail (no paired DualSense); all Pi OS items ok incl. `imu_v4`; I2C shows IMU 0x4B + ADC 0x48.
 **robot** (Nov 28, on the stand, legs off): homes 12/12 in 3.6–3.7 s (×3); IMU driver **v5** (SHTP continuation fix,
 [imu-filter.md](notes/imu-filter.md#v5-shtp-continuation-reads-2026-11-28-installed-on-red)): 0 % bad accel frames, 0 % frozen gyro over
-3 starts (v4: 5–7 %, 37 %); `imu-level` saved, `check` 0.01°. Not yet: DualSense, tag board + `robotcal red`, step tests, standing.
+3 starts (v4: 5–7 %, 37 %); `imu-level` saved, `check` 0.01°. **Stand, legs moving (Nov 28, both robots):** Ready
+(software stand), walk/turn/strafe pulses up to 1.0 m/s ×8 each: IMU ok, loss ≤ 0.07 %, Pi 50–52 °C, no throttle; red
+link E-STOP confirmed (legs off) + Get up re-armed. **No cross-talk**: 61 signed packets addressed to the other robot
+(incl. an E-STOP) rejected by each bridge (`robot` counter), nothing moved. Not yet: DualSense (Space/Esc/link E-STOP
+only), tag board + `robotcal red`, dead-man (needs the camera), step tests, the floor.
 
 ## Open threads
+
+- **Laptop Wi-Fi vs wireless phone camera** (Nov 28): iPhone over Wi-Fi → router ping p90 292 ms, max ~950 ms, link RTT
+  up to 1.4 s on both robots; on USB-C p90 34–61 ms. Phone stays on the cable (the eye warns if not); Ethernet for the
+  laptop at the demo is the owner's plan.
 
 - **Fence handling**: wall/corner balls untested on the floor; the fence in this room is bent.
 - **Camera reconnect without an app restart**: built Nov 28, **device-free only** (capture child respawned on stall/freeze/hang,

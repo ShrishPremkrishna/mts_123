@@ -228,3 +228,21 @@ def test_named_camera_is_found_again_under_a_new_number():
 
     with pytest.raises(RuntimeError, match="USB"):            # no phone at all, no patience: fail with advice
         FrameGrabber("phone", 64, 48, 30, wait=0, open_fn=open_fn, cameras_fn=lambda: [MAC], say=lambda _m: None)
+
+
+def test_phone_on_cable_reads_the_macos26_usb_list(monkeypatch):
+    """macOS 26 lists USB devices under SPUSBHostDataType only (Nov 28): an iPhone there counts as cabled."""
+    import subprocess as sp
+    from fieldcam import capture
+    seen = {}
+
+    def run(cmd, **_kw):
+        seen["cmd"] = cmd
+        out = "USB 3.1 Bus:\n  iPhone:\n    USB Vendor ID: 0x05ac\n" if "SPUSBHostDataType" in cmd else ""
+        return sp.CompletedProcess(cmd, 0, stdout=out, stderr="")
+    monkeypatch.setattr(capture.sys, "platform", "darwin")
+    monkeypatch.setattr(capture.subprocess, "run", run)
+    assert capture.phone_on_cable() is True
+    assert "SPUSBHostDataType" in seen["cmd"] and "SPUSBDataType" in seen["cmd"]
+    monkeypatch.setattr(capture.subprocess, "run", lambda cmd, **_kw: sp.CompletedProcess(cmd, 0, stdout="Keyboard\n"))
+    assert capture.phone_on_cable() is False

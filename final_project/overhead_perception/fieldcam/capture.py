@@ -26,7 +26,9 @@ from pathlib import Path
 import cv2
 
 HELP = ("If the phone is not listed: plug it in by USB and unlock it once to trust this computer "
-        "(iPhone: then lock it and leave it still; wireless also works with Wi-Fi and Bluetooth on, same Apple ID).")
+        "(iPhone: Continuity Camera needs the Mac's Apple ID; then lock it and leave it still. Android 14+: USB "
+        "mode 'Webcam'. Any USB webcam or a stream URL works too: --camera NAME|INDEX|URL). Keep it on the cable: "
+        "a wireless phone camera slows this Mac's Wi-Fi and the robot link.")
 VIDEO_SUFFIXES = {".mov", ".mp4", ".m4v", ".avi", ".mkv", ".webm"}
 BUILT_IN = ("macbook", "facetime", "built-in", "imac", "studio display", "isight")
 PHONES = ("iphone", "ipad", "android", "pixel", "galaxy", "oneplus", "camo", "iriun", "droidcam", "epoccam")
@@ -76,8 +78,10 @@ def phone_on_cable() -> bool | None:
     """True if a phone is plugged into this Mac by USB, False if not, None if that cannot be told."""
     if sys.platform != "darwin":
         return None
+    # macOS 26 lists USB devices under SPUSBHostDataType; SPUSBDataType is empty there (seen Nov 28, 26.5.1).
     try:
-        out = subprocess.run(["system_profiler", "SPUSBDataType"], capture_output=True, text=True, timeout=8).stdout.lower()
+        out = subprocess.run(["system_profiler", "SPUSBHostDataType", "SPUSBDataType"], capture_output=True,
+                             text=True, timeout=8).stdout.lower()
     except (OSError, subprocess.SubprocessError):
         return None
     return any(w in out for w in ("iphone", "ipad", "android", "pixel", "galaxy"))

@@ -542,6 +542,16 @@ def _plain(t: str) -> str:
     return t.lower().replace("\u2019", "'").strip()
 
 
+WIRELESS_PHONE_WARNING = ("WARNING: the phone camera is WIRELESS (no phone on USB): it slows this Mac's Wi-Fi and "
+                          "the robot link (Nov 28: link RTT up to 1.4 s). Plug the phone in by USB-C.")
+
+
+def looks_like_phone(name: str | None) -> bool:
+    _fieldcam()
+    from fieldcam.capture import PHONES
+    return bool(name) and any(w in _plain(name) for w in PHONES)
+
+
 def find_device(source: str, lock: str | None = None, cameras: list[dict] | None = None) -> tuple[dict | None, str]:
     """The camera to open for `source` right now: ({"index", "name", ...}, "") or (None, why).
     lock: the exact device name found at the first connection; a reconnect accepts only that device.
@@ -760,11 +770,21 @@ class LiveSource:
                     self._message = f"camera back after {self.last_down_s:.1f} s: {self.device} {size}{scaled}"
                 else:
                     self._message = f"camera {self.source!r} -> {self.device} {size}{scaled}"
+                    if looks_like_phone(self.device):
+                        threading.Thread(target=self._wired_check, daemon=True).start()
                 self._say(self.message)
             elif st in ("absent", "open_failed", "wrong_size"):
                 self._why = msg.get("why", st)
             elif st == "opening" and self.state != "ok":
                 self._why = f"opening {msg.get('device')}"
+
+    def _wired_check(self) -> None:
+        """Nov 28: the iPhone streaming 1080p over Wi-Fi (Continuity Camera) pushed this Mac's router ping to
+        p90 292 ms / max ~950 ms and the robot link RTT to 1.4 s; on a USB cable p90 34 ms. Say so once."""
+        _fieldcam()
+        from fieldcam.capture import phone_on_cable
+        if phone_on_cable() is False:
+            self._say(WIRELESS_PHONE_WARNING)
 
     def _permission(self) -> bool:
         """The child's stderr (OpenCV: "not authorized to capture video") or reason says macOS refused the camera."""

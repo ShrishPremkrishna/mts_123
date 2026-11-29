@@ -32,6 +32,14 @@ Flags: `--port 8800`, `--host <LAN IP>` (UI from another device; default 127.0.0
 `--no-link` (compute commands, send nothing), `--dry-run-ops` (robot buttons print their ssh command),
 `--udp-host blue=192.168.x.y` (control packets to the Pi's LAN address; overrides robots.json `udp_host`).
 
+**Overhead camera: any camera, on a cable.** `--camera phone` (default) takes the first phone-looking camera (iPhone,
+iPad, Android, Pixel, Galaxy, Camo, Iriun, DroidCam, EpocCam), else any non-built-in one. `--camera "<name>"`, an index
+or a stream URL (`rtsp://…`, `http://…mjpg`) picks one exactly; `system_profiler SPCameraDataType` lists what macOS sees.
+iPhone = Continuity Camera (the phone must be signed in to the Mac's Apple ID); Android 14+ = USB mode "Webcam" (a
+plain UVC camera); any USB webcam works. **Use a USB cable**: on Nov 28 the iPhone streaming over Wi-Fi took this Mac's
+router ping to p90 292 ms (max ~950 ms) and the robot link RTT to 1.4 s; on USB-C, p90 34–61 ms. The eye warns at
+start (`WARNING: the phone camera is WIRELESS`) when a phone camera is connected but no phone is on USB.
+
 Floor session: follow [RUNBOOK.md](RUNBOOK.md). Calibrations: `rollcal --apply` and `/params` edits are live only; to keep
 a value, put it in `config/params.json` (`ball_decel` is global there) or a preset. `ballcal` saves to
 `config/ball_color.json` (loaded at eye start). Field length/width come from the corner-tag calibration

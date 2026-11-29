@@ -230,3 +230,9 @@ def test_eye_cal_scales_to_another_picture_size_and_rejects_a_mismatch(tmp_path)
     assert eye_mod.load_cal(path, 1280, 960, 0.15)[0] is None
     assert "eye_floor_size" in eye_mod.load_cal(path, W, H, 0.17)[1]
     assert eye_mod.load_cal(tmp_path / "none.json", W, H, 0.15) == (None, "")
+
+
+def test_phone_looking_camera_names():
+    from fc.eye import looks_like_phone
+    assert looks_like_phone("Shrish ’s iPhone Camera") and looks_like_phone("Pixel 8") and looks_like_phone("Camo")
+    assert not looks_like_phone("MacBook Pro Camera") and not looks_like_phone("fake:ok") and not looks_like_phone(None)
