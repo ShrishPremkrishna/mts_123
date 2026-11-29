@@ -65,6 +65,27 @@
   .final .fs { font-size:var(--t-8); } .final .fs b:first-child { color:var(--c-blue-soft); } .final .fs b:last-child { color:var(--c-red-soft); }
   .final .meta { display:flex; gap:var(--s-5); color:var(--c-ink-2); }
 
+  /* modes strip: the four demo modes, idle only, at the bottom of the pitch */
+  .modes { position:absolute; left:var(--s-3); right:var(--s-3); bottom:var(--s-3); z-index:var(--z-hud); display:none; flex-direction:column; gap:var(--s-2); }
+  .modes[data-on] { display:flex; }
+  .modes .rc { align-self:center; display:flex; align-items:center; gap:var(--s-3); padding:var(--s-1) var(--s-4); border-radius:var(--r-panel);
+    background:var(--c-glass); font-weight:700; color:var(--c-ink-2); }
+  .modes .rc .pip { display:flex; align-items:center; gap:var(--s-1); color:var(--team-soft); }
+  .modes .row { display:grid; grid-template-columns:repeat(4, minmax(0, 1fr)); gap:var(--s-2); }
+  .mode { display:flex; flex-direction:column; gap:var(--s-2); padding:var(--s-3); border-radius:var(--r-panel); background:rgb(8 19 31 / .9);
+    box-shadow:inset 0 .2rem 0 var(--c-volt), inset 0 0 0 1px var(--c-stroke); }
+  .mode[aria-disabled="true"] { opacity:.45; }
+  .mode .mt { font-size:var(--t-4); }
+  .mode .md { color:var(--c-ink-3); font-size:var(--t-1); font-weight:600; min-height:2.4em; }
+  .mode .seg button { padding:var(--s-1) var(--s-2); }
+  .stepper { display:flex; align-items:center; gap:var(--s-1); }
+  .stepper .btn { padding:var(--s-1) var(--s-3); }
+  .stepper .v { font:700 var(--t-4)/1 var(--f-display); padding-top:.12em; }
+  .mode .go { flex:1; margin-left:var(--s-2); }
+  .mode .stepper .v { min-width:2.6em; text-align:center; }
+  .final .big { font-size:var(--t-8); }
+  .final .x { margin-top:var(--s-2); }
+
   footer.bar { display:flex; align-items:center; gap:var(--s-2); padding:var(--s-2) var(--s-5) var(--s-3); }
   .bar .sep { width:1px; align-self:stretch; margin:var(--s-1) var(--s-2); background:var(--c-stroke); }
   .bar .grow { flex:1; }
@@ -114,6 +135,7 @@
       <div class="center" id="center"></div>
       <div class="banners" id="banners"></div>
       <div class="ticker" id="ticker"></div>
+      <div class="modes" id="modes"></div>
     </section>
     <div class="col" id="col-red"></div>
   </main>
@@ -122,9 +144,9 @@
 <aside class="drawer" id="drawer" aria-label="Robots"></aside>
 <div class="offline" id="offline"><b>App not reachable</b><span>Robots stop by themselves within 0.25 s. Restart fc/run.sh.</span></div>
 <script type="module">
-import { h, patch, pulse, keyOf, icon, NAME, cap, clock, createStore, createOps, createToast } from "/kit/kit.js";
+import { h, patch, pulse, keyOf, icon, NAME, cap, clock, ask, createStore, createOps, createToast } from "/kit/kit.js";
 import { createPitch } from "/kit/pitch.js";
-import { robotCard } from "/kit/robots.js";
+import { robotCard, setupPress } from "/kit/robots.js";
 import { createRobotFeed, hasFeed } from "/kit/feeds.js";
 const $ = (id) => document.getElementById(id);
 const store = createStore(), toast = createToast();
@@ -147,7 +169,82 @@ ops.local({ name: "view.toggle", label: "Map", key: "C",
    .local({ name: "cam.1", label: "Cam 1", key: "1", run: camKey(1), avail: camAvail(1) })
    .local({ name: "cam.2", label: "Cam 2", key: "2", run: camKey(2), avail: camAvail(2) })
    .local({ name: "drawer.toggle", label: "Robots", key: "Tab", run: () => $("drawer").toggleAttribute("data-open") })
-   .local({ name: "card.hide", label: "Hide card", key: "H", run: () => { hideCard = true; } });
+   .local({ name: "card.hide", label: "Hide card", key: "H", run: () => { hideCard = true; } })
+   .local({ name: "robot.getup_next", label: "Get up", key: "G", run: getUpNext, avail: getUpAvail });
+
+// G = Get up the robot that needs it (e-stopped / fallen; first one if both). Real robot: robot.getup (asks first,
+// tilt gate on the Pi); sim: clears the emulated latch. An IMU-fault latch is not a Get up: Ready after an IMU check.
+const stepOf = (s, rid) => ((s.play.robots[rid] || {}).setup || {}).step;
+function needsGetUp(s) {   // e-stopped with the stack running (or not checked yet: Get up checks first)
+  return s ? s.active.find((rid) => s.estop[rid] && !["rearm", "home"].includes(stepOf(s, rid))) : null;
+}
+function getUpAvail(s) {
+  const rid = needsGetUp(s);
+  if (rid) return { label: `Get up ${NAME(rid)}` };
+  const off = s && s.active.find((rid) => s.estop[rid]);
+  return { reason: off ? `${NAME(off)}: ${stepOf(s, off) === "home" ? "stack off, Home it on the stand (Tab)" : "IMU fault, check it, then Ready (Tab)"}`
+                       : "no robot is e-stopped", label: "Get up" };
+}
+function getUpNext(s) {
+  const rid = needsGetUp(s); if (!rid) return;
+  const r = s.robots.find((q) => q.id === rid);
+  if (s.source === "sim") return ops.run("estop.clear", { robot: rid }, { done: `${NAME(rid)} back up (sim)` });
+  return setupPress(ops, r, "alt");
+}
+
+// ---- modes strip: Goalie, Offense, Human vs Pupper, Pupper vs Pupper (op mode.start). Durations per mode are
+// remembered in this browser only.
+const MODES = [
+  { id: "goalie", title: "GOALIE", solo: true, what: "Defends its goal: shoot at it", steps: [30, 60, 90, 120, 180, 300], def: 120 },
+  { id: "offense", title: "OFFENSE", solo: true, what: "Dribbles to goal; after a goal, put the ball back", steps: [60, 120, 180, 300, 600], def: 180 },
+  { id: "human", title: "HUMAN vs PUPPER", solo: true, what: "A match: you play the other side", steps: [60, 90, 120, 180, 300], def: 90 },
+  { id: "pvp", title: "PUPPER vs PUPPER", solo: false, what: "A match: both robots", steps: [60, 90, 120, 180, 300], def: 90 },
+];
+const SHOW = { goalie: "Goalie", offense: "Offense", human: "Human vs Pupper", pvp: "Pupper vs Pupper" };
+const pick = (() => { try { return JSON.parse(localStorage.getItem("fc.modes") || "{}"); } catch { return {}; } })();
+const savePick = () => { try { localStorage.setItem("fc.modes", JSON.stringify(pick)); } catch { /* private window: not kept */ } };
+const durOf = (m) => (pick[m.id] && m.steps.includes(pick[m.id].s)) ? pick[m.id].s : m.def;
+const robotOf = (m, s) => { const p = pick[m.id] && pick[m.id].r; return s.active.includes(p) ? p : s.active[0]; };
+function stepDur(m, d) { const i = m.steps.indexOf(durOf(m)); pick[m.id] = { ...(pick[m.id] || {}), s: m.steps[Math.max(0, Math.min(m.steps.length - 1, i + d))] }; savePick(); render(); }
+function setRobot(m, rid) { pick[m.id] = { ...(pick[m.id] || {}), r: rid }; savePick(); render(); }
+function busyLabel(s) {
+  if (s.play.flow) return SHOW[(s.test || {}).show] || "The match";
+  if (s.test) return SHOW[s.test.show] || cap(String(s.test.name).replace("_", " "));
+  return null;
+}
+async function startMode(m) {
+  const s = store.get(); if (!s) return;
+  const busy = busyLabel(s);
+  if (busy && !await ask({ title: `End ${busy}?`, lines: [`${busy} is ${s.play.flow && s.play.flow.phase === "paused" ? "paused" : "running"}.`,
+        `Starting ${m.title} ends it now${s.play.flow ? " (its score so far becomes the final score)" : ""}.`], yes: `End it, start ${m.title}` })) return;
+  hideCard = false;
+  await ops.run("mode.start", { mode: m.id, robot: m.solo ? robotOf(m, s) : undefined, seconds: durOf(m), replace: !!busy });
+}
+function renderModes(s) {
+  const f = s.play.flow, on = (s.mode === "idle" && !f && !s.play.warmup) || (!!f && f.phase === "paused");   // paused: pick the next mode (asks)
+  const el = $("modes"); el.toggleAttribute("data-on", on);
+  if (!on) { patch(el, "off", () => []); return; }
+  const want = s.play.playing, ready = s.active.filter((rid) => (s.play.robots[rid] || {}).ready);
+  const nodes = [
+    h("div", { class: "rc" }, ready.length === s.active.length ? "ROBOTS READY" : `READY CHECK ${ready.length}/${s.active.length}`,
+      s.active.map((rid) => h("span", { class: "pip", "data-team": teamOf(s, rid) }, h("i", { class: "light", "data-level": (s.play.robots[rid] || {}).ready ? "ok" : "off" }), NAME(rid))),
+      ready.length < s.active.length ? h("span", null, h("span", { class: "key" }, "Tab"), " Robots") : null),
+    h("div", { class: "row" }, MODES.map((m) => {
+      const off = !m.solo && s.active.length < 2, rid = robotOf(m, s);
+      return h("div", { class: "mode", "aria-disabled": String(off) },
+        h("span", { class: "mt display" }, m.title),
+        h("span", { class: "md" }, off ? "Needs two robots" : m.what),
+        m.solo && s.active.length > 1 ? h("div", { class: "seg" }, s.active.map((q) => h("button", { type: "button", "data-team": teamOf(s, q),
+          "aria-pressed": String(q === rid), onclick: () => setRobot(m, q) }, NAME(q)))) : null,
+        h("div", { class: "stepper" }, h("button", { class: "btn", type: "button", title: "shorter", onclick: () => stepDur(m, -1) }, "−"),
+          h("span", { class: "v num", title: m.id === "goalie" || m.id === "offense" ? "how long it runs" : "match length" }, clock(durOf(m))),
+          h("button", { class: "btn", type: "button", title: "longer", onclick: () => stepDur(m, 1) }, "+"),
+          h("button", { class: "btn go", type: "button", "data-tone": "go", "aria-disabled": String(off),
+            "data-team": m.solo ? teamOf(s, rid) : null, onclick: () => startMode(m) }, "Start")));
+    }))];
+  patch(el, keyOf(nodes), () => nodes);
+}
+function render() { const s = store.get(); if (s) renderModes(s); }
 
 // ---- header ----
 function renderHeader(s) {
@@ -158,19 +255,21 @@ function renderHeader(s) {
     h("div", { class: "plate", "data-team": "red", "data-fill": "team-r", id: "pr" }, h("span", { class: "score display num", id: "sr" }, "0"), h("span", { class: "team display" }, "RED"))]);
   for (const [id, v] of [["sb", sc.blue], ["sr", sc.red]]) { const e = $(id); if (e.textContent !== String(v)) { const first = e.textContent === ""; e.textContent = v; if (!first) pulse(e, "data-pop"); } }
   for (const [id, t] of [["pb", "blue"], ["pr", "red"]]) $(id).toggleAttribute("data-dim", !s.play.playing.some((r) => teamOf(s, r) === t));
-  const ph = $("phase"); ph.textContent = f ? PHASE[f.phase] || f.phase : s.play.warmup ? "warm-up" : lm ? RESULT[lm.result] || lm.result.replace("_", " ") : "ready";
-  ph.toggleAttribute("data-live", !!f && f.phase === "play");
+  const t = s.test, solo = t && !f && SHOW[t.show];
+  const ph = $("phase"); ph.textContent = f ? PHASE[f.phase] || f.phase : s.play.warmup ? "warm-up" : solo ? solo.toLowerCase() : lm ? RESULT[lm.result] || lm.result.replace("_", " ") : "ready";
+  ph.toggleAttribute("data-live", (!!f && f.phase === "play") || !!solo);
   patch($("src"), s.source, () => [h("i", { class: "light", "data-level": s.source === "sim" ? "warn" : "ok" }), s.source === "sim" ? "Sim" : "Live"]);
   patch($("rec"), String(s.play.recording), () => s.play.recording ? [h("i", { class: "light", "data-level": "bad" }), "REC"] : []);
-  const solo = s.play.playing.length === 1 ? teamOf(s, s.play.playing[0]) : null;
-  if (solo) $("stage").dataset.solo = solo; else delete $("stage").dataset.solo;
+  const one = t && !f && t.robot ? teamOf(s, t.robot) : s.play.playing.length === 1 ? teamOf(s, s.play.playing[0]) : null;
+  if (one) $("stage").dataset.solo = one; else delete $("stage").dataset.solo;
 }
 function tickClock() {   // every frame, so the clock runs smoothly between polls
   requestAnimationFrame(tickClock);
   const s = store.get(), c = $("clock"); if (!s || !c) return;
-  const f = s.play.flow, m = f || (!hideCard && s.play.last_match);
+  const f = s.play.flow, m = f || (!hideCard && s.play.last_match), run = s.test;
   let left = m ? m.clock_left : s.params.match_s;
   if (f && f.phase === "play") left -= (performance.now() - store.at()) / 1000;
+  else if (!f && run && run.time_left != null) left = run.time_left - (performance.now() - store.at()) / 1000;   // goalie / offense
   const t = clock(left); if (c.textContent !== t) c.textContent = t;
 }
 requestAnimationFrame(tickClock);
@@ -197,7 +296,7 @@ function tileBody(s, r) {
   return [
     h("div", { class: "tile-head" }, h("span", { class: "tile-name display" }, NAME(r.id)), h("i", { class: "light", "data-level": hl.level, title: hl.text })),
     h("div", null, h("span", { class: "plate role display", "data-fill": es ? "stop" : role === "ATTACK" ? "team" : "outline" }, h("span", null, role))),
-    h("div", { class: "action" }, es ? "Legs off. Ready re-arms it." : playing && s.play.flow ? cap(pr.action || "") : cap(hl.text)),
+    h("div", { class: "action" }, es ? "Legs off. Get up (G) re-arms it." : playing && s.play.flow ? cap(pr.action || "") : cap(hl.text)),
     h("div", { class: "stats num" }, active ? [
       h("div", { class: "stat", "data-level": seen ? null : "warn" }, icon("eye"), seen ? `${Math.round(me.age * 1000)} ms` : "not seen"),
       h("div", { class: "stat", "data-level": bseen ? null : "warn" }, icon("ball"), bseen && me ? `${Math.hypot(b.x - me.x, b.y - me.y).toFixed(2)} m` : "not seen"),
@@ -233,31 +332,31 @@ function renderCenter(s) {
     low = true;
     node = h("div", null, h("div", { class: "plate title display" }, h("span", null, wu.finishing ? "TO THE KICKOFF SPOTS" : "WARM-UP")),
       h("div", null, h("div", { class: "sub" }, Object.entries(wu.robots).map(([rid, r]) => `${NAME(rid)}: ${r.words}`).join(" · "))));
-  } else if (au) {   // autoplay: hands-off solo loop; one plate with the tally and what it is doing
+  } else if (au) {   // offense (autoplay): one plate with the tally and what it is doing
     low = au.phase !== "goal";
+    const nm = s.test && s.test.show === "offense" ? "OFFENSE" : "AUTOPLAY";
     node = au.phase === "goal" ? h("div", { class: "plate goal display", "data-team": teamOf(s, s.test && s.test.robot) || "blue", "data-fill": "team" }, h("span", null, "GOAL"))
-      : h("div", null, h("div", { class: "plate title display" }, h("span", null, `AUTOPLAY · ${au.goals} GOAL${au.goals === 1 ? "" : "S"}`)),
+      : h("div", null, h("div", { class: "plate title display" }, h("span", null, `${nm} · ${au.goals} GOAL${au.goals === 1 ? "" : "S"}`)),
           h("div", null, h("div", { class: "sub" }, [cap(au.words), au.time_per_goal_s != null ? `${au.time_per_goal_s.toFixed(0)} s per goal` : null,
             au.interventions ? `${au.interventions} ball returns by hand` : null].filter(Boolean).join(" · "))));
+  } else if (s.test && s.test.name === "goalie") {   // goalie: saves / conceded / shots live
+    const t = s.test, sv = t.saved || 0, cn = t.conceded || 0, sh = t.shots != null ? t.shots : sv + cn;
+    low = true;
+    node = h("div", null, h("div", { class: "plate title display" }, h("span", null, `GOALIE · ${sv} SAVE${sv === 1 ? "" : "S"}`)),
+      h("div", null, h("div", { class: "sub" }, `${NAME(t.robot)} in goal · ${cn} conceded · ${sh} shot${sh === 1 ? "" : "s"}`)));
   } else if (f) {
     if (f.phase === "goal" || f.phase === "celebrate") { const g = f.goals[f.goals.length - 1] || {}; node = h("div", { class: "plate goal display", "data-team": g.team || "blue", "data-fill": "team" }, h("span", null, "GOAL")); }
     else if (f.phase === "countdown") node = h("div", { class: "count display num" }, Math.max(1, Math.ceil(f.countdown_left - (performance.now() - store.at()) / 1000)));
     else if (f.phase === "kickoff") { low = true; node = h("div", null, h("div", { class: "plate title display" }, h("span", null, "KICKOFF")), f.waiting.length ? h("div", null, h("div", { class: "sub" }, `Waiting for ${f.waiting.join(", ")}`)) : null); }
     else if (f.phase === "restart") { low = true; node = h("div", { class: "plate title display" }, h("span", null, "PLACE THE BALL")); }
     else if (f.phase === "paused") node = h("div", { class: "plate title display" }, h("span", null, "PAUSED"));
-  } else if (s.play.last_match && !hideCard) {
+  } else if (endCard(s) && !hideCard) {
+    node = endCard(s);
+  } else if (s.play.last_match && !hideCard && (!s.last_summary || s.last_summary.test === "match")) {
     const lm = s.play.last_match;
     node = h("div", { class: "final" }, h("div", { class: "ft display" }, lm.result === "full_time" ? "FULL TIME" : "FINAL"),
       h("div", { class: "fs display num" }, h("b", null, lm.score.blue), " – ", h("b", null, lm.score.red)),
       h("div", { class: "meta num" }, h("span", null, `${clock(lm.clock)} played`), h("span", null, `${lm.touches} touches`)));
-  } else if (s.mode === "idle") {
-    const want = s.play.playing, ready = want.filter((rid) => (s.play.robots[rid] || {}).ready);
-    if (ready.length < want.length) {
-      low = true;
-      node = h("div", { class: "lobby" }, h("div", { class: "plate title display" }, h("span", null, `READY CHECK ${ready.length}/${want.length}`)),
-        h("div", { class: "pips" }, want.map((rid) => h("div", { class: "pip", "data-team": teamOf(s, rid) }, h("i", { class: "light", "data-level": (s.play.robots[rid] || {}).ready ? "ok" : "off" }), NAME(rid)))),
-        h("div", { class: "press" }, h("span", { class: "key" }, "Tab"), "ROBOTS"));
-    } else { low = true; node = h("div", { class: "press" }, h("span", { class: "key" }, "K"), "KICKOFF"); }
   }
   patch(c, keyOf(node), () => node); c.toggleAttribute("data-low", low);
   const bs = s.play.banners.map((x) => h("div", { class: "banner", "data-level": x.level === "warn" ? "warn" : null }, x.text));
@@ -267,13 +366,37 @@ function renderCenter(s) {
   patch($("ticker"), items.map((x) => x.n).join(), () => items.map((x) => h("div", { class: "tick", "data-team": x.team || null, "data-kind": x.kind }, x.text)));
 }
 
+// end card of the last Goalie / Offense run (a match has its own final card)
+function endCard(s) {
+  const x = s.last_summary;
+  if (!x || !["goalie", "autoplay"].includes(x.test) || s.mode !== "idle") return null;
+  const how = { done: "TIME", stopped: "STOPPED", estop: "E-STOPPED", replaced: "ENDED" }[x.result] || String(x.result).toUpperCase();
+  const played = x.time_s != null ? `${clock(x.time_s)} played` : null;
+  if (x.test === "goalie") {
+    const sv = x.saved || 0, cn = x.conceded || 0, sh = x.shots != null ? x.shots : sv + cn;
+    return h("div", { class: "final" }, h("div", { class: "ft display" }, `GOALIE ${NAME(x.robot)} · ${how}`),
+      h("div", { class: "big display num" }, `${sv} SAVE${sv === 1 ? "" : "S"}`),
+      h("div", { class: "meta num" }, h("span", null, `${cn} conceded`), h("span", null, `${sh} shot${sh === 1 ? "" : "s"}`),
+        sh ? h("span", null, `${Math.round(100 * sv / sh)}% saved`) : null, played ? h("span", null, played) : null),
+      h("div", { class: "meta x" }, h("span", null, h("span", { class: "key" }, "H"), " hide")));
+  }
+  const g = x.goals || 0, nm = x.show === "offense" ? "OFFENSE" : "AUTOPLAY";
+  return h("div", { class: "final" }, h("div", { class: "ft display" }, `${nm} ${NAME(x.robot)} · ${how}`),
+    h("div", { class: "big display num" }, `${g} GOAL${g === 1 ? "" : "S"}`),
+    h("div", { class: "meta num" }, x.time_per_goal_s != null ? h("span", null, `${Math.round(x.time_per_goal_s)} s per goal`) : null,
+      x.own_goals ? h("span", null, `${x.own_goals} own goal${x.own_goals === 1 ? "" : "s"}`) : null,
+      x.interventions ? h("span", null, `${x.interventions} ball returns by hand`) : null, played ? h("span", null, played) : null),
+    h("div", { class: "meta x" }, h("span", null, h("span", { class: "key" }, "H"), " hide")));
+}
+
 // ---- key bar: built once from the registry, refreshed every poll ----
 const touchN = h("span", { class: "count num" }, "0");
 const touch = ops.prompt("T", touchN); touch.shiftArgs = { delta: -1 };
-const prompts = [ops.prompt("Space"), ops.prompt("Esc"), h("i", { class: "sep" }), ops.prompt("W"), ops.prompt("K"), ops.prompt("P"), ops.prompt("R"), ops.prompt("V"), touch, ops.prompt("A"),
+const prompts = [ops.prompt("Space"), ops.prompt("Esc"), h("i", { class: "sep" }), ops.prompt("W"), ops.prompt("K"), ops.prompt("P"), ops.prompt("R"), ops.prompt("E"), touch, ops.prompt("G"),
   h("i", { class: "grow" }), ops.prompt("C"), ops.prompt("1"), ops.prompt("2"), h("i", { class: "sep" }), ops.prompt("Tab")];
 $("bar").replaceChildren(...prompts);
-ops.bindKeys({ shift: { "match.touch": { delta: -1 } }, opts: { stop: { done: "Stopped" }, estop: { done: "E-stop sent", level: "bad" } } });
+// A (autoplay with the robot carrying the ball back) and V (cycle players) live in the modes strip now
+ops.bindKeys({ shift: { "match.touch": { delta: -1 } }, skip: ["A", "V"], opts: { stop: { done: "Stopped" }, estop: { done: "E-stop sent", level: "bad" } } });
 
 // ---- robots drawer: the operator's menu (cards shared with the home screen) ----
 function renderDrawer(s) {
@@ -286,8 +409,8 @@ function renderDrawer(s) {
 store.subscribe((s, online) => {
   $("offline").toggleAttribute("data-on", !online);
   if (!s) return;
-  if (s.play.flow) hideCard = false;
-  renderHeader(s); renderTiles(s); renderCenter(s); renderDrawer(s);
+  if (s.mode !== "idle") hideCard = false;
+  renderHeader(s); renderTiles(s); renderCenter(s); renderModes(s); renderDrawer(s);
   for (const p of prompts) if (p.refresh) p.refresh();
   const m = s.play.flow || s.play.last_match; touchN.textContent = m ? m.touches : 0;
 });

@@ -134,6 +134,13 @@ button { font:inherit; color:inherit; background:none; border:0; padding:0; curs
 .card .st { color:var(--c-ink-2); font-weight:600; min-height:1.3em; }
 .card .acts { display:flex; gap:var(--s-2); flex-wrap:wrap; }
 .card .acts .btn[data-tone="go"] { flex:1; }
+/* the robot card's physical instruction (PUT BLUE ON THE STAND): the biggest line while it applies */
+.card .say { font-size:var(--t-5); color:var(--c-ink); }
+.card .say[data-level="bad"] { color:var(--c-red-soft); } .card .say[data-level="ok"] { color:var(--c-ok); }
+.card .acts.pair { display:grid; grid-template-columns:1fr 1fr; }
+.card .btn.big { padding:var(--s-3) var(--s-4); font-size:var(--t-3); }
+.card .why { color:var(--c-ink-3); font-size:var(--t-1); font-weight:600; }
+.card .why[data-level="bad"] { color:var(--c-red-soft); } .card .why[data-level="ok"] { color:var(--c-ok); }
 
 /* dialog: one question, two answers. Cancel is focused; Esc never closes it (Esc is E-stop). */
 .dialog { border:0; padding:var(--s-6); max-width:32rem; border-radius:var(--r-panel); background:var(--c-raise); color:var(--c-ink);

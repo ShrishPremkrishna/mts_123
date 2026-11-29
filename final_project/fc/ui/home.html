@@ -127,14 +127,13 @@ function render(s) {
     it.id === "play" ? "START FIELD CAMERA" : it.id === "sim" ? "START SIMULATION" : "OPEN TEST BENCH"));
   $("slate").style.display = on ? "none" : "";
   let cards = [];
-  if (it.id === "play") cards = on ? [...s.robots.map((r) => robotCard(s, r, ops)), cameraCard(s)]
+  if (it.id === "play") cards = on ? [...s.robots.map((r) => robotCard(s, r, ops)), cameraCard(s, ops)]
     : [...s.robots.map((r) => h("div", { class: "card", "data-team": r.team }, h("div", { class: "card-head" }, h("span", { class: "display" }, NAME(r.id)),
         r.host ? h("span", { class: "chip" }, r.host) : null, h("i", { class: "light", "data-level": "off" })), h("div", { class: "st" }, r.host ? "Connects in Play" : "No host in robots.json"))), cameraCard({})];
   else if (it.id === "sim") cards = [...s.robots.map((r) => h("div", { class: "card", "data-team": r.team }, h("div", { class: "card-head" }, h("span", { class: "display" }, NAME(r.id)),
       h("i", { class: "light", "data-level": on ? "ok" : "off" })), h("div", { class: "st" }, "Simulated"))),
     h("div", { class: "card" }, h("div", { class: "card-head" }, h("span", { class: "display" }, "FIELD"), h("i", { class: "light", "data-level": on ? "ok" : "off" })),
       h("div", { class: "st" }, `${s.field.length.toFixed(2)} x ${s.field.width.toFixed(2)} m`))];
-  else cards = ops.get("test.run").params.test.choices.slice(0, 3).map((t) => h("div", { class: "card" }, h("div", { class: "card-head" }, h("span", { class: "display" }, t.replace("_", " ").toUpperCase()))));
   patch($("cards"), keyOf(cards), () => cards);
 }
 
