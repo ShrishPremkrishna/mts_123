@@ -2,13 +2,35 @@
 
 Contract: [SPEC.md](SPEC.md). Run everything from `final_project/`.
 
+## Quickstart
+
+**Simulation (no camera, no robots).** Needs Python 3.12 (`brew install python@3.12`, or `FC_PYTHON=/path/to/python3.12`).
+
 ```bash
-# launcher: makes/repairs <repo>/.venv-fc from requirements.txt (Python 3.12), then runs fc.app
+fc/run.sh                     # makes/repairs <repo>/.venv-fc from requirements.txt, then serves http://127.0.0.1:8800/
+../.venv-fc/bin/python -m fc.ctl test step vx=0.2 --wait     # from a 2nd shell: one sim test, prints its summary
+../.venv-fc/bin/python -m pytest -q fc/tests fc/robot/tests overhead_perception/tests   # full suite, ~4 min
+```
+
+Below, `python` means `../.venv-fc/bin/python` (macOS has no bare `python`; or `source ../.venv-fc/bin/activate`).
+
+**Real robots** (once per laptop / robot; robot setup and stops: [robot/README.md](robot/README.md), floor steps: [RUNBOOK.md](RUNBOOK.md)):
+
+1. `python -m fc.robot.keygen` writes the shared HMAC link key `config/link.key` (gitignored, never commit it).
+   Every laptop that drives the same robots needs the same key: copy the file, or make a new one and re-stage.
+2. `config/robots.json` lists this site's robots: `host` is an ssh alias in your `~/.ssh/config` (ours: `mts`,
+   `pupper-red`), `udp_host` the Pi's LAN IP (changes per Wi-Fi), `tag` its AprilTag id. Edit it for your robots.
+3. On a Pi set up per [robot/README.md](robot/README.md), `fc/robot/stage.sh <host>` copies `fc/robot` and the key
+   (`bash fc/robot/sha_check.sh <host>` verifies).
+4. `fc/run.sh camera --robots blue --udp-host blue=<LAN IP>`. The first start fits `config/eye_cal.json` (per
+   site, gitignored) from corner tags 0-3 on an empty field.
+
+## Commands
+
+```bash
 fc/run.sh                                          # http://127.0.0.1:8800/: home (Play / Simulation / Test bench)
 fc/run.sh camera --robots blue --udp-host blue=<LAN IP>
-
-# sim: no camera, no robots (stdlib Python is enough)
-python -m fc.app --source sim                      # http://127.0.0.1:8800/
+python -m fc.app --source sim                      # what fc/run.sh runs, without the venv check
 
 # camera, robots listed in config/robots.json (needs OpenCV: see requirements.txt)
 python -m fc.app --source camera --robots blue     # live phone camera ("phone")
@@ -220,4 +242,4 @@ Eye offline check (error vs. truth on rendered frames):
 `python -m fc.eye --source synthetic --seconds 8 --save /tmp/eye.jpg`; calibration on a recording (tag moved / camera moved / pose re-solves, frame by frame):
 `python -m fc.eye --source fc/runs/<run>/overhead.mp4 --fast --seconds 999`
 
-Tests: `python -m pytest -q fc/tests fc/robot/tests`
+Tests: `python -m pytest -q fc/tests fc/robot/tests overhead_perception/tests`

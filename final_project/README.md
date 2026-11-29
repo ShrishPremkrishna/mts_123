@@ -5,10 +5,11 @@
 > bridge. Floor plan: [fc/RUNBOOK.md](fc/RUNBOOK.md); contract: [fc/SPEC.md](fc/SPEC.md). The previous FC
 > stack is historical (see below); the Codex Phase 2–4 rebuild and other superseded `codex/*` branches are archived
 > at `archive/*` tags. On Nov 24 the laptop drove `mts` on the floor (goto, push goals, fast gait); results and
-> limits are in [fc/STATUS.md](fc/STATUS.md). Demo UI: Play screen at `/` (tests at `/ops`), launched with `fc/run.sh`.
+> limits are in [fc/STATUS.md](fc/STATUS.md). Run it: `fc/run.sh` (sim; home at http://127.0.0.1:8800/, Play `/play`, tests `/ops`); quickstart for sim and robots in [fc/README.md](fc/README.md#quickstart).
 
 ## Start here
 
+- [fc/README.md](fc/README.md#quickstart): run it (sim: one command; then real robots).
 - [fc/STATUS.md](fc/STATUS.md): what works, how it was verified, what is next. Read first.
 - [fc/DEMO.md](fc/DEMO.md): the demo plan (Shootout → Keeper → Switch → Match), gates, dates, run of show.
 - [fc/RUNBOOK.md](fc/RUNBOOK.md): floor session steps.
