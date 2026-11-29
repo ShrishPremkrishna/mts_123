@@ -9,7 +9,7 @@ gamepad `/teleop_cmd_vel` wins) → `/cmd_vel` → walker. Contract: [../SPEC.md
 | --- | --- |
 | `drive_bridge.py` | rclpy node. 50 Hz Twist while the newest packet is younger than its ttl (0.25 s default, 0.5 s cap), then one zero and silence. Accepts only HMAC-signed packets for its `--robot-id` (key `link.key`, 0600), rejects malformed/replayed packets (replay state survives restarts), clamps to \|vx\|≤0.5, \|vy\|≤0.3, \|wz\|≤2.0. Holds zero on a bad IMU or a missing/stalled mux (below). Signed ack (seq, `imu`, profile, `hold`, `imu_hold`, `mux_ok`, `estopped`, stats) to accepted packets only. vx ceiling = the stack's speed cap (`--max-vx`, at most 1.5). E-stop + fallen cutoff: [below](#e-stop-and-fallen-cutoff-spec-v11). |
 | `rosq.py` | fcctl's rclpy queries (no ros2 daemon): `probe` (velocity topology + controllers + host DDS participant count), `controllers`, `switch` (BEST_EFFORT, or `strict` for the lie-down handover). `probe` waits until the graph settles (2-8 s) and names the reason when the mux is missing (process running but undiscovered vs no process). |
-| `fcctl.sh` | Runs on the Pi from `~/fc-v1/robot/`: `status` (incl. `phase`/`light`, `mux_alive`, `mux_ok`, `ros.mux`), `ready [profile] [--confirm]`, `down [--keep-stack]`, `start <profile> --confirm`, `stop`, `bridge start\|stop`, `cam start\|stop` (POV feed), `imu-test <seconds>`, `imu-level [check\|show]` (accel bias calibration, below), `i2c-recover`, plus `walk`/`rest` and `boot` (service only). |
+| `fcctl.sh` | Runs on the Pi from `~/fc-v1/robot/`: `status` (incl. `phase`/`light`, `mux_alive`, `mux_ok`, `ros.mux`), `ready [profile] [--confirm] [--no-home]`, `down [--keep-stack]`, `start <profile> --confirm`, `stop`, `bridge start\|stop`, `cam start\|stop` (POV feed), `imu-test <seconds>`, `imu-level [check\|show]` (accel bias calibration, below), `i2c-recover`, plus `walk`/`rest` and `boot` (service only). |
 | `readiness.py` | Pure: the `status` phase (`off/starting/homed/standing/ready/fault`) and the controller check `ready` uses. |
 | `boot/` | Power-on service, prepared and **not installed**: `fc-boot.service`, `install.sh` (install/uninstall/status/print). What it does, rollback and the homing-posture evidence: [boot/README.md](boot/README.md). |
 | `profiles/stock.sh` | Class platform: monorepo `ros2 launch neural_controller launch.py teleop:=False` + teleop→`/teleop_cmd_vel` + `cmd_vel_mux_node`. Domain 0. Default because it is the simplest stack known to walk (25 min on Nov 19, no driver fault), with the stock driver `01813d58` and the same policy as u6 (`ecf3a4ab`); the Pi's neural_controller has local changes, so it is "as installed", not pristine. `FC_IMU_FILTER=1` by default ([below](#imu-driver-on-mts-v4-since-2026-11-27-operator-approved)). |
@@ -107,7 +107,7 @@ and keeps it homed, so the next `ready` needs neither the stand nor `--confirm`.
 
 ## `ready` / `down` / `status` phase (interface for the laptop UI)
 
-`ssh <host> bash ~/fc-v1/robot/fcctl.sh ready <profile> [--confirm [--stand-now]] [--no-bridge]` prints one
+`ssh <host> bash ~/fc-v1/robot/fcctl.sh ready <profile> [--confirm [--stand-now]] [--no-home] [--no-bridge]` prints one
 JSON object per line on stdout (logs go to stderr), for example (stack already homed, e.g. by the boot service):
 
 ```
@@ -126,6 +126,10 @@ JSON object per line on stdout (logs go to stderr), for example (stack already h
   itself once the walker is active, up to `FC_READY_OPERATOR_S`, default 180 s), `standing`, `bridge`, `ready`.
 - `needs_confirm` (exit 3, `done`): the stack is not running, so starting it would **home the legs**. Ask
   "robot on the stand?" and rerun with `--confirm`. Never add `--confirm` automatically.
+- `--no-home` (the app sends it on every Ready / `ctl ready` that is not an explicit Home): with no stack running
+  it never starts one: `error` with `"action":"refused"`, `at:"not_homed"`, exit 7, `done` ("put it on the stand
+  and press Home"); nothing moves. On a running stack it is ignored (re-arm / stand / bridge as usual). Guards the
+  race where the stack died after the app's status check.
 - `homed` with `"next":"ready"` (exit 0, `done`): it just homed on the stand. Tell the operator "move it to
   the floor, then press Ready" and run `ready` again (no `--confirm`).
 - `error` (exit 1, 2 bad arguments, 4 operator timeout, 5 IMU not level at rest, 6 not upright (`at:"upright"`, below);

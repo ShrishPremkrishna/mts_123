@@ -109,7 +109,8 @@ Each run writes `fc/runs/<UTC timestamp>-<test>/` (gitignored): `params.json`,
 - `RobotCfg.cam_url` (optional, default ""): onboard camera MJPEG URL for the Play screen.
 - Pi control (run by the app over ssh): `~/fc-v1/robot/fcctl.sh` with
   `status` (prints one JSON line, incl. `phase` off|starting|homed|standing|ready|fault),
-  `ready [profile] [--confirm]` (JSON lines; homed → standing → bridge; homes only with `--confirm`),
+  `ready [profile] [--confirm] [--no-home]` (JSON lines; homed → standing → bridge; homes only with `--confirm`;
+  `--no-home`, sent by the app unless Home: no stack → refused, exit 7 `at:"not_homed"`),
   `down [--keep-stack]`, `start <profile> --confirm` (may home the legs),
   `stop`, `bridge start [--robot-id ID]|stop`, `imu-test <seconds>` (format: `robot/README.md`). Staged by
   `fc/robot/stage.sh <host>` (rsync into `~/fc-v1/` only, plus `link.key` and `robot_id`).

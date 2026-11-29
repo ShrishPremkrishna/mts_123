@@ -769,6 +769,32 @@ def _fallen(fc, reason="fallen"):
     return (fc.root / "run" / "launch.pid").read_text()
 
 
+def test_ready_no_home_never_starts_the_stack(fc):
+    """The UI's Ready sends --no-home: a stack that died after the app's status check must not home on the floor."""
+    rc, out = fc.lines("ready", "fake", "--confirm", "--no-home")
+    assert rc == 7 and out[-1]["at"] == "not_homed" and out[-1]["action"] == "refused" and out[-1]["done"], out
+    assert "stand" in out[-1]["msg"] and "Home" in out[-1]["msg"] and "starting" not in phases(out)
+    assert not (fc.root / "run" / "launch.pid").exists() and fc("status")["phase"] == "off"
+    assert fc("start", "fake", "--confirm")["ok"]                              # homed, then the stack dies
+    launch = (fc.root / "run" / "launch.pid").read_text()
+    pid = int(launch.split()[0])
+    os.killpg(pid, 9)
+    t0 = time.monotonic()
+    while time.monotonic() - t0 < 5 and os.path.exists(f"/proc/{pid}") and \
+            open(f"/proc/{pid}/stat").read().split()[2] != "Z":
+        time.sleep(0.05)
+    rc, out = fc.lines("ready", "--confirm", "--no-home")
+    assert rc == 7 and out[-1]["at"] == "not_homed" and "starting" not in phases(out), out
+    assert (fc.root / "run" / "launch.pid").read_text() == launch              # no new start (no homing)
+
+
+def test_ready_no_home_rearms_and_stands_a_running_stack(fc):
+    launch = _fallen(fc)
+    rc, out = fc.lines("ready", "--confirm", "--no-home")
+    assert rc == 0 and phases(out) == ["begin", "rearmed", "homed", "standing_up", "standing", "bridge", "ready"], out
+    assert (fc.root / "run" / "launch.pid").read_text() == launch
+
+
 def test_ready_never_stands_a_robot_lying_on_its_side(fc):
     assert fc("start", "fake", "--confirm")["ok"]
     rc, out = fc.lines("ready", "--confirm", extra_env={"FAKE_UPRIGHT": "tilted"})

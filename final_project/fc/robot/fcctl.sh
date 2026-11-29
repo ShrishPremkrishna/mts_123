@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # fcctl.sh — Pupper FC robot control. Runs ON the Pi from ~/fc-v1/robot/.
 #   status                      one JSON line (incl. "phase": off|starting|homed|standing|ready|fault, "light")
-#   ready [profile] [--confirm [--stand-now]] [--no-bridge] [--skip-imu-check] [STACK OPTIONS]
+#   ready [profile] [--confirm [--stand-now]] [--no-home] [--no-bridge] [--skip-imu-check] [STACK OPTIONS]
 #                               homed -> playing: wait READY, stand the walker in software (or wait for the
 #                               gamepad), start the bridge. Not running: homes (needs --confirm) and stops
 #                               at "homed" (move it to the floor, run ready again) unless --stand-now.
+#                               --no-home (the UI's Ready): never starts the stack; not running -> refused
+#                               (exit 7, "at":"not_homed": put it on the stand and press Home), nothing moves.
 #                               E-stopped (run/estop.json): --confirm re-arms (clears the latch, restands).
 #                               Progress as JSON lines on stdout; the last one has "done":true.
 #   getup                       a fallen / e-stopped robot back to playing WITHOUT homing (the UI's Get up): stack
@@ -819,7 +821,7 @@ cmd_getup() {
 }
 
 cmd_ready() {
-  local name="" confirm="" stand_now="" bridge=1 a rearmed=0 skip_imu=""
+  local name="" confirm="" stand_now="" bridge=1 a rearmed=0 skip_imu="" no_home=""
   UPRIGHT_DONE=""
   READY_T0=$(_now)
   while [ $# -gt 0 ]; do
@@ -827,10 +829,11 @@ cmd_ready() {
     case "$a" in
       --confirm) confirm=1 ;;
       --stand-now) stand_now=1 ;;
+      --no-home) no_home=1 ;;
       --no-bridge) bridge=0 ;;
       --skip-imu-check) skip_imu=1 ;;
       --speed-cap|--back-cap|--heading-hold|--lean|--camera) stack_opt "$a" "${1:-}" || ready_fail args "$STACK_ERR" 2; shift ;;
-      -*) ready_fail args "unknown option '$a' (ready [profile] [--confirm [--stand-now]] [--no-bridge] [--skip-imu-check] [--speed-cap X] [--back-cap X] [--heading-hold on|off] [--lean on|off] [--camera on|off])" 2 ;;
+      -*) ready_fail args "unknown option '$a' (ready [profile] [--confirm [--stand-now]] [--no-home] [--no-bridge] [--skip-imu-check] [--speed-cap X] [--back-cap X] [--heading-hold on|off] [--lean on|off] [--camera on|off])" 2 ;;
       *) [ -z "$name" ] || ready_fail args "one profile only" 2; name=$a ;;
     esac
   done
@@ -845,6 +848,10 @@ cmd_ready() {
     [ -n "$cur" ] || ready_fail stack "stack not running: needs Ready with homing (on the stand)" 7
     ! fc_alive starter || ready_fail stack "a stack start (homing) is in progress: wait for it, then Ready" 7
   fi
+  # --no-home (the UI's Ready): the app's status check may be stale (stack died since): never home on the floor
+  [ -z "$no_home" ] || [ -n "$cur" ] ||
+    { emit error false "not homed (stack not running): put it on the stand and press Home" \
+        ",\"action\":\"refused\",\"at\":\"not_homed\",\"exit\":7,\"done\":true"; exit 7; }
   [ -n "$name" ] || name=$cur
   [ -n "$name" ] || ready_fail args "no profile running: ready <profile> --confirm" 2
   _profile_ok "$name" || ready_fail args "unknown profile '$name' (have: $(cd "$HERE/profiles" && ls *.sh | sed 's/\.sh$//' | tr '\n' ' '))" 2
