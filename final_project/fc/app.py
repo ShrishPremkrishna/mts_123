@@ -117,6 +117,7 @@ PRESET_NAME_RE = re.compile(r"[A-Za-z0-9_\-]{1,40}")
 STACK_SPEED_CAP = (0.30, 1.50)                    # = robot/stack_overlay.py SPEED_CAP_RANGE
 STACK_HEADING_HOLD = ("on", "off")
 STOCK_SPEED_CAP = 0.49                             # walker cap without --speed-cap
+STACK_BACK_CAP = (0.30, 0.60)                      # = robot/stack_overlay.py BACK_CAP_RANGE (walker max_vx_backward)
 ESTOP_RESEND_S = 3.0                               # after the burst, resend e-stop each tick until an ack confirms it
 KICKOFF_ABSENT_S = 3.0     # kickoff stops waiting for a playing robot not seen this long (a tag blip is shorter)
 
@@ -138,7 +139,7 @@ def auto_args(body: dict, num) -> dict:
 
 
 def validate_stack(raw) -> tuple[dict, list[str]]:
-    """Preset "_stack" -> ({speed_cap: float, heading_hold: on|off} subset, errors)."""
+    """Preset "_stack" -> ({speed_cap: float, back_cap: float, heading_hold: on|off} subset, errors)."""
     if raw is None:
         return {}, []
     if not isinstance(raw, dict):
@@ -151,13 +152,19 @@ def validate_stack(raw) -> tuple[dict, list[str]]:
                 errors.append(f"_stack.speed_cap must be a number in [{lo}, {hi}]")
             else:
                 ok[k] = round(float(v), 2)
+        elif k == "back_cap":
+            lo, hi = STACK_BACK_CAP
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or not lo <= v <= hi:
+                errors.append(f"_stack.back_cap must be a number in [{lo}, {hi}]")
+            else:
+                ok[k] = round(float(v), 2)
         elif k == "heading_hold":
             if v not in STACK_HEADING_HOLD:
                 errors.append(f"_stack.heading_hold must be one of {list(STACK_HEADING_HOLD)}")
             else:
                 ok[k] = v
         else:
-            errors.append(f"_stack.{k}: unknown (speed_cap, heading_hold)")
+            errors.append(f"_stack.{k}: unknown (speed_cap, back_cap, heading_hold)")
     return ok, errors
 
 
@@ -166,6 +173,8 @@ def stack_args(stack: dict) -> list[str]:
     out = []
     if "speed_cap" in stack:
         out += ["--speed-cap", f"{stack['speed_cap']:.2f}"]
+    if "back_cap" in stack:
+        out += ["--back-cap", f"{stack['back_cap']:.2f}"]
     if "heading_hold" in stack:
         out += ["--heading-hold", stack["heading_hold"]]
     return out
@@ -589,7 +598,7 @@ class App:
         self.preset_vals: dict = {}
         self.preset_profile: str | None = None
         self.preset_note = ""
-        self.preset_stack: dict = {}            # "_stack": speed_cap / heading_hold passed to fcctl ready/start
+        self.preset_stack: dict = {}            # "_stack": speed_cap / back_cap / heading_hold passed to fcctl ready/start
         self.brains = {r.id: Brain(r, self.field) for r in self.active}
         self.coach = Coach(self.brains, self.field)   # 1v1: one decision per tick for the playing robots
         self.tasks: dict[str, dict] = {}              # this tick's Coach tasks (per-robot params)
@@ -752,7 +761,7 @@ class App:
                 elif src == "hard":
                     cmd = Cmd.stop(want.tag)
                 else:   # every app-made command gets the brain's clamp + rate limit
-                    cmd = shape(want, self.prev.get(r.id, Cmd()), dt, self.params)
+                    cmd = shape(want, self.prev.get(r.id, Cmd()), dt, self._with_back_cap(r.id, self.params))
                 thr = self._tilt_throttle(r.id, lstat, now)
                 if thr.active and (cmd.vx or cmd.vy):
                     cmd, src = thr.apply(cmd), "tilt"
@@ -1058,6 +1067,7 @@ class App:
             params = {**params, "role_mode": "auto"}
         if params.get("role_mode") == "auto" and r.id in self.tasks:   # 1v1: the Coach's task for this robot
             params = {**params, **self.tasks[r.id]}
+        params = self._with_back_cap(r.id, params)
         try:
             cmd, dbg = self._brain(r.id).decide(world, params)
         except Exception as e:  # noqa: BLE001 - a brain bug must not move the robot
@@ -1089,6 +1099,21 @@ class App:
                 self._coach_errs.add(type(e).__name__)
                 self.say(f"coach error (each robot plays alone): {type(e).__name__}: {e}")
             return {}
+
+    def _robot_back_cap(self, rid: str) -> float | None:
+        """The walker's backward cap (max_vx_backward) the robot reported in fcctl status (--back-cap, default 0.3),
+        or None when unknown (sim, no status yet, older fcctl)."""
+        v = (self.robot_status.get(rid) or {}).get("back_cap")
+        lo, hi = STACK_BACK_CAP
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not lo <= v <= hi:
+            return None
+        return float(v)
+
+    def _with_back_cap(self, rid: str, params: dict) -> dict:
+        """params with brain.shape's backward clamp (max_vx_back) = the robot's reported walker cap, so a stack
+        started with --back-cap is really used; unknown -> unchanged (brain TUNE 0.3, the stock walker value)."""
+        cap = self._robot_back_cap(rid)
+        return params if cap is None else {**params, "max_vx_back": cap}
 
     def _brain(self, rid: str) -> Brain:
         """The brain driving this robot now: autoplay's own (its team = the goal it attacks), else the robot's."""
@@ -1508,7 +1533,7 @@ class App:
                 "preset": self.preset_name, "preset_modified": self.preset_modified(),
                 "preset_profile": self.preset_profile, "preset_stack": self.preset_stack,
                 "profile_running": {rid: st.get("profile") for rid, st in lstat.items()},
-                "stack_running": {rid: {k: (self.robot_status.get(rid) or {}).get(k) for k in ("speed_cap", "heading_hold")}
+                "stack_running": {rid: {k: (self.robot_status.get(rid) or {}).get(k) for k in ("speed_cap", "back_cap", "heading_hold")}
                                   for rid in self.robot_status},
                 "estops": clean(self.estops),
                 "link": {rid: {"addr": st.get("addr"), "via": st.get("via"), "rtt_p95_ms": st.get("rtt_p95_ms")}
@@ -1958,7 +1983,10 @@ class App:
             known = self.profiles()
             if profile not in known:
                 return {"ok": False, "error": f"unknown profile {profile!r}; one of {known}"}
-            stack, serr = validate_stack(self.preset_stack)
+            raw = dict(self.preset_stack)
+            if body.get("back_cap") is not None:   # ctl ready --back-cap: this start only (walker-backward.md ladder)
+                raw["back_cap"] = body["back_cap"]
+            stack, serr = validate_stack(raw)
             if serr:
                 return {"ok": False, "error": "; ".join(serr)}
             # The operator confirmed in the UI: ready homes (stack not running) or stands (homed), and
@@ -2236,6 +2264,7 @@ class App:
         cap = st.get("speed_cap")
         cap = float(cap) if isinstance(cap, (int, float)) and not isinstance(cap, bool) else None
         hh = st.get("heading_hold") if st.get("heading_hold") in STACK_HEADING_HOLD else None
+        back = self._robot_back_cap(rid)
         want, warns = self.preset_stack, []
         if self.link is not None or self.dry_run_ops:   # the sim has no walker cap
             mx = float(self.params.get("max_vx", 0))
@@ -2248,7 +2277,9 @@ class App:
                 warns.append(f"preset wants speed cap {want['speed_cap']:g}, robot runs {cap:g}: down, then Ready")
             if "heading_hold" in want and hh is not None and want["heading_hold"] != hh:
                 warns.append(f"preset wants heading hold {want['heading_hold']}, robot runs {hh}: down, then Ready")
-        return {"speed_cap": cap, "heading_hold": hh, "known": bool(st), "want": want, "warn": warns}
+            if "back_cap" in want and back is not None and abs(want["back_cap"] - back) > 1e-6:
+                warns.append(f"preset wants back cap {want['back_cap']:g}, robot runs {back:g}: down, then Ready")
+        return {"speed_cap": cap, "back_cap": back, "heading_hold": hh, "known": bool(st), "want": want, "warn": warns}
 
     def play_state(self, now: float) -> dict:
         """What the Play screen shows beyond the world: flow, labels, ticker, banners, lights.

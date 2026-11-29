@@ -57,7 +57,10 @@ Cloned from mts on Nov 28 (live file copy onto a USB drive + offline identity re
 - **Fence handling**: wall/corner balls untested on the floor; the fence in this room is bent.
 - **Camera reconnect without an app restart**: built Nov 28, **device-free only** (capture child respawned on stall/freeze/hang,
   size pinned, device locked; fake-camera tests). Floor check: unplug/replug the phone mid-run.
-- **Keeper speed**: the walker's backward cap 0.3 m/s limits saves. Proposal: 0.45 via a stack option, sim then a floor step ladder ([walker-backward](notes/walker-backward.md)).
+- **Keeper speed**: the walker's backward cap 0.3 m/s limits saves. Stack option `--back-cap 0.30..0.60` (preset
+  `_stack.back_cap`, `ctl ready --home --back-cap X`; laptop clamp follows the robot's reported cap) is in, default
+  unchanged, **device-free tests only**, not staged. Next: the floor step ladder 0.3 → 0.4 → 0.45 (RUNBOOK row B,
+  [walker-backward](notes/walker-backward.md)).
 - **Per-robot eye offsets**: wired in the eye Nov 28 (`config/robots/<id>.json`, blue = 7°/0.267/-0.02; red on defaults,
   yaw 0 until its step test). The brain's `act_lag_s` per robot is still not wired (app).
 - **Two-robot floor test**: anti-ram at `max_vx` ≤ 1.0, then the 1v1. Sim show rehearsal (Nov 28, fake bridge, 25 games):

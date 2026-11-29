@@ -15,7 +15,7 @@ gamepad `/teleop_cmd_vel` wins) → `/cmd_vel` → walker. Contract: [../SPEC.md
 | `profiles/stock.sh` | Class platform: monorepo `ros2 launch neural_controller launch.py teleop:=False` + teleop→`/teleop_cmd_vel` + `cmd_vel_mux_node`. Domain 0. Default because it is the simplest stack known to walk (25 min on Nov 19, no driver fault), with the stock driver `01813d58` and the same policy as u6 (`ecf3a4ab`); the Pi's neural_controller has local changes, so it is "as installed", not pristine. `FC_IMU_FILTER=1` by default ([below](#imu-driver-on-mts-v4-since-2026-11-27-operator-approved)). |
 | `profiles/tej_u6.sh` | Tej's `software-ballkick-20261120-u6` via his `kickseen6` kit (prepare + start-native), fresh run dir, no HTTP API; + teleop→`/teleop_cmd_vel`. Domain 168. |
 | `profiles/stock_hh0.sh`, `profiles/tej_u6_hh0.sh` | Aliases of the base profile with `--heading-hold off` (set `FC_HEADING_HOLD=0`, source the base; `--heading-hold on` with an alias is refused). |
-| `stack_overlay.py` | The one per-start overlay builder (generalises `imu/heading_hold.py`, whose kp=0 policy helper it reuses): `--speed-cap`, `--heading-hold off`, and (stock) the lie-down controller, in `<run>/overlay/`, re-read and verified (YAML parsed and compared with the source plus exactly the intended edits; launch text compared; policies compared; gains/limits never wider). Any failure refuses the start before motion. Details: [Stack options](#stack-options-spec-v11). |
+| `stack_overlay.py` | The one per-start overlay builder (generalises `imu/heading_hold.py`, whose kp=0 policy helper it reuses): `--speed-cap`, `--back-cap`, `--heading-hold off`, and (stock) the lie-down controller, in `<run>/overlay/`, re-read and verified (YAML parsed and compared with the source plus exactly the intended edits; launch text compared; policies compared; gains/limits never wider). Any failure refuses the start before motion. Details: [Stack options](#stack-options-spec-v11). |
 | `sim/liedown_sim.py` | Laptop only (not staged): MuJoCo check of the gentle lie-down. [Gentle lie-down](#gentle-lie-down-stock-down-and-stop). |
 | `stage.sh <host>` | Laptop: rsync this dir (minus `vendor/`, `provision/`, `sim/`) to `<host>:~/fc-v1/robot/`, print changes; copy `fc/config/link.key` (0600) and write `robot_id` from the `robots.json` entry for `<host>` (or `FC_ROBOT_ID`). Keeps the Pi-side `imu_params.json` (excluded from `--delete`). `sha_check.sh <host>` (read-only) then compares every staged file's sha256 and prints MATCH. |
 | `provision/` | Laptop: `provision.sh [--check] <host> <id> <team> <tag>` takes a new Pi to game-ready (read-only probe + readiness report; stages via `stage.sh`; writes only `~/fc-v1/` unless `--fix-clone-identity` or `--apply-os`, which applies the Pi OS items below to a fresh card via `provision/os_items.sh`). Second-robot plan, clone vs class card, and per-robot calibration: [provision/PROVISION.md](provision/PROVISION.md). Not staged to the Pi. |
@@ -140,7 +140,7 @@ when an E-STOP cut the lowering short). No bridge to park (or no confirmation): 
 before. `lowering` has `"gentle":true` (lowered
 under position control first) or `"gentle":false` with a "WILL DROP" message (no lie-down controller: u6,
 `FC_LIEDOWN=0`, or the STRICT handover refused); it is omitted when no leg controller is active.
-`ready` adds `rearmed` after an e-stop (below) and `homed` carries the running `speed_cap`/`heading_hold`.
+`ready` adds `rearmed` after an e-stop (below) and `homed` carries the running `speed_cap`/`back_cap`/`heading_hold`.
 
 ## Gentle lie-down (stock `down` and `stop`)
 
@@ -189,7 +189,8 @@ standing robot then drops with the motors off). Before 2026-11-23 `down` always 
 confirmed": it matched `"ok":true` against rosq's spaced JSON (`"ok": true`); rosq now prints compact JSON.
 
 `status` adds `phase`, `light`, `phase_detail`, `walker`, `walker_active`, `active_legs`, `boot`, and (SPEC v1.1)
-`speed_cap` (effective walker cap), `speed_cap_source` (`overlay`|`default`), `heading_hold`, `liedown` (lie-down
+`speed_cap` (effective walker cap), `speed_cap_source` (`overlay`|`default`), `back_cap` / `back_cap_source` (walker
+`max_vx_backward`, default 0.3), `heading_hold`, `liedown` (lie-down
 controller loaded), `stack` (the run's `stack.json`), `estopped`, `estop` (latch file content):
 
 | phase | light | meaning |
@@ -227,19 +228,25 @@ Power-on autostart and the homing-posture finding: [boot/README.md](boot/README.
 
 ## Stack options (SPEC v1.1)
 
-`fcctl.sh start <profile> --confirm [--speed-cap X] [--heading-hold on|off] [--lean on|off] [--camera on|off]` and the same options on `ready`
-(any order, also after `--confirm`). Values outside 0.30..1.50 / on|off are refused before anything starts.
+`fcctl.sh start <profile> --confirm [--speed-cap X] [--back-cap X] [--heading-hold on|off] [--lean on|off] [--camera on|off]` and the same options on `ready`
+(any order, also after `--confirm`). Values outside 0.30..1.50 (back cap 0.30..0.60) / on|off are refused before anything starts.
 `stack_overlay.py` builds one verified overlay in `<run>/overlay/`; `<run>/stack.json` records the options either
-way (no overlay = stock defaults: cap 0.49, hold on).
+way (no overlay = stock defaults: cap 0.49, back cap 0.3, hold on).
 
 - **Speed cap** (fast-gait.md: the walker clips to the policy's ±1.5, then `max_vx_forward` 0.49, then the
   jump-slot cap = `speed_cap` if > 0, else the JSON walk cap 0.49, on vx and vy): sets `max_vx_forward` and
-  `speed_cap` to X. `max_vx_backward` (0.3) and wz (±2.0) are unchanged. stock: `neural_controller_default` and
+  `speed_cap` to X. `max_vx_backward` (0.3, see back cap) and wz (±2.0) are unchanged. stock: `neural_controller_default` and
   its chord partner `_default_alt` in the overlay config.yaml. tej_u6: `neural_controller_default` and
   `gemini_walk`, set in the launch file's in-memory baseline (inserted before `session_skill_controllers`, which
   raises if `max_vx_forward` is missing). **u6 limits:** `lab6-session.yaml` stays byte-identical (Tej's launch
   pins its sha), the kit scripts stay sha-checked, his trick controllers derived from that baseline inherit the
   cap, and the Stop gateway is untouched.
+- **Back cap** (`--back-cap X`, 0.30..0.60; [walker-backward.md](../notes/walker-backward.md)): sets
+  `max_vx_backward` to X on the same walkers as the speed cap (stock `_default_alt` has none: inserted; u6: the
+  in-memory baseline, raises if missing). Refused above the effective speed cap (the jump-slot cap clips backward
+  vx too: pass `--speed-cap`, e.g. 1.5). Absent = today's 0.3, and with no other option no overlay is built.
+  `ready` on a running stack refuses a different `--back-cap` (down first). The app sets the brain's backward clamp
+  to the robot's reported `back_cap`. Presets: `_stack.back_cap`; `ctl ready <robot> --home --back-cap X` for one start.
 - **Bridge ceiling**: `bridge start` passes `--max-vx` = the run's effective cap (0.49 by default, 0.5 for runs
   without `stack.json`), so a 0.75 command reaches the walker only when the stack was started with
   `--speed-cap ≥ 0.75`. vy 0.3 and wz 2.0 ceilings unchanged.

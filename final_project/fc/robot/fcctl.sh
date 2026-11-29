@@ -23,6 +23,7 @@
 #   start <profile> --confirm [STACK OPTIONS]
 #                               start a robot stack (HOMES THE LEGS: robot on the stand)
 #   STACK OPTIONS (SPEC v1.1)   --speed-cap <0.30..1.50> (walker max_vx_forward/speed_cap; default 0.49)
+#                               --back-cap <0.30..0.60> (walker max_vx_backward; default 0.3; <= the speed cap)
 #                               --heading-hold on|off (default on). Built into one verified per-start
 #                               overlay (stack_overlay.py) under the run dir; *_hh0 profiles = --heading-hold off.
 #                               --lean on|off (stock; default on: foxglove_bridge and the onboard camera node
@@ -145,6 +146,7 @@ load_profile() {
 # STACK_SPEED_CAP ("" = profile default 0.49) and STACK_HH ("" = profile default) come from --speed-cap /
 # --heading-hold; the detached starter receives them as FC_STACK_SPEED_CAP / FC_STACK_HEADING_HOLD.
 STACK_SPEED_CAP=${FC_STACK_SPEED_CAP:-}
+STACK_BACK_CAP=${FC_STACK_BACK_CAP:-}   # "" = stock 0.3; --back-cap (walker-backward.md ladder)
 STACK_HH=${FC_STACK_HEADING_HOLD:-}
 STACK_LEAN=${FC_STACK_LEAN:-}       # "" = profile default (stock: on); --lean
 STACK_CAMERA=${FC_STACK_CAMERA:-}   # "" = profile default (stock: off); --camera
@@ -156,6 +158,10 @@ stack_opt() {
       [[ "${2:-}" =~ ^[0-9]*[.]?[0-9]+$ ]] && awk -v v="$2" 'BEGIN { exit !(v >= 0.30 && v <= 1.50) }' ||
         { STACK_ERR="--speed-cap needs a number in 0.30..1.50 (got '${2:-}')"; return 1; }
       STACK_SPEED_CAP=$2 ;;
+    --back-cap)
+      [[ "${2:-}" =~ ^[0-9]*[.]?[0-9]+$ ]] && awk -v v="$2" 'BEGIN { exit !(v >= 0.30 && v <= 0.60) }' ||
+        { STACK_ERR="--back-cap needs a number in 0.30..0.60 (got '${2:-}')"; return 1; }
+      STACK_BACK_CAP=$2 ;;
     --heading-hold)
       [[ "${2:-}" =~ ^(on|off)$ ]] || { STACK_ERR="--heading-hold needs on|off (got '${2:-}')"; return 1; }
       STACK_HH=$2 ;;
@@ -185,7 +191,7 @@ apply_stack_opts() {
   [ -z "$STACK_CAMERA" ] || PROFILE_CAMERA=$STACK_CAMERA
   return 0
 }
-fc_stack_options_set() { [ -n "$STACK_SPEED_CAP" ] || [ "${PROFILE_HEADING_HOLD:-on}" = off ] || [ "${PROFILE_LEAN:-off}" = on ]; }
+fc_stack_options_set() { [ -n "$STACK_SPEED_CAP" ] || [ -n "$STACK_BACK_CAP" ] || [ "${PROFILE_HEADING_HOLD:-on}" = off ] || [ "${PROFILE_LEAN:-off}" = on ]; }
 # _cam_effective : the onboard camera node is launched (lean off = stock list, or lean on + --camera on)
 _cam_effective() { [ "${PROFILE_LEAN:-off}" = off ] || [ "${PROFILE_CAMERA:-off}" = on ]; }
 
@@ -196,6 +202,7 @@ fc_stack_overlay() {
   local kind=$1 run=$2 liedown=${3:-off} res args=()
   [ ! -e "$run/overlay" ] || { fc_log "stack overlay: $run/overlay already exists; refusing"; return 1; }
   [ -z "$STACK_SPEED_CAP" ] || args+=(--speed-cap "$STACK_SPEED_CAP")
+  [ -z "$STACK_BACK_CAP" ] || args+=(--back-cap "$STACK_BACK_CAP")
   args+=(--heading-hold "${PROFILE_HEADING_HOLD:-on}" --liedown "$liedown")
   [ -z "${PROFILE_LEAN:-}" ] || args+=(--lean "$PROFILE_LEAN" --camera "${PROFILE_CAMERA:-off}")
   res=$(python3 "$HERE/stack_overlay.py" "$kind" "$run/overlay" --root "$FC_ROOT" "${args[@]}") && [ -n "$res" ] ||
@@ -209,7 +216,7 @@ fc_stack_overlay() {
 fc_stack_record() {
   local lean=null cam=null   # profiles without the option (tej_u6): unknown; stock without overlay = stock list
   if [ -n "${PROFILE_LEAN:-}" ]; then lean="\"$PROFILE_LEAN\""; if _cam_effective; then cam=true; else cam=false; fi; fi
-  printf '{"kind":null,"verified":null,"overlay":false,"speed_cap":null,"speed_cap_effective":0.49,"heading_hold":"%s","liedown":null,"lean":%s,"not_launched":[],"camera":%s}\n' \
+  printf '{"kind":null,"verified":null,"overlay":false,"speed_cap":null,"speed_cap_effective":0.49,"back_cap":null,"back_cap_effective":0.3,"heading_hold":"%s","liedown":null,"lean":%s,"not_launched":[],"camera":%s}\n' \
     "${PROFILE_HEADING_HOLD:-on}" "$lean" "$cam" > "$1/stack.json"
 }
 _stack_field() { python3 -c 'import json,sys
@@ -460,6 +467,9 @@ print(json.dumps({
     # walker forward/jump-slot cap of the running stack: the start's --speed-cap, else the stock 0.49
     "speed_cap": ((st_rec or {}).get("speed_cap_effective") or 0.49) if prof else None,
     "speed_cap_source": ("overlay" if (st_rec or {}).get("speed_cap") is not None else "default") if prof else None,
+    # walker max_vx_backward of the running stack: the start's --back-cap, else the stock 0.3
+    "back_cap": ((st_rec or {}).get("back_cap_effective") or 0.3) if prof else None,
+    "back_cap_source": ("overlay" if (st_rec or {}).get("back_cap") is not None else "default") if prof else None,
     "liedown": bool((st_rec or {}).get("liedown")) if prof else None,   # gentle lie-down controller loaded
     # --lean: launch nodes not started (foxglove_bridge, camera_node); camera = onboard camera node launched
     "lean": (st_rec or {}).get("lean") if prof else None,
@@ -488,12 +498,12 @@ cmd_start() {
   while [ $# -gt 0 ]; do
     case "$1" in
       --confirm) confirm=$1; shift ;;
-      --speed-cap|--heading-hold|--lean|--camera) stack_opt "$1" "${2:-}" || die "$STACK_ERR"; shift 2 ;;
-      -*) die "unknown start option '$1' (start <profile> --confirm [--speed-cap X] [--heading-hold on|off] [--lean on|off] [--camera on|off])" ;;
+      --speed-cap|--back-cap|--heading-hold|--lean|--camera) stack_opt "$1" "${2:-}" || die "$STACK_ERR"; shift 2 ;;
+      -*) die "unknown start option '$1' (start <profile> --confirm [--speed-cap X] [--back-cap X] [--heading-hold on|off] [--lean on|off] [--camera on|off])" ;;
       *) [ -z "$name" ] || die "one profile only"; name=$1; shift ;;
     esac
   done
-  [ -n "$name" ] || die "usage: start <profile> --confirm [--speed-cap X] [--heading-hold on|off]"
+  [ -n "$name" ] || die "usage: start <profile> --confirm [--speed-cap X] [--back-cap X] [--heading-hold on|off]"
   [ "$confirm" = "--confirm" ] || die "start homes the legs: put the robot on the stand, then rerun with --confirm"
   [ -z "${FC_ROS_DOMAIN_ID:-}" ] || die "FC_ROS_DOMAIN_ID is for bridge tests only; unset it to start a stack"
   lock
@@ -515,7 +525,7 @@ cmd_start() {
   printf '%s\n%s\n%s\n' "$name" "$run" "$(boot_id)" > "$FC_RUN/active"
   fc_log "!!! HOMING: starting '$name' moves the legs. Robot ON THE STAND, R3 in reach."
   fc_log "temp $(vcgencmd measure_temp 2>/dev/null) $(vcgencmd get_throttled 2>/dev/null) run $run"
-  FC_STACK_SPEED_CAP=$STACK_SPEED_CAP FC_STACK_HEADING_HOLD=$STACK_HH FC_STACK_LEAN=$STACK_LEAN FC_STACK_CAMERA=$STACK_CAMERA \
+  FC_STACK_SPEED_CAP=$STACK_SPEED_CAP FC_STACK_BACK_CAP=$STACK_BACK_CAP FC_STACK_HEADING_HOLD=$STACK_HH FC_STACK_LEAN=$STACK_LEAN FC_STACK_CAMERA=$STACK_CAMERA \
     fc_spawn starter "$run/starter.log" bash "$HERE/fcctl.sh" _starter "$name" "$run" || die "could not spawn starter"
   unlock   # the starter now owns the start; 'stop' must work during homing
   local end=$((SECONDS + 160)) shown=0
@@ -530,9 +540,10 @@ cmd_start() {
   done
   if [ -f "$run/READY" ]; then
     fc_log "ready. Next: on the floor 'fcctl.sh ready' (stands + bridge), or press X (tej_u6: Options) and 'fcctl.sh bridge start'."
-    printf '{"ok":true,"profile":"%s","run_dir":"%s","walker":"%s","cmd_topic":"%s","heading_hold":"%s","speed_cap":%s,"liedown":%s,"lean":%s,"camera":%s}\n' \
+    printf '{"ok":true,"profile":"%s","run_dir":"%s","walker":"%s","cmd_topic":"%s","heading_hold":"%s","speed_cap":%s,"back_cap":%s,"liedown":%s,"lean":%s,"camera":%s}\n' \
       "$name" "$run" "$PROFILE_WALKER" "$PROFILE_CMD_TOPIC" "${PROFILE_HEADING_HOLD:-}" \
       "$(_stack_field "$run/stack.json" speed_cap_effective | grep -E '^[0-9.]+$' || echo null)" \
+      "$(_stack_field "$run/stack.json" back_cap_effective | grep -E '^[0-9.]+$' || echo 0.3)" \
       "$([ -n "$(_stack_field "$run/stack.json" liedown)" ] && echo true || echo false)" \
       "$(_stack_field "$run/stack.json" lean | sed -nE 's/^(on|off)$/"\1"/p' | grep . || echo null)" \
       "$(_stack_field "$run/stack.json" camera | sed -nE 's/^True$/true/p; s/^False$/false/p' | grep . || echo null)"
@@ -816,8 +827,8 @@ cmd_ready() {
       --stand-now) stand_now=1 ;;
       --no-bridge) bridge=0 ;;
       --skip-imu-check) skip_imu=1 ;;
-      --speed-cap|--heading-hold|--lean|--camera) stack_opt "$a" "${1:-}" || ready_fail args "$STACK_ERR" 2; shift ;;
-      -*) ready_fail args "unknown option '$a' (ready [profile] [--confirm [--stand-now]] [--no-bridge] [--skip-imu-check] [--speed-cap X] [--heading-hold on|off] [--lean on|off] [--camera on|off])" 2 ;;
+      --speed-cap|--back-cap|--heading-hold|--lean|--camera) stack_opt "$a" "${1:-}" || ready_fail args "$STACK_ERR" 2; shift ;;
+      -*) ready_fail args "unknown option '$a' (ready [profile] [--confirm [--stand-now]] [--no-bridge] [--skip-imu-check] [--speed-cap X] [--back-cap X] [--heading-hold on|off] [--lean on|off] [--camera on|off])" 2 ;;
       *) [ -z "$name" ] || ready_fail args "one profile only" 2; name=$a ;;
     esac
   done
@@ -875,12 +886,16 @@ cmd_ready() {
     fi
     [ -f "$run/READY" ] || ready_fail starting "profile running but never READY; fcctl.sh down, then ready $name --confirm" 1
     # Requested stack options must match the running stack (changing them means a new start = homing).
-    local have_cap have_hh
+    local have_cap have_hh have_back
     have_cap=$(_stack_field "$run/stack.json" speed_cap_effective); have_cap=${have_cap:-0.49}
+    have_back=$(_stack_field "$run/stack.json" back_cap_effective); have_back=${have_back:-0.3}
     have_hh=$(_stack_field "$run/stack.json" heading_hold); have_hh=${have_hh:-${PROFILE_HEADING_HOLD:-on}}
     if { [ -n "$STACK_SPEED_CAP" ] && ! awk -v a="$STACK_SPEED_CAP" -v b="$have_cap" 'BEGIN { exit !((a - b) ^ 2 < 1e-6) }'; } ||
        { [ -n "$STACK_HH" ] && [ "$STACK_HH" != "$have_hh" ]; }; then
       ready_fail profile "running stack has speed cap $have_cap / heading hold $have_hh, requested ${STACK_SPEED_CAP:-$have_cap} / ${STACK_HH:-$have_hh}: fcctl.sh down first (the next start homes the legs)" 1
+    fi
+    if [ -n "$STACK_BACK_CAP" ] && ! awk -v a="$STACK_BACK_CAP" -v b="$have_back" 'BEGIN { exit !((a - b) ^ 2 < 1e-6) }'; then
+      ready_fail profile "running stack has back cap $have_back, requested $STACK_BACK_CAP: fcctl.sh down first (the next start homes the legs)" 1
     fi
     local have_lean have_cam
     have_lean=$(_stack_field "$run/stack.json" lean); have_cam=$(_stack_field "$run/stack.json" camera)
@@ -889,7 +904,7 @@ cmd_ready() {
        { [ "$STACK_CAMERA" = off ] && [ "$have_cam" = True ] && [ "$have_lean" = on ]; }; then
       ready_fail profile "running stack has lean ${have_lean:-?} / camera ${have_cam:-?}, requested --lean ${STACK_LEAN:-same} --camera ${STACK_CAMERA:-same}: fcctl.sh down first (the next start homes the legs)" 1
     fi
-    emit homed true "homed (already running)" ",\"run_dir\":\"$run\",\"speed_cap\":$have_cap,\"heading_hold\":\"$have_hh\""
+    emit homed true "homed (already running)" ",\"run_dir\":\"$run\",\"speed_cap\":$have_cap,\"back_cap\":$have_back,\"heading_hold\":\"$have_hh\""
   else
     if [ -z "$confirm" ]; then
       emit needs_confirm false "stack not running: starting it HOMES THE LEGS. Put the robot on the stand, then rerun with --confirm" \
@@ -900,6 +915,7 @@ cmd_ready() {
     local out=$FC_RUN/ready_start.out spid beat=$SECONDS rc res
     local sopts=()
     [ -z "$STACK_SPEED_CAP" ] || sopts+=(--speed-cap "$STACK_SPEED_CAP")
+    [ -z "$STACK_BACK_CAP" ] || sopts+=(--back-cap "$STACK_BACK_CAP")
     [ -z "$STACK_HH" ] || sopts+=(--heading-hold "$STACK_HH")
     [ -z "$STACK_LEAN" ] || sopts+=(--lean "$STACK_LEAN")
     [ -z "$STACK_CAMERA" ] || sopts+=(--camera "$STACK_CAMERA")

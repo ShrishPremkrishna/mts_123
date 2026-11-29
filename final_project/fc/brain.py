@@ -60,7 +60,8 @@ TUNE = {
     "blind_max_m": 1.0,     # own tag hidden: stop once the dead-reckoned walk since the last fix is this long (m)
     "accel_vy": 0.5, "fast_yaw_vx": 0.5,            # fast_yaw_bias_deg applies above this commanded vx
     # the walker clips backward vx at its max_vx_backward 0.3 (Nov 27 keeper: -0.75 commanded walked ~0.21 m/s); a
-    # bigger ramp state only delayed reversals. Keeper on its line (guard): vx accel (and braking) limit
+    # bigger ramp state only delayed reversals. On a robot the app overrides max_vx_back with the stack's reported
+    # back cap (fcctl status back_cap: --back-cap, else 0.3; app._with_back_cap). Keeper on its line (guard): vx accel (and braking) limit
     "max_vx_back": 0.3, "gk_accel_vx": 2.5,
     # steering gains (rad/s per rad, m/s per m) and the walker's gait switch: forward commands avoid (gait_lo, gait_hi)
     "k_turn": 1.0, "k_vy": 1.5, "gait_lo": 0.45, "gait_hi": 0.60, "gait_hold_s": 0.5,

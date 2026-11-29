@@ -910,6 +910,52 @@ def test_stack_info_warns_when_max_vx_exceeds_robot_cap(live_ops):
     assert app.stack_info("blue")["warn"] == []
 
 
+def test_back_cap_preset_and_ready_override(live_ops, monkeypatch):
+    app, calls = live_ops
+    seen = []
+    monkeypatch.setattr(app, "_run_stream", lambda rid, state, cmd, timeout: seen.append(cmd) or state.update(running=False))
+    app.presets_dir.mkdir(parents=True, exist_ok=True)
+    (app.presets_dir / "backer.json").write_text(json.dumps({"_stack": {"speed_cap": 1.5, "back_cap": 0.45}}))
+    assert app.preset({"op": "load", "name": "backer"})["ok"] and app.preset_stack == {"speed_cap": 1.5, "back_cap": 0.45}
+    assert app.robot_op({"robot": "blue", "op": "ready", "confirm": True})["ok"]
+    assert seen[-1][-1].endswith("ready stock --confirm --speed-cap 1.50 --back-cap 0.45")
+    # ctl ready --back-cap: this start only, on top of the preset's _stack (like play: speed cap 1.5)
+    (app.presets_dir / "plain.json").write_text(json.dumps({"_stack": {"speed_cap": 1.5}}))
+    assert app.preset({"op": "load", "name": "plain"})["ok"]
+    assert app.robot_op({"robot": "blue", "op": "ready", "confirm": True, "back_cap": 0.4})["ok"]
+    assert seen[-1][-1].endswith("ready stock --confirm --speed-cap 1.50 --back-cap 0.40")
+    assert app.preset_stack == {"speed_cap": 1.5}                    # the preset is not changed
+    for bad in (0.29, 0.61, "0.4; reboot", True):
+        r = app.robot_op({"robot": "blue", "op": "ready", "confirm": True, "back_cap": bad})
+        assert not r["ok"] and "back_cap" in r["error"], bad
+    for bad in ({"back_cap": 0.7}, {"back_cap": "x"}, {"back_cap": None}):
+        assert fcapp.validate_stack(bad) == ({}, ["_stack.back_cap must be a number in [0.3, 0.6]"]), bad
+
+
+def test_brain_back_clamp_follows_robot_back_cap(live_ops):
+    from fc.brain import TUNE, shape
+    from fc.core import Cmd
+    app, calls = live_ops
+    app.robot_status.pop("blue", None)
+    p = app.params
+    assert app._with_back_cap("blue", p) is p                         # unknown (sim, no status): TUNE 0.3 as today
+    q = {**p, "max_vx": 1.0, "accel_vx": 100.0}
+    back = lambda: shape(Cmd(-1.0, 0, 0), Cmd(), 1.0, app._with_back_cap("blue", q)).vx   # noqa: E731
+    assert abs(back() + TUNE["max_vx_back"]) < 1e-9 and TUNE["max_vx_back"] == 0.3
+    app.robot_status["blue"] = {"speed_cap": 1.5, "back_cap": 0.3}    # new fcctl, no --back-cap: identical
+    assert abs(back() + 0.3) < 1e-9
+    app.robot_status["blue"] = {"speed_cap": 1.5, "back_cap": 0.45}   # started with --back-cap 0.45
+    assert abs(back() + 0.45) < 1e-9
+    for junk in (0.9, "0.45", True, None):                            # out of range / not a number: ignored
+        app.robot_status["blue"] = {"back_cap": junk}
+        assert abs(back() + 0.3) < 1e-9, junk
+    app.dry_run_ops = True
+    app.preset_stack = {"back_cap": 0.45}
+    app.robot_status["blue"] = {"speed_cap": 1.5, "heading_hold": "on", "back_cap": 0.3}
+    info = app.stack_info("blue")
+    assert info["back_cap"] == 0.3 and any("back cap 0.45, robot runs 0.3" in w for w in info["warn"])
+
+
 def test_shipped_stack_presets():
     data = {n: json.loads((fcapp.PRESETS / f"{n}.json").read_text()) for n in ("play", "slow")}
     stack, err = fcapp.validate_stack(data["play"].get("_stack"))

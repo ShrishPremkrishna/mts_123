@@ -10,6 +10,7 @@
                                             Prints the JSON reply; exit 0 ok / 1 refused
     check <robot> [--ball] [--yaw DEG]      RUNBOOK gates (seen, eye fps/calib, auth, RTT, loss, not halted)
     ready <robot> [--preset NAME] [--home] [--pov on|off]  fcctl ready (stands; re-arms an e-stop). --home: allowed to HOME the legs
+                                            --back-cap X (with --home): walker backward cap 0.30..0.60 for this start
     getup <robot>                           fallen / e-stopped robot back into play, NO homing (~20 s): set it on its
                                             belly or feet first. Refuses on its side, a dead stack, an IMU-fault latch
     down <robot> [--keep-stack]             fcctl down (lie down; --keep-stack keeps it homed)
@@ -321,7 +322,8 @@ def robot_status_line(rid: str, st: dict) -> list[str]:
     for key, txt in (("imu_bad", "IMU-BAD"), ("mux_lost", "MUX-LOST")):
         if rid in (st.get(key) or []):
             parts.append(txt)
-    parts.append(f"cap {num(stk.get('speed_cap'))} hh {stk.get('heading_hold') or '-'}")
+    parts.append(f"cap {num(stk.get('speed_cap'))} hh {stk.get('heading_hold') or '-'}"
+                 + (f" back {num(stk['back_cap'])}" if stk.get("back_cap") is not None else ""))
     parts.append(f"pose {pose_str(me)} {num(me.get('age'), 1)}s" if me else "pose NOT SEEN")
     if op:
         rc = "running" if op.get("running") else f"rc {op.get('rc')}"
@@ -389,7 +391,8 @@ def pi_line(rid: str, st: dict) -> tuple[str, str | None]:
     br = (st.get("bridge") or {}).get("alive")
     parts = [f"PI {rid}: {num(t, 1)} C{flag}{thr_txt}", f"load {num(load[0], 2) if load else '-'}",
              f"phase {st.get('phase') or '-'}", f"bridge {'up' if br else 'down' if br is False else '-'}",
-             f"cap {num(st.get('speed_cap'))} liedown {st.get('liedown')}"]
+             f"cap {num(st.get('speed_cap'))}" + (f" back {num(st['back_cap'])}" if st.get("back_cap") is not None else "")
+             + f" liedown {st.get('liedown')}"]
     if st.get("lean") is not None:
         parts.append(f"lean {st.get('lean')} camera {'on' if st.get('camera') else 'off'}")
     if st.get("estopped"):
@@ -420,7 +423,7 @@ def progress_line(obj: dict) -> str:
     el = obj.get("elapsed")
     el = f"{el:6.1f}s" if isinstance(el, (int, float)) else "      -"
     bad = " FAIL" if obj.get("ok") is False else ""
-    extra = "".join(f" [{k} {short(obj[k], 60)}]" for k in ("action", "at", "next", "speed_cap", "heading_hold", "stack")
+    extra = "".join(f" [{k} {short(obj[k], 60)}]" for k in ("action", "at", "next", "speed_cap", "back_cap", "heading_hold", "stack")
                     if obj.get(k) not in (None, ""))
     return f"  {el} {obj.get('phase', '?')}{bad}: {short(obj.get('msg') or obj.get('error') or '', 140)}{extra}"
 
@@ -867,7 +870,8 @@ def cmd_ready(c: Client, a) -> None:
                        f" --home would re-arm and STAND, not home. Run `down {rid}` first to re-home")
     timeout = 330
     pov = {"on": {"pov": True}, "off": {"pov": False}}.get(a.pov or "", {})   # default: on if robots.json has cam_url
-    op = run_op(c, rid, {"op": "ready", "confirm": True, **pov}, timeout, stream=True)
+    back = {"back_cap": a.back_cap} if a.back_cap is not None else {}
+    op = run_op(c, rid, {"op": "ready", "confirm": True, **pov, **back}, timeout, stream=True)
     if is_dry(op):
         say(f"  dry-run: {short(op.get('out') or op.get('cmd'), 200)}")
         say(f"READY {rid} (dry run: nothing ran)")
@@ -878,14 +882,18 @@ def cmd_ready(c: Client, a) -> None:
     last = lines[-1] if lines else (op.get("progress") or {})
     cap = next((o["speed_cap"] for o in reversed(lines) if "speed_cap" in o), None)
     hh = next((o["heading_hold"] for o in reversed(lines) if "heading_hold" in o), None)
+    bc = next((o["back_cap"] for o in reversed(lines) if "back_cap" in o), None)
     phase = last.get("phase")
     if phase == "homed":
         say(f"HOMED {rid}: move it to the floor, then `ready {rid}` again")
         return
     want = (c.state().get("preset") or {}).get("stack") or {}
-    say(f"{str(phase).upper()} {rid} · cap {num(cap)} hh {hh or '-'}")
+    say(f"{str(phase).upper()} {rid} · cap {num(cap)} hh {hh or '-'}" + (f" back {num(bc)}" if bc is not None else ""))
     if "speed_cap" in want and cap is not None and abs(float(cap) - float(want["speed_cap"])) > 1e-6:
         raise Fail(f"preset wants speed_cap {want['speed_cap']} but the stack runs {cap}: down, then ready --home")
+    want_back = a.back_cap if a.back_cap is not None else want.get("back_cap")
+    if want_back is not None and bc is not None and abs(float(bc) - float(want_back)) > 1e-6:
+        raise Fail(f"asked for back_cap {want_back} but the stack runs {bc}: down, then ready --home --back-cap")
     if phase != "ready":
         raise Fail(f"ready {rid} ended at phase {phase!r}, not ready")
 
@@ -1239,6 +1247,8 @@ def build_parser() -> Parser:
     p.add_argument("robot")
     p.add_argument("--preset", default=None)
     p.add_argument("--home", action="store_true", help="allowed to start the stack (HOMES the legs: robot on the stand); refused while the stack runs (down first)")
+    p.add_argument("--back-cap", type=float, default=None,
+                   help="walker backward cap for this start (0.30..0.60, default 0.3; notes/walker-backward.md ladder)")
     p.add_argument("--pov", choices=["on", "off"], default=None,
                    help="robot POV feed (fcctl cam start) once ready; default on if robots.json has a cam_url")
     p.set_defaults(fn=cmd_ready)

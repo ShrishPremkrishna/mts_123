@@ -469,6 +469,19 @@ def test_ready_refuses_to_home_without_flag(capsys):
     assert "homed [speed_cap 0.49] [heading_hold on]" in out and out.rstrip().endswith("READY blue · cap 0.49 hh on")
 
 
+def test_ready_back_cap_flag(capsys):
+    ap = ctl.build_parser()
+    lines = [READY_LINES[0], {**READY_LINES[1], "speed_cap": 1.5, "back_cap": 0.45}, READY_LINES[2]]
+    c = RealOpsClient("off", lines)
+    ctl.cmd_ready(c, ap.parse_args(["ready", "blue", "--home", "--back-cap", "0.45"]))
+    assert c.posts[-1] == ("/robot", {"robot": "blue", "op": "ready", "confirm": True, "back_cap": 0.45})
+    out = capsys.readouterr().out
+    assert "[speed_cap 1.5] [back_cap 0.45]" in out and out.rstrip().endswith("READY blue · cap 1.5 hh on back 0.45")
+    c = RealOpsClient("off", lines)                             # the stack runs another back cap: refused
+    with pytest.raises(ctl.Fail, match="back_cap 0.4 but the stack runs 0.45"):
+        ctl.cmd_ready(c, ap.parse_args(["ready", "blue", "--home", "--back-cap", "0.4"]))
+
+
 def test_ready_waits_for_the_startup_status_in_flight(monkeypatch, capsys):
     """The camera app runs one fcctl status per robot at start (2-8 s); an immediate `ctl ready` waits for it
     instead of failing on "status still running". Any other running op still refuses."""

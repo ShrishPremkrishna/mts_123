@@ -124,8 +124,11 @@ Each run writes `fc/runs/<UTC timestamp>-<test>/` (gitignored): `params.json`,
   `fallen_tilt_deg` (default 45°) — a fallen robot must not keep driving its legs.
 - **Laptop loss**: unchanged — bridge ttl and mux timeout zero the command; the robot stands still.
 - **Stack options** for `fcctl.sh start|ready <profile>`: `--speed-cap <0.30..1.50>` (walker speed caps,
-  default stock 0.49) and `--heading-hold on|off` (default on), applied by one per-start overlay under the
-  run dir. `stock_hh0`/`tej_u6_hh0` stay as aliases. `status` reports `speed_cap` and `heading_hold`.
+  default stock 0.49), `--back-cap <0.30..0.60>` (walker `max_vx_backward`, default stock 0.3, at most the
+  effective speed cap) and `--heading-hold on|off` (default on), applied by one per-start overlay under the
+  run dir. `stock_hh0`/`tej_u6_hh0` stay as aliases. `status` reports `speed_cap`, `back_cap` and `heading_hold`;
+  on a robot the laptop's backward clamp (`brain.shape` `max_vx_back`) follows the reported `back_cap`.
   stock also takes `--lean on|off` (default on: no foxglove_bridge, no onboard camera node) and `--camera on|off`
   (default off); `status` adds `lean`, `camera`, `not_launched` and `heat` (governor, MHz, fan, top 5 processes).
-- Presets may set `_stack: {"speed_cap": 0.8, "heading_hold": "off"}`; the app passes them to `ready`.
+- Presets may set `_stack: {"speed_cap": 0.8, "back_cap": 0.45, "heading_hold": "off"}`; the app passes them to
+  `ready` (`ctl ready <robot> --home --back-cap X` overrides `back_cap` for one start).

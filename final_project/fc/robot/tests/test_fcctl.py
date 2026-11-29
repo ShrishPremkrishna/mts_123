@@ -217,11 +217,13 @@ kind, out = sys.argv[1], sys.argv[2]
 a = sys.argv[3:]
 root = a[a.index("--root") + 1]
 cap = float(a[a.index("--speed-cap") + 1]) if "--speed-cap" in a else None
+back = float(a[a.index("--back-cap") + 1]) if "--back-cap" in a else None
 hold = a[a.index("--heading-hold") + 1]
 assert os.path.realpath(out).startswith(os.path.realpath(root) + "/")
 os.makedirs(out)
 open(os.path.join(os.path.dirname(out), "overlay_argv.json"), "w").write(json.dumps(a))
 print(json.dumps({"kind": kind, "verified": True, "speed_cap": cap, "speed_cap_effective": cap or 0.49,
+                  "back_cap": back, "back_cap_effective": back or 0.3,
                   "heading_hold": hold, "liedown": None, "launch": out + "/launch_fc.py", "config": out + "/c.yaml",
                   "policy": out + "/p.json" if hold == "off" else None,
                   "sha256": "9f5a3e98" + "0" * 56 if hold == "off" else None, "hh_policy": {"kp": 0.0}}))
@@ -468,7 +470,37 @@ def test_default_stack_is_recorded_without_overlay(fc):
     assert not (run / "overlay").exists()
     st = fc("status")
     assert st["speed_cap"] == 0.49 and st["speed_cap_source"] == "default" and st["heading_hold"] == "on", st
+    assert st["back_cap"] == 0.3 and st["back_cap_source"] == "default", st
     assert fc("bridge", "start", "--reset-replay")["max_vx"] == 0.49
+
+
+def test_back_cap_reaches_overlay_and_status(fc):
+    # walker-backward.md ladder: --back-cap alone builds an overlay, is recorded, and must match on a re-Ready
+    (fc.robot / "profiles" / "fakeopt.sh").write_text(FAKE_OPT_PROFILE)
+    (fc.robot / "stack_overlay.py").write_text(FAKE_HH_TOOL)
+    start = fc("start", "fakeopt", "--confirm", "--speed-cap", "1.5", "--back-cap", "0.45")
+    assert start["ok"] and start["back_cap"] == 0.45, start
+    run = sorted((fc.root / "runs").iterdir())[-1]
+    argv = json.loads((run / "overlay_argv.json").read_text())
+    assert argv[argv.index("--back-cap") + 1] == "0.45"
+    st = fc("status")
+    assert st["back_cap"] == 0.45 and st["back_cap_source"] == "overlay" and st["speed_cap"] == 1.5, st
+    assert fc("bridge", "start", "--reset-replay")["max_vx"] == 1.5      # the bridge clamp is symmetric (speed cap)
+    fc("bridge", "stop")
+    rc, out = fc.lines("ready", "fakeopt", "--confirm", "--back-cap", "0.45")
+    assert rc == 0 and out[1]["phase"] == "homed" and out[1]["back_cap"] == 0.45, out
+    rc, out = fc.lines("ready", "fakeopt", "--confirm", "--back-cap", "0.4")
+    assert rc == 1 and out[-1]["at"] == "profile" and "back cap 0.45" in out[-1]["msg"], out
+
+
+def test_back_cap_only_start_builds_overlay(fc):
+    (fc.robot / "profiles" / "fakeopt.sh").write_text(FAKE_OPT_PROFILE)
+    (fc.robot / "stack_overlay.py").write_text(FAKE_HH_TOOL)
+    assert fc("start", "fakeopt", "--confirm", "--back-cap", "0.40")["ok"]
+    run = sorted((fc.root / "runs").iterdir())[-1]
+    argv = json.loads((run / "overlay_argv.json").read_text())
+    assert "--speed-cap" not in argv and argv[argv.index("--back-cap") + 1] == "0.40"
+    assert fc("status")["back_cap"] == 0.4
 
 
 def test_top_speed_cap_reaches_bridge(fc):
@@ -481,7 +513,8 @@ def test_top_speed_cap_reaches_bridge(fc):
 
 
 @pytest.mark.parametrize("args", [["--speed-cap", "0.29"], ["--speed-cap", "1.51"], ["--speed-cap", "fast"],
-                                  ["--heading-hold", "maybe"], ["--speed-cap"]])
+                                  ["--heading-hold", "maybe"], ["--speed-cap"], ["--back-cap", "0.29"],
+                                  ["--back-cap", "0.61"], ["--back-cap", "fast"], ["--back-cap"]])
 def test_bad_stack_options_refused_before_anything_starts(fc, args):
     (fc.robot / "profiles" / "fakeopt.sh").write_text(FAKE_OPT_PROFILE)
     assert fc("start", "fakeopt", "--confirm", *args)["ok"] is False

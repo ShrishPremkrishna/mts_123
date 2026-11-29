@@ -1,4 +1,4 @@
-"""stack_overlay.py: the per-start overlay (speed cap, heading hold, gentle lie-down controller).
+"""stack_overlay.py: the per-start overlay (speed cap, back cap, heading hold, gentle lie-down controller).
 
 Pure: fake stock trees shaped like the Pi's installed files, the vendored real u6 launch dir. No ROS.
 """
@@ -251,6 +251,56 @@ def test_stock_speed_cap_only_touches_caps(stock):
     assert cfg == src and r["liedown"] is None and r["policy"] is None
 
 
+def test_stock_back_cap_only_touches_max_vx_backward(stock):
+    r = so.build("stock", out(stock), str(stock), speed_cap=1.5, back_cap="0.45")
+    assert r["back_cap"] == 0.45 == r["back_cap_effective"] and r["speed_cap"] == 1.5
+    cfg, src = yaml.safe_load(open(r["config"])), yaml.safe_load(STOCK_CONFIG)
+    for w in so.STOCK_WALKERS:      # _default_alt has no max_vx_backward in the source: inserted, like max_vx_forward
+        src[w]["ros__parameters"].update(max_vx_forward=1.5, speed_cap=1.5, max_vx_backward=0.45)
+    assert cfg == src
+    raw = {"speed_cap": 1.5, "back_cap": 0.45, "heading_hold": "on", "hh_policy": None, "launch": r["launch"],
+           "config": r["config"], "liedown": None}
+    assert so.verify_stock(raw)
+    with pytest.raises(so.OverlayError):    # a record claiming another value fails verification
+        so.verify_stock({**raw, "back_cap": 0.4})
+
+
+def test_back_cap_absent_is_today(stock):
+    r = so.build("stock", out(stock), str(stock), speed_cap=1.5)
+    assert r["back_cap"] is None and r["back_cap_effective"] == so.DEFAULT_BACK_CAP == 0.3
+    assert yaml.safe_load(open(r["config"]))["neural_controller_default"]["ros__parameters"]["max_vx_backward"] == 0.3
+    assert "max_vx_backward" not in yaml.safe_load(open(r["config"]))["neural_controller_default_alt"]["ros__parameters"]
+
+
+@pytest.mark.parametrize("cap", ["0.29", "0.61", "1.5", "abc", "nan"])
+def test_back_cap_range_refused(stock, cap):
+    with pytest.raises(so.OverlayError):
+        so.build("stock", out(stock), str(stock), speed_cap=1.5, back_cap=cap)
+    assert not os.path.exists(out(stock))
+
+
+def test_back_cap_above_speed_cap_refused(stock):
+    with pytest.raises(so.OverlayError, match="speed cap 0.49"):     # no --speed-cap: the stock 0.49 walk cap
+        so.build("stock", out(stock), str(stock), back_cap=0.55)
+    with pytest.raises(so.OverlayError, match="speed cap 0.40"):
+        so.build("stock", out(stock, "b"), str(stock), speed_cap=0.4, back_cap=0.45)
+    assert so.build("stock", out(stock, "c"), str(stock), back_cap=0.45)["verified"]
+
+
+def test_u6_back_cap(u6):
+    r = so.build("u6", out(u6), str(u6), speed_cap=1.0, back_cap=0.45)
+    assert r["verified"] and r["back_cap"] == 0.45
+    snippet = so._u6_patch(None, 1.0, 0.45)
+    base = yaml.safe_load(open(os.path.join(hh.U6_HW, "lab6-session.yaml")))
+    before = json.loads(json.dumps(base))
+    exec(compile("def f(baseline):\n" + snippet, "patch", "exec"), env := {})
+    env["f"](base)
+    for w in so.U6_WALKERS:
+        before[w]["ros__parameters"].update(max_vx_forward=1.0, speed_cap=1.0, max_vx_backward=0.45)
+    assert base == before
+    assert so._u6_patch(None, 1.0) == so._u6_patch(None, 1.0, None)      # absent: the launch patch is unchanged
+
+
 @pytest.mark.parametrize("cap", ["0.29", "1.51", "abc", "-0.5", "nan"])
 def test_speed_cap_range_refused(stock, cap):
     with pytest.raises(so.OverlayError):
@@ -354,7 +404,7 @@ def test_cli_fails_loudly(tmp_path):
     root.mkdir()
     env = {**os.environ, "HOME": str(tmp_path)}
     for args in (["stock", str(root / "a"), "--speed-cap", "0.8"], ["u6", str(root / "b"), "--speed-cap", "2"],
-                 ["stock", str(root / "c"), "--liedown", "on"]):
+                 ["stock", str(root / "c"), "--liedown", "on"], ["stock", str(root / "d"), "--back-cap", "0.7"]):
         p = subprocess.run([sys.executable, os.path.join(ROBOT, "stack_overlay.py"), *args, "--root", str(root)],
                            capture_output=True, text=True, env=env)
         assert p.returncode == 1 and p.stdout == "" and p.stderr.startswith("stack_overlay: "), p

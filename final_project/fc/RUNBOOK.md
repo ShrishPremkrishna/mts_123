@@ -31,6 +31,7 @@ LAN IP changed.
 | 6 | **Goalie** vs Shrish (new pre-shot hedge 10e77b6) | Saves vs Nov 27's 14/18; robot visible > 95 % | Note shots and positions |
 | 7 | **Show flow**: **W**, **W**, **K**, 90 s match | Every phase runs, inside the fence margin; calibration holds (no restart) | **P** to start; note the stuck phase |
 | 8 | **down** | Lies down, stack stops | STILL STANDING: R3 |
+| B | *Optional* backward ladder ([walker-backward.md](notes/walker-backward.md#ladder-operator)): one robot, `ctl preset play` (slow's max_vx 0.15 would clip the step), spotter, ≥ 1.5 m clear behind. Baseline on today's stack: `ctl test step robot=blue vx=-0.3 seconds=1.5 --wait` ×3. Then per cap X = 0.4, 0.45: `ctl down blue`; stand: `ctl ready blue --home --back-cap X`, `ctl ready blue`, `ctl drive blue -X 0 0 1`, `ctl down blue --keep-stack`; floor: `ctl ready blue`, step `vx=-X` ×3 | `status` `back_cap` = X; no fault on the stand; 0 falls, `gain_lin` within ±10 % | **Stop the ladder** at any stumble, tilt > 15°, heading change > 20° in a step; R3. Back to today: down, then Ready without `--back-cap` |
 
 ## Robot 2 (`red`) first motion — Shrish present
 

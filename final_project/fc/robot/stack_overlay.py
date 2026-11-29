@@ -7,10 +7,14 @@ Options (any combination; each start gets a fresh OUT_DIR = RUN_DIR/overlay):
                        jump-slot walk cap, which also caps vy) to X. neural_controller.cpp (mts,
                        lines 652-693): command_clip (policy, vx +-1.5) -> max_vx_forward /
                        max_vx_backward -> jump-slot cap (speed_cap if > 0, else the JSON walk cap
-                       0.49 with game_buttons false). max_vx_backward (0.3) is unchanged.
+                       0.49 with game_buttons false). max_vx_backward is --back-cap's.
                        Stock: neural_controller_default and its L1+R1 partner _default_alt.
                        u6: neural_controller_default and gemini_walk, edited in the launch file's
                        in-memory baseline (lab6-session.yaml stays byte-identical: its sha is pinned).
+  --back-cap X         0.30..0.60 m/s (stock config 0.3; notes/walker-backward.md). Sets the walker's
+                       `max_vx_backward` to X on the same walkers as --speed-cap (stock: also inserted into
+                       _default_alt, which has none). Must not exceed the effective speed cap (--speed-cap, else
+                       0.49): the jump-slot cap clips backward vx too. Absent = unchanged (0.3).
   --heading-hold off   the policy copy with heading_hold.kp = 0 (imu/heading_hold.py), walkers
                        pointed at it.
   --liedown on         stock only: load an inactive `neural_controller_liedown`, a second instance
@@ -58,6 +62,8 @@ import heading_hold as hh  # noqa: E402
 
 SPEED_CAP_RANGE = (0.30, 1.50)            # top = default_policy.json command_clip vx and run_speed_cap
 DEFAULT_SPEED_CAP = 0.49                 # stock config.yaml and lab6-session.yaml: max_vx_forward / walk cap
+BACK_CAP_RANGE = (0.30, 0.60)             # walker-backward.md ladder: 0.3 -> 0.45 (trot) -> 0.6 (fast gait from 0.5)
+DEFAULT_BACK_CAP = 0.3                   # stock config.yaml and lab6-session.yaml: max_vx_backward
 STOCK_WALKERS = ("neural_controller_default", "neural_controller_default_alt")
 U6_WALKERS = ("neural_controller_default", "gemini_walk")
 NEURAL_TYPE = "neural_controller/NeuralController"
@@ -98,6 +104,16 @@ def speed_cap_value(text):
         raise OverlayError("bad speed cap %r" % (text,)) from None
     if not SPEED_CAP_RANGE[0] <= v <= SPEED_CAP_RANGE[1]:
         raise OverlayError("speed cap %.2f outside %.2f..%.2f" % (v, *SPEED_CAP_RANGE))
+    return round(v, 3)
+
+
+def back_cap_value(text):
+    try:
+        v = float(text)
+    except (TypeError, ValueError):
+        raise OverlayError("bad back cap %r" % (text,)) from None
+    if not BACK_CAP_RANGE[0] <= v <= BACK_CAP_RANGE[1]:
+        raise OverlayError("back cap %.2f outside %.2f..%.2f" % (v, *BACK_CAP_RANGE))
     return round(v, 3)
 
 
@@ -232,7 +248,7 @@ def lean_removed(lean, camera):
     return [n for n in LEAN_NODES if not (n == CAMERA_NODE and camera == "on")]
 
 
-def build_stock(out_dir, speed_cap=None, heading_hold="on", liedown=False, removed=()):
+def build_stock(out_dir, speed_cap=None, heading_hold="on", liedown=False, removed=(), back_cap=None):
     yaml = _yaml()
     out_dir = os.path.abspath(out_dir)
     os.makedirs(out_dir, exist_ok=True)
@@ -240,8 +256,8 @@ def build_stock(out_dir, speed_cap=None, heading_hold="on", liedown=False, remov
     for name in files:
         if hh.sha256(os.path.join(hh.STOCK_NC, name)) != hh.sha256(os.path.join(hh.STOCK_INSTALLED, name)):
             raise OverlayError("stock %s: src and installed copies differ; refusing" % name)
-    r = {"speed_cap": speed_cap, "heading_hold": heading_hold, "liedown": None, "hh_policy": None,
-         "removed": list(removed)}
+    r = {"speed_cap": speed_cap, "back_cap": back_cap, "heading_hold": heading_hold, "liedown": None,
+         "hh_policy": None, "removed": list(removed)}
     cfg = open(os.path.join(hh.STOCK_NC, "config.yaml")).read()
     src_cfg = yaml.safe_load(cfg)
     if heading_hold == "off":
@@ -255,6 +271,9 @@ def build_stock(out_dir, speed_cap=None, heading_hold="on", liedown=False, remov
         for w in STOCK_WALKERS:
             cfg = set_param(cfg, w, "max_vx_forward", repr(float(speed_cap)))
             cfg = set_param(cfg, w, "speed_cap", repr(float(speed_cap)))
+    if back_cap is not None:
+        for w in STOCK_WALKERS:
+            cfg = set_param(cfg, w, "max_vx_backward", repr(float(back_cap)))
     if liedown:
         lp = liedown_policy(os.path.join(hh.STOCK_NC, LIEDOWN_SRC_POLICY), os.path.join(out_dir, "liedown_policy.json"))
         cfg = add_manager_type(cfg, LIEDOWN)
@@ -303,6 +322,9 @@ def expected_stock_config(src, r):
     if r["speed_cap"] is not None:
         for w in STOCK_WALKERS:
             exp[w]["ros__parameters"].update(max_vx_forward=float(r["speed_cap"]), speed_cap=float(r["speed_cap"]))
+    if r.get("back_cap") is not None:
+        for w in STOCK_WALKERS:
+            exp[w]["ros__parameters"]["max_vx_backward"] = float(r["back_cap"])
     if r["liedown"]:
         exp["controller_manager"]["ros__parameters"][LIEDOWN] = {"type": NEURAL_TYPE}
         exp[ESTOP_NODE]["ros__parameters"]["controller_names"].append(LIEDOWN)
@@ -337,6 +359,10 @@ def verify_stock(r):
             p = got[w]["ros__parameters"]
             if not (p["max_vx_forward"] == p["speed_cap"] == r["speed_cap"]):
                 raise OverlayError("speed cap not applied to %s" % w)
+    if r.get("back_cap") is not None:
+        for w in STOCK_WALKERS:
+            if got[w]["ros__parameters"].get("max_vx_backward") != r["back_cap"]:
+                raise OverlayError("back cap not applied to %s" % w)
     hh._same(r["launch"], hh.STOCK_LAUNCH_PAT.sub(json.dumps(r["config"]),
                                                    _stock_launch_src(bool(r["liedown"]), r.get("removed", []))),
              "stock overlay launch")
@@ -363,7 +389,7 @@ def _node_list(text):
 
 
 # ---------------------------------------------------------------- u6
-def _u6_patch(hh_policy, speed_cap):
+def _u6_patch(hh_policy, speed_cap, back_cap=None):
     out = "    # FC v1 stack overlay (fc/robot/stack_overlay.py). Nothing else differs.\n"
     if hh_policy:
         out += hh._u6_patch(hh_policy["policy"], hh_policy["sha256"])
@@ -374,26 +400,33 @@ def _u6_patch(hh_policy, speed_cap):
                 "            raise ValueError(\"FC speed-cap overlay: no max_vx_forward in \" + fc_name)\n"
                 "        fc_params[\"max_vx_forward\"] = %r\n"
                 "        fc_params[\"speed_cap\"] = %r\n" % (U6_WALKERS, float(speed_cap), float(speed_cap)))
+    if back_cap is not None:
+        out += ("    for fc_name in %r:\n"
+                "        fc_params = baseline[fc_name][\"ros__parameters\"]\n"
+                "        if \"max_vx_backward\" not in fc_params:\n"
+                "            raise ValueError(\"FC back-cap overlay: no max_vx_backward in \" + fc_name)\n"
+                "        fc_params[\"max_vx_backward\"] = %r\n" % (U6_WALKERS, float(back_cap)))
     return out
 
 
-def build_u6(out_dir, speed_cap=None, heading_hold="on"):
+def build_u6(out_dir, speed_cap=None, heading_hold="on", back_cap=None):
     yaml = _yaml()
     out_dir = os.path.abspath(out_dir)
-    r = {"speed_cap": speed_cap, "heading_hold": heading_hold, "liedown": None, "hh_policy": None}
+    r = {"speed_cap": speed_cap, "back_cap": back_cap, "heading_hold": heading_hold, "liedown": None, "hh_policy": None}
     if heading_hold == "off":
         if hh.sha256(hh.U6_POLICY) != hh.U6_POLICY_SHA:
             raise OverlayError("u6 walking policy is not the demonstrated one; refusing")
         r["hh_policy"] = hh.policy_hh0(hh.U6_POLICY, os.path.join(out_dir, "default_policy-hh0.json"))
-    if speed_cap is not None:
+    if speed_cap is not None or back_cap is not None:
         base = yaml.safe_load(open(os.path.join(hh.U6_HW, "lab6-session.yaml")).read())
         for w in U6_WALKERS:
-            if "max_vx_forward" not in base[w]["ros__parameters"]:
-                raise OverlayError("lab6-session.yaml %s has no max_vx_forward" % w)
+            for k, v in (("max_vx_forward", speed_cap), ("max_vx_backward", back_cap)):
+                if v is not None and k not in base[w]["ros__parameters"]:
+                    raise OverlayError("lab6-session.yaml %s has no %s" % (w, k))
     hw = os.path.join(out_dir, "foundation", "hardware")
     os.makedirs(os.path.join(hw, "floor_stock"), exist_ok=True)
     src = hh._u6_launch_src()
-    patched = src.replace(hh.U6_LAUNCH_ANCHOR, _u6_patch(r["hh_policy"], speed_cap) + hh.U6_LAUNCH_ANCHOR)
+    patched = src.replace(hh.U6_LAUNCH_ANCHOR, _u6_patch(r["hh_policy"], speed_cap, back_cap) + hh.U6_LAUNCH_ANCHOR)
     with open(os.path.join(hw, "lab6_session.launch.py"), "w") as f:
         f.write(patched)
     for rel in ("lab6-session.yaml", "floor_stock/baseline-expanded.urdf", "floor_stock/shutdown_coordinator.py"):
@@ -407,7 +440,8 @@ def verify_u6(r):
     if r["hh_policy"]:
         hh._verify_policy(r["hh_policy"], hh.U6_POLICY)
     src = hh._u6_launch_src()
-    hh._same(r["launch"], src.replace(hh.U6_LAUNCH_ANCHOR, _u6_patch(r["hh_policy"], r["speed_cap"]) + hh.U6_LAUNCH_ANCHOR),
+    hh._same(r["launch"], src.replace(hh.U6_LAUNCH_ANCHOR, _u6_patch(r["hh_policy"], r["speed_cap"], r.get("back_cap"))
+                                                + hh.U6_LAUNCH_ANCHOR),
              "u6 overlay launch")
     compile(open(r["launch"]).read(), r["launch"], "exec")
     hw = os.path.dirname(r["launch"])
@@ -419,7 +453,8 @@ def verify_u6(r):
     return True
 
 
-def build(kind, out_dir, root, speed_cap=None, heading_hold="on", liedown=False, lean="off", camera="off"):
+def build(kind, out_dir, root, speed_cap=None, heading_hold="on", liedown=False, lean="off", camera="off",
+          back_cap=None):
     """Build + verify one overlay inside root. Returns the JSON-able record."""
     if heading_hold not in ("on", "off"):
         raise OverlayError("heading hold must be on|off")
@@ -427,24 +462,32 @@ def build(kind, out_dir, root, speed_cap=None, heading_hold="on", liedown=False,
         raise OverlayError("lean and camera must be on|off")
     if speed_cap is not None:
         speed_cap = speed_cap_value(speed_cap)
+    if back_cap is not None:
+        back_cap = back_cap_value(back_cap)
+        top = speed_cap if speed_cap is not None else DEFAULT_SPEED_CAP
+        if back_cap > top + 1e-9:
+            raise OverlayError("back cap %.2f above the speed cap %.2f (the jump-slot cap would clip it): raise --speed-cap"
+                               % (back_cap, top))
     out_dir = hh.check_out_dir(out_dir, root)
     if os.path.exists(out_dir):
         raise OverlayError("%s already exists; refusing" % out_dir)
     if kind == "stock":
-        r = build_stock(out_dir, speed_cap, heading_hold, liedown, lean_removed(lean, camera))
+        r = build_stock(out_dir, speed_cap, heading_hold, liedown, lean_removed(lean, camera), back_cap)
         verify_stock(r)
     elif kind == "u6":
         if liedown:
             raise OverlayError("u6: no lie-down controller (pinned kit, latched Stop gateway); refusing")
         if lean == "on" or camera == "on":
             raise OverlayError("u6: no lean/camera option (Tej's pinned launch); refusing")
-        r = build_u6(out_dir, speed_cap, heading_hold)
+        r = build_u6(out_dir, speed_cap, heading_hold, back_cap)
         verify_u6(r)
     else:
         raise OverlayError("unknown kind %r" % kind)
     hp = r["hh_policy"] or {}
     return {"kind": kind, "verified": True, "speed_cap": r["speed_cap"],
             "speed_cap_effective": r["speed_cap"] if r["speed_cap"] is not None else DEFAULT_SPEED_CAP,
+            # walker max_vx_backward: the start's --back-cap, else the stock 0.3
+            "back_cap": r["back_cap"], "back_cap_effective": r["back_cap"] if r["back_cap"] is not None else DEFAULT_BACK_CAP,
             "heading_hold": heading_hold, "liedown": r["liedown"], "launch": r["launch"], "config": r["config"],
             # --lean: launch node-list entries not started; camera = the onboard camera node is launched
             **({"lean": lean, "not_launched": r["removed"], "camera": CAMERA_NODE not in r["removed"]}
@@ -459,6 +502,7 @@ def main(argv=None):
     ap.add_argument("kind", choices=("stock", "u6"))
     ap.add_argument("out_dir")
     ap.add_argument("--speed-cap", default=None)
+    ap.add_argument("--back-cap", default=None)
     ap.add_argument("--heading-hold", default="on", choices=("on", "off"))
     ap.add_argument("--liedown", default="off", choices=("on", "off"))
     ap.add_argument("--lean", default="off", choices=("on", "off"))
@@ -466,7 +510,8 @@ def main(argv=None):
     ap.add_argument("--root", default=os.environ.get("FC_ROOT") or hh.HOME + "/fc-v1")
     a = ap.parse_args(argv)
     try:
-        r = build(a.kind, a.out_dir, a.root, a.speed_cap, a.heading_hold, a.liedown == "on", a.lean, a.camera)
+        r = build(a.kind, a.out_dir, a.root, a.speed_cap, a.heading_hold, a.liedown == "on", a.lean, a.camera,
+                  a.back_cap)
     except OverlayError as e:
         print("stack_overlay: " + str(e.code), file=sys.stderr)
         return 1
