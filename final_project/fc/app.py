@@ -97,6 +97,7 @@ SIM_HUMAN_S = 3.0      # sim autoplay: the "please roll the ball out" banner is 
 ROBOT_OPS = ["status", "ready", "getup", "down", "start", "stop", "bridge_start", "bridge_stop", "imu_test", "stage"]
 CONFIRM_OPS = {"start", "ready", "getup"}          # may home the legs / stand the robot up
 REARM_OPS = {"ready", "getup"}                     # stand the robot and clear an e-stop latch (fcctl ready path)
+STREAM_PHASES = ("starting", "homed", "standing", "ready")   # fcctl ready progress lines that are also status phases
 REJOIN_HOLD_S = 2.0       # after a re-arm the robot holds zero this long before play (the match is not paused)
 LINK_BACK_HOLD_S = 0.5    # link back after a drop: zero this long, then motion restarts from zero through the ramp
 ALWAYS_OPS = {"stop", "down"}                      # never refused by a running op
@@ -954,7 +955,7 @@ class App:
         the lock. (Was "red halted by the bridge" for every case, also for an operator e-stop.)"""
         why = "; ".join(f"{rid} {self.HALT_WORDS.get(self.halted(rid) or '', self.halted(rid) or 'is halted')}"
                         for rid in ids)
-        return f"{why}, or V to play without {'it' if len(ids) == 1 else 'them'}"
+        return f"{why}, or start a mode without {'it' if len(ids) == 1 else 'them'}"
 
     def out_of_play(self, rid: str) -> str | None:
         """halted(), or "no_link": the link is on and the robot's bridge has not acked within
@@ -2200,7 +2201,9 @@ class App:
                     if obj.get("ok") is False and obj.get("msg") and not obj.get("error"):
                         obj = {**obj, "error": obj["msg"]}   # fcctl puts the reason in msg
                     state["progress"] = obj
-                    if state["op"] in REARM_OPS and isinstance(obj.get("phase"), str):
+                    # only fcctl's status phases: its progress words (begin, standing_up, bridge, error...) are not a
+                    # robot state, and a fresh unknown phase reads as a robot fault ("stop the stack")
+                    if state["op"] in REARM_OPS and obj.get("phase") in STREAM_PHASES:
                         self._set_phase(rid, obj["phase"])
             state["rc"] = p.wait()
         finally:
@@ -2219,6 +2222,12 @@ class App:
                 self._set_phase(rid, "homed" if state.get("keep_stack") else "off")
             elif down_failed(state):
                 self.say(f"robot {rid}: DOWN REFUSED - still standing? use R3 or support the robot ({prog.get('error')})")
+            return
+        if not ok:   # refused / failed / timed out / ssh dropped part-way: where the robot is now is unknown, so ask
+            # it (e.g. Get up refused by the tilt gate: still homed and e-stopped, Get up again; not a fault)
+            self._set_phase(rid, self._dry_phase.get(rid) if self.dry_run_ops else None)   # pretend robot: its phase
+            if not self.dry_run_ops:
+                self._refresh_status(rid)
             return
         armed = ok and prog.get("phase") == "ready" and prog.get("ok") is True   # the dry-run pretend robot says so too
         if armed:

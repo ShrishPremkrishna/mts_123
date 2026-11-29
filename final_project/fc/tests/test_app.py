@@ -1291,3 +1291,44 @@ def test_goalie_seconds_ends_the_run_and_summary_names_the_test(server):
     assert wait(lambda: state(base)["mode"] == "idle", 4)
     s = state(base)["last_summary"]
     assert s["test"] == "goalie" and s["result"] == "done" and "saved" in s and "conceded" in s
+
+
+def test_failed_rearm_op_asks_the_robot_instead_of_showing_a_fault(live_ops, monkeypatch):
+    """fcctl ready / getup progress words (begin, error...) are not robot phases: a refused Get up (tilt gate) must
+    leave the card on Get up, not "FAULT: STOP STACK" (which would force a re-home on the stand)."""
+    import fc.app as fcapp
+    from fc.play import setup_step
+    app, calls = live_ops
+
+    class P:
+        def __init__(self, lines, rc):
+            self.stdout, self.rc = iter(lines), rc
+
+        def wait(self):
+            return self.rc
+
+        def kill(self):
+            pass
+
+    status = {"phase": "homed", "estopped": True}
+    monkeypatch.setattr(fcapp.subprocess, "run", lambda cmd, **kw: calls.append(cmd) or
+                        fcapp.subprocess.CompletedProcess(cmd, 0, json.dumps(status) + "\n", ""))
+    app._set_phase("blue", "homed")
+    state = {"op": "getup", "out": "", "progress": {}, "t0": time.monotonic()}
+    refused = ['{"phase":"begin","ok":true,"msg":"profile stock (get up: no homing)"}\n',
+               '{"phase":"error","ok":false,"msg":"robot not upright (tilt 80 deg, limit 25)","at":"upright","exit":6,"done":true}\n']
+    app._stream_body("blue", state, P(refused, 6), 5)
+    assert state["rc"] == 6 and "not upright" in state["progress"]["error"]
+    assert calls[-1][-1].endswith("fcctl.sh status") and app.robot_phase["blue"] == "homed"   # asked, not "error"
+    su = setup_step("camera", "pi@blue", False, app.robot_phase["blue"], state, True, age=app.phase_age("blue"), rid="blue")
+    assert su["step"] == "getup" and su["alt"]["op"] == "robot.getup" and "FAULT" not in su["say"]
+    # status unreachable after the failure: phase unknown (Check), never a stale or made-up one
+    monkeypatch.setattr(fcapp.subprocess, "run", lambda cmd, **kw: fcapp.subprocess.CompletedProcess(cmd, 255, "", "ssh"))
+    app._stream_body("blue", {"op": "ready", "out": "", "progress": {}, "t0": time.monotonic()},
+                     P(['{"phase":"standing_up","ok":true,"msg":"activating"}\n'], 255), 5)
+    assert "blue" not in app.robot_phase
+    # a good run still tracks the real phases
+    ok = ['{"phase":"begin","ok":true,"msg":"x"}\n', '{"phase":"homed","ok":true,"msg":"x"}\n',
+          '{"phase":"standing_up","ok":true,"msg":"x"}\n', '{"phase":"bridge","ok":true,"msg":"x"}\n']
+    app._stream_body("blue", {"op": "ready", "out": "", "progress": {}, "t0": time.monotonic()}, P(ok, 0), 5)
+    assert app.robot_phase["blue"] == "homed"

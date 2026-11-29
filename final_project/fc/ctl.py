@@ -472,10 +472,14 @@ def parse_batch(text: str) -> list[tuple[int, list[str]]]:
 
 
 RTT_WARN_MS, RTT_FAIL_MS = 120.0, 250.0     # = play.RTT_WARN_MS / RTT_FAIL_MS (ctl stays stdlib-only); why: play.py
+# Link loss over the last ~7 s of packets (a fraction). Measured on real Wi-Fi: 0.0007-0.002 while playing well, so a
+# limit of 0 failed on one dropped packet. At 30 Hz 2 % is under one lost command per second (the bridge holds the
+# last one for 0.25 s); a broken link shows 5 % and more.
+LOSS_MAX = 0.02
 
 
 def check_robot(st: dict, rid: str, ball: bool = False, yaw: float | None = None, fps: float = 15.0,
-                calib: float = 1.5, rtt: float = RTT_FAIL_MS, loss: float = 0.0, yaw_tol: float = 20.0,
+                calib: float = 1.5, rtt: float = RTT_FAIL_MS, loss: float = LOSS_MAX, yaw_tol: float = 20.0,
                 rtt_warn: float = RTT_WARN_MS) -> tuple[bool, list[str]]:
     """RUNBOOK setup gates -> (ok, notes). Camera/link gates apply only when that part exists. Link RTT p95: fails
     above `rtt`, a warning note (still a pass) above `rtt_warn`."""
@@ -1253,7 +1257,7 @@ def build_parser() -> Parser:
     p.add_argument("--calib", type=float, default=1.5)
     p.add_argument("--rtt", type=float, default=RTT_FAIL_MS, help="fail above this link RTT p95, ms")
     p.add_argument("--rtt-warn", type=float, default=RTT_WARN_MS, help="warn above this link RTT p95, ms")
-    p.add_argument("--loss", type=float, default=0.0)
+    p.add_argument("--loss", type=float, default=LOSS_MAX, help="fail above this link loss (fraction)")
     p.set_defaults(fn=cmd_check)
     p = sub.add_parser("ready")
     p.add_argument("robot")

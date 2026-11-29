@@ -208,6 +208,9 @@ def test_check_robot_gates():
            "link": {"blue": {**CAMERA_STATE["link"]["blue"], "rtt_p95_ms": 310.0, "loss": 0.05}}}
     ok, notes = ctl.check_robot(bad, "blue", yaw=90)
     assert not ok and all(k in notes[0] for k in ("eye 9fps", "calib 2px", "p95 310ms", "loss 0.05", "yaw 3°"))
+    wifi = {**CAMERA_STATE, "link": {"blue": {**CAMERA_STATE["link"]["blue"], "loss": 0.002}}}   # real Wi-Fi: 0.2 %
+    assert ctl.check_robot(wifi, "blue", ball=True, yaw=0)[0]
+    assert not ctl.check_robot(wifi, "blue", ball=True, yaw=0, loss=0.0)[0]
 
 
 def test_check_robot_rtt_warns_then_fails_like_real_networks():
