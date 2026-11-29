@@ -2,7 +2,7 @@
 Writes <out>.npz: t, up_body (unit floor normal in body frame), feet spread, jv_rms."""
 import sys, importlib.util, numpy as np, mujoco
 from pathlib import Path
-ROOT=Path('/Users/shrish/workspace/cs123')
+ROOT=Path(__file__).resolve().parents[5]  # repo root
 spec=importlib.util.spec_from_file_location('hand', ROOT/'foundation/scripts/check_spider_handoff.py')
 hand=importlib.util.module_from_spec(spec); sys.modules['hand']=hand; spec.loader.exec_module(hand)
 model,_=hand.make_model('full_hulls'); d=mujoco.MjData(model)

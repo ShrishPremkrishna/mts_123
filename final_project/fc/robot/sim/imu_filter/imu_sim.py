@@ -15,7 +15,7 @@ from pathlib import Path
 import numpy as np
 import mujoco
 
-ROOT = Path('/Users/shrish/workspace/cs123')
+ROOT = Path(__file__).resolve().parents[5]   # repo root
 HERE = Path(os.environ.get('FG_SIM_DIR', str(Path(__file__).resolve().parent)))  # dir holding the fast-gait 'host' binary (fc/notes/fast-gait.md)
 sys.path.insert(0, str(Path(__file__).resolve().parent)); import fcimu
 NAMES = [f'leg_{leg}_{j}' for leg in ('front_r', 'front_l', 'back_r', 'back_l') for j in (1, 2, 3)]

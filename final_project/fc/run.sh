@@ -16,7 +16,7 @@ REQ="$FC_DIR/requirements.txt"
 
 if [ ! -x "$VENV/bin/python" ]; then
   base="${FC_PYTHON:-$(command -v python3.12 || true)}"
-  [ -n "$base" ] || { echo "Python 3.12 not found: install it or set FC_PYTHON" >&2; exit 1; }
+  [ -n "$base" ] || { echo "Python 3.12 not found: brew install python@3.12, or set FC_PYTHON=/path/to/python3.12" >&2; exit 1; }
   echo "creating $VENV with $base" >&2
   "$base" -m venv "$VENV"
 fi
