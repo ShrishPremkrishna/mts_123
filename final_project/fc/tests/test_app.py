@@ -1159,10 +1159,13 @@ def test_ready_starts_the_pov_feed(server):
     pov=false skips it."""
     app, base = server
     assert app.cfg["blue"].cam_url and not app.cams                       # sim: no feed opened
+    app.DRY_STEP_S = 0.05
+    app._dry_phase["blue"] = "homed"                                       # pretend robot already homed: Ready links it
     code, r = post(base, "/robot", {"robot": "blue", "op": "ready", "confirm": True})
     assert code == 200
     assert wait(lambda: any("POV feed on" in e["msg"] for e in app.events), 5)
     n = sum("POV feed" in e["msg"] for e in app.events)
+    assert wait(lambda: not app.ops["blue"]["running"], 3)
     code, r = post(base, "/robot", {"robot": "blue", "op": "ready", "confirm": True, "pov": False})
     assert code == 200 and wait(lambda: not app.ops["blue"]["running"], 3)
     time.sleep(0.3)
@@ -1226,3 +1229,65 @@ def test_show_match_celebrates_then_walks_to_the_spots(server):
     assert wait(lambda: state(base)["play"]["flow"]["phase"] in ("countdown", "play"), 30), state(base)["play"]["flow"]
     post(base, "/action", {"action": "end"})
     assert not app.sim.keep_ball
+
+
+def test_dry_run_pretend_robot_walks_home_ready_down(server):
+    """--dry-run-ops: a pretend robot answers status / ready / getup / down like fcctl, so the Home -> Ready flow
+    can be rehearsed in the browser with no robot. down keep_stack leaves it homed (no stand needed)."""
+    app, base = server
+    app.DRY_STEP_S = 0.05
+
+    def op(name, **args):
+        code, r = post(base, "/api/op", {"op": name, "args": {"robot": "blue", **args}})
+        assert code == 200 and r["ok"] and r["cmd"].startswith("echo DRY-RUN"), r
+        assert wait(lambda: not state(base)["ops"]["blue"]["running"], 5)
+        return state(base)
+
+    assert op("robot.status")["play"]["robots"]["blue"]["phase"] == "off"
+    code, r = post(base, "/api/op", {"op": "robot.ready", "args": {"robot": "blue", "confirm": True}})
+    assert not r["ok"] and "HOME" in r["error"]                     # Ready never homes, pretend or not
+    assert op("robot.ready", confirm=True, home=True)["play"]["robots"]["blue"]["phase"] == "homed"
+    assert op("robot.ready", confirm=True)["play"]["robots"]["blue"]["phase"] == "ready"
+    assert op("robot.down", keep_stack=True)["play"]["robots"]["blue"]["phase"] == "homed"
+    assert op("robot.status")["play"]["robots"]["blue"]["phase"] == "homed"
+    assert op("robot.down")["play"]["robots"]["blue"]["phase"] == "off"
+    s = op("robot.getup", confirm=True)                             # stack off: get up refuses, like fcctl
+    assert s["ops"]["blue"]["rc"] == 1 and s["play"]["robots"]["blue"]["phase"] == "off"
+
+
+def test_mode_start_runs_each_mode_and_asks_before_replacing(server):
+    app, base = server
+    run = lambda **a: post(base, "/api/op", {"op": "mode.start", "args": a})[1]  # noqa: E731
+    r = run(mode="goalie", robot="blue", seconds=20)
+    assert r["ok"] and state(base)["test"]["name"] == "goalie" and state(base)["test"]["show"] == "goalie"
+    t = state(base)["test"]
+    assert t["seconds"] == 20 and 0 < t["time_left"] <= 20
+    r = run(mode="offense", robot="blue", seconds=120)               # busy: refused, says what runs
+    assert not r["ok"] and r["code"] == "refused" and "Goalie is running" in r["error"]
+    r = run(mode="offense", robot="blue", seconds=120, replace=True)
+    t = state(base)["test"]
+    assert r["ok"] and r["ended"] == "Goalie" and t["name"] == "autoplay" and t["show"] == "offense"
+    assert t["reset"] == "none" and t["after_roll"] == "attack" and t["minutes"] == 2   # the robot never carries the ball back
+    assert 100 < t["time_left"] <= 120
+    assert app.last_summary["test"] == "goalie" and app.last_summary["result"] == "replaced"
+    r = run(mode="pvp", seconds=60, replace=True)
+    s = state(base)
+    assert r["ok"] and s["play"]["flow"] and s["play"]["playing"] == ["blue", "red"] and s["params"]["match_s"] == 60
+    r = run(mode="human", robot="red")
+    assert not r["ok"] and "match" in r["error"]                     # a match runs: ask first
+    r = run(mode="human", robot="red", seconds=90, replace=True)
+    s = state(base)
+    assert r["ok"] and s["play"]["playing"] == ["red"] and s["test"]["show"] == "human" and s["params"]["match_s"] == 90
+    assert s["play"]["last_match"]["result"] == "ended"                # the replaced match kept its final score
+    post(base, "/api/op", {"op": "stop"})
+    post(base, "/api/op", {"op": "match.end"})
+    assert run(mode="pvp", seconds=5)["code"] == "bad_args"            # below the 10 s floor
+    assert state(base)["mode"] == "idle"
+
+
+def test_goalie_seconds_ends_the_run_and_summary_names_the_test(server):
+    app, base = server
+    assert post(base, "/api/op", {"op": "test.run", "args": {"test": "goalie", "robot": "blue", "seconds": 1}})[1]["ok"]
+    assert wait(lambda: state(base)["mode"] == "idle", 4)
+    s = state(base)["last_summary"]
+    assert s["test"] == "goalie" and s["result"] == "done" and "saved" in s and "conceded" in s

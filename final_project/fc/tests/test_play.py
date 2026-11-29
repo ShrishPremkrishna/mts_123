@@ -208,6 +208,50 @@ def test_setup_step_walks_the_power_on_order_and_never_homes_blind():
     assert st("fault")["op"] == "robot.stop_stack"
 
 
+def test_setup_card_has_a_home_and_a_ready_button_never_one_that_homes_on_the_floor():
+    """Home (on the stand) and Ready (on the floor) are two named buttons. Ready never homes and is off until homed;
+    Home is off once homed. The big instruction says where the robot must be."""
+    from fc.play import PHASE_FRESH_S, setup_step
+    st = lambda phase, op=None, es=False, age=1.0, linked=False, why="": setup_step(  # noqa: E731
+        "camera", "mts", False, phase, op, es, age=age, linked=linked, estop_reason=why, rid="blue")
+    off = st("off")
+    assert off["home"]["on"] and not off["ready"]["on"] and "Home it on the stand" in off["ready"]["why"]
+    assert off["say"] == "PUT BLUE ON THE STAND" and off["primary"] == "home"
+    homed = st("homed")
+    assert not homed["home"]["on"] and homed["ready"]["on"] and homed["say"] == "MOVE BLUE TO THE FLOOR"
+    assert homed["args"] == {} and homed["primary"] == "ready"                 # the Ready step never sends home=true
+    assert st("standing")["ready"]["on"] and not st("standing")["home"]["on"]
+    done = st("ready", linked=True)
+    assert not done["home"]["on"] and not done["ready"]["on"] and done["ready"]["label"] == "Ready ✓"
+    up = st("ready", es=True, linked=True)                                     # e-stopped: Get up, not Ready
+    assert up["alt"]["op"] == "robot.getup" and up["alt"]["label"] == "Get up" and not up["ready"]["on"]
+    assert "belly" in up["alt"]["ask"]
+    stale = st("homed", es=True, age=PHASE_FRESH_S + 1)                         # stale but e-stopped: still Get up
+    assert stale["alt"]["op"] == "robot.getup" and stale["alt"]["ask"]
+    imu = st("homed", es=True, why="imu_frozen")
+    assert imu["ready"]["on"] and imu["ready"]["label"] == "Re-arm" and imu["alt"] is None
+    unknown = st(None, age=None)                                               # not checked: Home checks first
+    assert unknown["home"]["on"] and not unknown["ready"]["on"]
+    assert st("homed", age=PHASE_FRESH_S + 1)["ready"]["on"]                    # stale homed: Ready (it re-checks)
+    homing = st(None, {"op": "ready", "running": True})
+    assert homing["home"]["label"] == "Homing…" and "ON THE STAND" in homing["say"] and not homing["home"]["on"]
+    assert st("homed", {"op": "ready", "running": True})["ready"]["label"] == "Standing up…"
+    gone = st(None, {"op": "status", "running": False, "rc": 255})
+    assert gone["alt"]["label"] == "Check again" and not gone["home"]["on"] and gone["say"] == "BLUE NOT REACHABLE"
+    assert st("fault")["alt"]["op"] == "robot.stop_stack"
+    sim = setup_step("sim", "", False, None, None, False)
+    assert sim["say"] == "" and not sim["home"]["on"] and not sim["ready"]["on"]
+
+
+def test_health_link_rtt_warns_over_120_and_is_not_ready_over_250():
+    from fc.play import health
+    L = lambda ms: {"connected": True, "rtt_p95_ms": ms}  # noqa: E731
+    h = lambda ms: health("camera", True, True, L(ms), True, None, "ready", False, False)  # noqa: E731
+    assert h(85) == {"level": "ok", "text": "ready"}
+    assert h(180)["level"] == "ok" and "RTT p95 180 ms" in h(180)["text"]
+    assert h(300)["level"] == "warn" and "slow link" in h(300)["text"]
+
+
 def test_setup_step_never_trusts_an_old_phase():
     """After a Pi reboot or battery swap a cached homed/standing would offer Stand up, but fcctl ready would
     HOME the legs: every robot.ready step needs a fresh phase, and a "ready" with no link acks is not Ready."""

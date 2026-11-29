@@ -1010,12 +1010,19 @@ def ready_refusal(phase: str | None, age: float | None, home: bool) -> str | Non
 
 
 def setup_step(source: str, host: str, dry_run: bool, phase: str | None, op: dict | None, estopped: bool,
-               detail: str = "", age: float | None = None, linked: bool = False, estop_reason: str = "") -> dict:
-    """The robot's next setup step, for the one setup button and for agents:
+               detail: str = "", age: float | None = None, linked: bool = False, estop_reason: str = "",
+               rid: str = "robot") -> dict:
+    """The robot's next setup step, for the robot card and for agents:
     {step, label, op (registry name or None), args (extra op args), ask (confirm question or None), reason, busy,
-    done (0-3 of off -> homed -> standing -> ready)}. Never trusts an old phase: a robot.ready step needs an fcctl
-    phase younger than PHASE_FRESH_S (the UI runs robot.status first, then asks), and a "ready" phase with no
-    link acks is shown as disconnected, never Ready."""
+    done (0-3 of off -> homed -> standing -> ready)} plus the card's two named buttons (setup_card): say (the big
+    physical instruction), home / ready ({on, why, label}), alt (Get up / Check again / Stop stack) and primary.
+    Never trusts an old phase: a robot.ready step needs an fcctl phase younger than PHASE_FRESH_S (the UI runs
+    robot.status first, then asks), and a "ready" phase with no link acks is shown as disconnected, never Ready."""
+    out = _setup_next(source, host, dry_run, phase, op, estopped, detail, age, linked, estop_reason)
+    return {**out, **setup_card(out, phase, op, rid, estopped)}
+
+
+def _setup_next(source, host, dry_run, phase, op, estopped, detail, age, linked, estop_reason) -> dict:
     fresh = phase_fresh(phase, age)
     done = SETUP_STEPS.index(phase) if phase in SETUP_STEPS else 0     # last known progress (display only)
     out = {"done": done, "busy": False, "ask": None, "reason": "", "args": {}}
@@ -1059,11 +1066,114 @@ def setup_step(source: str, host: str, dry_run: bool, phase: str | None, op: dic
                 "ask": GETUP_ASK}
     if phase == "homed":
         return {**out, "step": "stand", "label": "Stand up", "op": "robot.ready", "reason": "Put it on the floor",
-                "ask": "Stands it up and starts the link. Robot on the floor, area clear, R3 in reach?"}
+                "ask": "Is the robot ON THE FLOOR (off the stand)? Ready stands it up and starts the link. Area clear, R3 in reach?"}
     if phase == "standing":
         return {**out, "step": "link", "label": "Start link", "op": "robot.ready", "reason": "Standing, link off",
                 "ask": "Starts the link so the laptop can drive it. Area clear, R3 in reach?"}
     return {**out, "step": "check", "label": "Check", "op": "robot.status", "reason": f"phase {phase}"}
+
+
+
+
+def setup_card(st: dict, phase: str | None, op: dict | None, rid: str = "robot", estopped: bool = False) -> dict:
+    """The robot card's view of a setup step: two named buttons that can never be confused.
+    Home = on the stand, homes the legs (only from phase off). Ready = on the floor: stands, links, re-arms (never
+    homes; off until homed). alt = the one other action that applies (Get up, Check again, Stop stack). `say` is the
+    physical instruction in capitals, the biggest line on the card while it applies."""
+    n, step = rid.upper(), st["step"]
+    home = {"on": False, "why": "", "label": "Home"}
+    ready = {"on": False, "why": "", "label": "Ready", "ask": None}
+    alt, say, primary = None, "", None
+    homed_why = "already homed (stack running)"
+    if step == "sim":
+        return {"say": "", "home": home, "ready": ready, "alt": None, "primary": None}
+    if step == "none":
+        home["why"] = ready["why"] = "no host in robots.json"
+        say = f"{n}: NO HOST IN robots.json"
+    elif step == "busy":
+        o = (op or {}).get("op")
+        homing = o == "ready" and phase in (None, "off", "starting")
+        say = {"ready": f"HOMING: KEEP {n} ON THE STAND" if homing else
+               {"homed": f"{n} STANDING UP", "standing": f"{n}: STARTING THE LINK"}.get(phase, f"{n}: GETTING READY"),
+               "getup": f"{n} GETTING UP", "down": f"{n} LYING DOWN", "status": f"CHECKING {n}",
+               "stop": f"{n}: STOPPING THE STACK"}.get(o, f"{n}: {str(o).upper()}")
+        home["why"] = ready["why"] = f"{st['label']} wait"
+        if o == "ready":
+            (home if homing else ready)["label"] = st["label"]
+    elif step == "unreachable":
+        say = f"{n} NOT REACHABLE"
+        home["why"] = ready["why"] = "not reachable over ssh: power, Wi-Fi, then Check again"
+        alt, primary = {"op": "robot.status", "label": "Check again", "ask": None}, "alt"
+    elif step == "ready":
+        say = f"{n} IS READY"
+        home["why"], ready["why"], ready["label"] = homed_why, "standing and linked", "Ready ✓"
+    elif step == "nolink":
+        say = f"NO LINK TO {n}"
+        home["why"] = homed_why
+        ready["why"] = "Pi bridge up, no acks here: Wi-Fi, udp_host or --no-link"
+        alt = {"op": "robot.status", "label": "Check again", "ask": None}
+    elif step == "disconnected":
+        say = f"{n}: LINK DOWN"
+        home["why"] = homed_why
+        ready.update(on=True, ask=None)
+        primary = "ready"
+    elif step == "fault":
+        say = f"{n} FAULT: SUPPORT IT, THEN STOP STACK"
+        home["why"] = ready["why"] = st["reason"] or "robot fault"
+        alt, primary = {"op": "robot.stop_stack", "label": "Stop stack", "ask": st["ask"]}, "alt"
+    elif step == "starting" or (step == "check" and phase == "starting"):
+        say = f"HOMING: KEEP {n} ON THE STAND"
+        home["why"] = ready["why"] = "still homing: Check again in a moment"
+        alt = {"op": "robot.status", "label": "Check again", "ask": None}
+    elif step == "home" or (step == "check" and phase in (None, "off")):
+        say = f"PUT {n} ON THE STAND" if phase == "off" else f"{n}: NOT CHECKED YET"
+        home["on"] = True
+        ready["why"] = "not homed: Home it on the stand first" if phase == "off" else "not checked yet: Home checks first"
+        primary = "home"
+    elif step == "rearm":
+        say = f"{n} IMU FAULT: CHECK THE IMU"
+        home["why"] = homed_why
+        ready.update(on=True, label="Re-arm", ask=st["ask"])
+        primary = "ready"
+    elif step == "getup" or (step == "check" and estopped and phase in READY_PHASES):
+        say = f"{n} E-STOPPED: ON ITS FEET OR BELLY, THEN GET UP"
+        home["why"], ready["why"] = homed_why, "e-stopped: Get up (no homing)"
+        alt, primary = {"op": "robot.getup", "label": "Get up", "ask": st["ask"] or GETUP_ASK}, "alt"
+    elif step == "stand" or (step == "check" and phase == "homed"):
+        say = f"MOVE {n} TO THE FLOOR"
+        home["why"] = homed_why
+        ready.update(on=True, ask=st["ask"])
+        primary = "ready"
+    elif step == "link" or (step == "check" and phase in ("standing", "ready")):
+        say = f"{n} STANDING: PRESS READY TO LINK"
+        home["why"] = homed_why
+        ready.update(on=True, ask=st["ask"])
+        primary = "ready"
+    else:
+        say = f"{n}: {st['reason'] or 'check'}".upper()
+        home["why"] = ready["why"] = st["reason"] or "check first"
+        alt = {"op": "robot.status", "label": "Check again", "ask": None}
+    return {"say": say, "home": home, "ready": ready, "alt": alt, "primary": primary}
+
+
+# Link round trip (rtt_p95_ms over the last ~7 s of acks) for the ready check. Measured: LAN ~8 ms, venue Wi-Fi
+# CS.Test.PSK p95 75-85 ms played fine (Nov 27), campus Wi-Fi 200-250 ms was visibly late, Tailscale relay up to 1.1 s.
+# At 0.3 m/s a 250 ms round trip is ~4 cm of stale command plus the camera's own lag: past that the robot overshoots
+# the ball. The old 20 ms limit failed every real network, so it said nothing.
+RTT_WARN_MS = 120.0
+RTT_FAIL_MS = 250.0
+
+
+def link_quality(p95: float | None) -> tuple[str, str]:
+    """(level ok|warn|bad, short text) for a link round-trip p95 in ms; level off when unknown."""
+    if p95 is None:
+        return "off", "RTT unknown"
+    text = f"RTT p95 {p95:.0f} ms"
+    if p95 > RTT_FAIL_MS:
+        return "bad", f"{text} (slow: over {RTT_FAIL_MS:.0f})"
+    if p95 > RTT_WARN_MS:
+        return "warn", f"{text} (over {RTT_WARN_MS:.0f})"
+    return "ok", text
 
 
 def calibration_note(cal: dict | None) -> str | None:
@@ -1083,7 +1193,8 @@ def health(source: str, active: bool, seen: bool, L: dict | None, has_link: bool
     if not active:
         return {"level": "off", "text": "not in this session"}
     if estopped:
-        return {"level": "bad", "text": "E-STOPPED · re-arm = Get up"}
+        return {"level": "bad", "text": "E-STOPPED · stack off: Home on the stand" if phase == "off"
+                else "E-STOPPED · re-arm = Get up"}
     if down_failed(op):
         return {"level": "bad", "text": "still standing? use R3"}
     if imu_bad:
@@ -1108,10 +1219,14 @@ def health(source: str, active: bool, seen: bool, L: dict | None, has_link: bool
         return {"level": "off", "text": "not connected"}
     if L.get("hold"):
         return {"level": "warn", "text": f"held: {L['hold']}"[:40]}
+    rtt_lvl, rtt_text = link_quality(L.get("rtt_p95_ms"))
+    if rtt_lvl == "bad":      # too late to play well: not ready (the Play ready check shows it)
+        return {"level": "warn", "text": f"slow link: {rtt_text}"[:60]}
     if not seen:
         return {"level": "warn", "text": "not seen by camera"}
     if ((L.get("imu") or {}).get("level")) == "warn":
         return {"level": "warn", "text": "IMU warning"}
     if phase and phase != "ready":
         return {"level": "warn", "text": phase}
-    return {"level": "ok", "text": "ready" if phase == "ready" else "link ok"}
+    text = "ready" if phase == "ready" else "link ok"
+    return {"level": "ok", "text": f"{text} · {rtt_text}" if rtt_lvl == "warn" else text}

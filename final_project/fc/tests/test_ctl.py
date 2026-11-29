@@ -205,9 +205,22 @@ def test_check_robot_gates():
     ok, notes = ctl.check_robot(CAMERA_STATE, "blue", ball=True, yaw=0)
     assert ok and notes[0].startswith("ok: ")
     bad = {**CAMERA_STATE, "eye": {**CAMERA_STATE["eye"], "fps": 9, "calib_err_px": 2.0},
-           "link": {"blue": {**CAMERA_STATE["link"]["blue"], "rtt_p95_ms": 31.0, "loss": 0.05}}}
+           "link": {"blue": {**CAMERA_STATE["link"]["blue"], "rtt_p95_ms": 310.0, "loss": 0.05}}}
     ok, notes = ctl.check_robot(bad, "blue", yaw=90)
-    assert not ok and all(k in notes[0] for k in ("eye 9fps", "calib 2px", "p95 31ms", "loss 0.05", "yaw 3°"))
+    assert not ok and all(k in notes[0] for k in ("eye 9fps", "calib 2px", "p95 310ms", "loss 0.05", "yaw 3°"))
+
+
+def test_check_robot_rtt_warns_then_fails_like_real_networks():
+    """The old 20 ms limit failed every real network (venue Wi-Fi p95 ~85 ms played fine): warn over 120, fail over 250."""
+    from fc.play import RTT_FAIL_MS, RTT_WARN_MS
+    assert (ctl.RTT_WARN_MS, ctl.RTT_FAIL_MS) == (RTT_WARN_MS, RTT_FAIL_MS)
+    at = lambda ms: ctl.check_robot({**CAMERA_STATE, "link": {"blue": {**CAMERA_STATE["link"]["blue"], "rtt_p95_ms": ms}}}, "blue")  # noqa: E731
+    ok, notes = at(85.0)
+    assert ok and not any(n.startswith("warn") for n in notes)
+    ok, notes = at(180.0)
+    assert ok and any(n.startswith("warn: p95 180ms") for n in notes)
+    ok, notes = at(260.0)
+    assert not ok and "p95 260ms" in notes[0]
     assert not ctl.check_robot(CAMERA_STATE, "red")[0]
     sim = {**CAMERA_STATE, "source": "sim", "eye": None, "link": None}
     assert ctl.check_robot(sim, "blue", yaw=90)[0]       # sim: the yaw gate is about the camera, not checked

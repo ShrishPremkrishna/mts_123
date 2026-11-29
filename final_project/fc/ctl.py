@@ -471,10 +471,15 @@ def parse_batch(text: str) -> list[tuple[int, list[str]]]:
     return out
 
 
+RTT_WARN_MS, RTT_FAIL_MS = 120.0, 250.0     # = play.RTT_WARN_MS / RTT_FAIL_MS (ctl stays stdlib-only); why: play.py
+
+
 def check_robot(st: dict, rid: str, ball: bool = False, yaw: float | None = None, fps: float = 15.0,
-                calib: float = 1.5, rtt: float = 20.0, loss: float = 0.0, yaw_tol: float = 20.0) -> tuple[bool, list[str]]:
-    """RUNBOOK setup gates -> (ok, notes). Camera/link gates apply only when that part exists."""
-    bad, good = [], []
+                calib: float = 1.5, rtt: float = RTT_FAIL_MS, loss: float = 0.0, yaw_tol: float = 20.0,
+                rtt_warn: float = RTT_WARN_MS) -> tuple[bool, list[str]]:
+    """RUNBOOK setup gates -> (ok, notes). Camera/link gates apply only when that part exists. Link RTT p95: fails
+    above `rtt`, a warning note (still a pass) above `rtt_warn`."""
+    bad, good, warn = [], [], []
     if rid not in (st.get("active") or []):
         return False, [f"{rid} not active ({st.get('active')})"]
     if rid in (st.get("estop") or {}):
@@ -511,12 +516,18 @@ def check_robot(st: dict, rid: str, ball: bool = False, yaw: float | None = None
         (good if L.get("auth") == "ok" else bad).append(f"auth {L.get('auth')}")
         (good if L.get("connected") else bad).append("connected" if L.get("connected") else "NOT connected (bridge up?)")
         p95 = L.get("rtt_p95_ms")
-        (good if p95 is not None and p95 < rtt else bad).append(f"p95 {num(p95, 1)}ms (max {num(rtt)})")
+        if p95 is None or p95 > rtt:
+            bad.append(f"p95 {num(p95, 1)}ms (max {num(rtt)})")
+        elif p95 > rtt_warn:
+            warn.append(f"p95 {num(p95, 1)}ms (slow: over {num(rtt_warn)}, fails over {num(rtt)})")
+        else:
+            good.append(f"p95 {num(p95, 1)}ms (max {num(rtt)})")
         lo = L.get("loss")
         (good if lo is not None and lo <= loss else bad).append(f"loss {num(lo)} (max {num(loss)})")
         lvl = (L.get("imu") or {}).get("level")
         (bad if lvl == "bad" else good).append(f"imu {lvl or '-'}")
-    return not bad, (["bad: " + "; ".join(bad)] if bad else []) + (["ok: " + ", ".join(good)] if good else [])
+    return not bad, ((["bad: " + "; ".join(bad)] if bad else []) + (["warn: " + "; ".join(warn)] if warn else [])
+                     + (["ok: " + ", ".join(good)] if good else []))
 
 
 # ---------------------------------------------------------------------------------------
@@ -574,7 +585,7 @@ def cmd_status(c: Client, a) -> None:
 
 def cmd_check(c: Client, a) -> None:
     ok, notes = check_robot(c.state(), a.robot, ball=a.ball, yaw=a.yaw, fps=a.fps, calib=a.calib, rtt=a.rtt,
-                            loss=a.loss)
+                            loss=a.loss, rtt_warn=a.rtt_warn)
     say(f"CHECK {a.robot} {'PASS' if ok else 'FAIL'}: " + " | ".join(notes))
     if not ok:
         raise Fail(f"check {a.robot} failed")
@@ -1240,7 +1251,8 @@ def build_parser() -> Parser:
     p.add_argument("--yaw", type=float, default=None, help="robot heading in degrees (±20)")
     p.add_argument("--fps", type=float, default=15.0)
     p.add_argument("--calib", type=float, default=1.5)
-    p.add_argument("--rtt", type=float, default=20.0)
+    p.add_argument("--rtt", type=float, default=RTT_FAIL_MS, help="fail above this link RTT p95, ms")
+    p.add_argument("--rtt-warn", type=float, default=RTT_WARN_MS, help="warn above this link RTT p95, ms")
     p.add_argument("--loss", type=float, default=0.0)
     p.set_defaults(fn=cmd_check)
     p = sub.add_parser("ready")

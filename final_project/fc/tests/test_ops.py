@@ -235,9 +235,25 @@ def test_show_warmup_toggles_and_refuses_during_a_match(app):
     assert r["code"] == "unavailable" and "match" in r["error"]
 
 
+def test_kickoff_never_silently_ends_a_goalie_or_offense_run(app):
+    assert ops.call(app, "mode.start", {"mode": "goalie", "robot": "blue", "seconds": 30})["ok"]
+    r = ops.call(app, "match.kickoff")
+    assert r["code"] == "unavailable" and "Goalie is running" in r["error"] and app.test["name"] == "goalie"
+    assert ops.call(app, "match.play_here")["code"] == "unavailable"
+
+
 def test_robot_getup_needs_confirm_and_runs_fcctl_getup_without_a_fresh_phase(app):
     by = {o["name"]: o for o in ops.manifest(app)["ops"]}
     assert by["robot.getup"]["safety"] == "confirm" and "belly or feet" in by["robot.getup"]["ask"]
     assert ops.call(app, "robot.getup", {"robot": "blue"})["code"] == "bad_args"            # confirm required
     r = ops.call(app, "robot.getup", {"robot": "blue", "confirm": True})   # no phase known: getup never homes
     assert r["ok"] and r["cmd"].endswith("fcctl.sh getup") and app.ops["blue"]["op"] == "getup"
+
+
+def test_every_op_with_a_question_accepts_the_confirm_the_ui_adds():
+    """kit.js asks an op's question, then sends confirm=true: an op that refused it could never run from a button
+    (eye.recalibrate did, so Fit field failed with 'unknown argument confirm')."""
+    from fc.ops import REGISTRY
+    for o in REGISTRY.values():
+        if o.ask:
+            assert o.extra or ("confirm" in o.params and o.params["confirm"].choices == [True]), o.name

@@ -663,6 +663,7 @@ class App:
         self.warm: Warmup | None = None            # show warm-up (play.Warmup), op show.warmup
         self.ticker = Ticker()
         self.robot_phase: dict[str, str] = {}
+        self._dry_phase: dict[str, str] = {}     # --dry-run-ops: the pretend robots' fcctl phase
         self._op_seq = 0                            # robot op counter (ops[rid].seq)
         self.robot_phase_t: dict[str, float] = {}   # monotonic time each phase was reported (setup needs a fresh one)
         # Robot POV feeds: real robots only (camera source with a live camera and the link on), never sim/tests.
@@ -1301,7 +1302,7 @@ class App:
             if goals:
                 res = "goal" if team in goals else "own_goal"
                 self._finish(res, time_s=round(el, 2), ball=world_json(world, now)["ball"] if world else None)
-            elif el > self.params["test_timeout_s"]:
+            elif el > t.get("seconds", self.params["test_timeout_s"]):
                 self._finish("timeout", time_s=round(el, 2))
         elif name == "goalie":
             team = self.cfg[t["robot"]].team
@@ -1326,7 +1327,7 @@ class App:
                              + (f" ({shot['v']} m/s at y {shot['y']})" if shot.get("v") is not None else " (not seen coming)")
                              + (" - rolled in late" if shot.get("late") else ""), shot=shot)
                 t.update(sc.counts())
-            if el > self.params["test_timeout_s"]:
+            if el > t.get("seconds", self.params["test_timeout_s"]):
                 if self.sim is not None:
                     self._finish("done", conceded=t["conceded"], saved=t["saved"], shots=t["conceded"] + t["saved"],
                                  time_s=round(el, 2))
@@ -1578,8 +1579,8 @@ class App:
         if not t:
             return
         m = metrics.summary(time.monotonic(), self.loop_stats["overruns"], self.link_status()) if metrics else None
-        summary = clean({"result": result, "robot": t.get("robot"), "preset": self.preset_name, **summary,
-                         "metrics": m})
+        summary = clean({"result": result, "test": t.get("name"), "show": t.get("show"), "robot": t.get("robot"),
+                         "preset": self.preset_name, **summary, "metrics": m})
         self.last_summary = {"run": run.dir.name if run else None, **summary}
         self.events.append({"t": time.strftime("%H:%M:%S"), "msg": f"end {t['name']}: {result}"})
         if run:
@@ -1733,6 +1734,9 @@ class App:
                          "obs": [], "sent": []}
             elif name == "autoplay":
                 extra = auto_args(body, self._num)
+            elif name in ("goalie", "push_ball") and body.get("seconds") is not None:   # else the live test_timeout_s
+                lo, hi = LIMITS["test_timeout_s"]
+                extra = {"seconds": self._num(body, "seconds", self.params["test_timeout_s"], lo, hi)}
         except ValueError as e:
             return {"ok": False, "error": str(e)}
         if self.sim:
@@ -1786,6 +1790,78 @@ class App:
             self.warm = Warmup([self.cfg[r] for r in self.playing], self.field, time.monotonic(), loops=int(loops))
             self.ticker.add(None, None, "Warm-up: robots stretch their legs at their kickoff spots")
             return {"ok": True, "run": self.test["run_dir"], "robots": list(self.playing)}
+
+    SHOW_MODES = {"goalie": "Goalie", "offense": "Offense", "human": "Human vs Pupper", "pvp": "Pupper vs Pupper"}
+
+    def mode_busy(self) -> str | None:
+        """What a new Play mode would end ("Goalie", "a match", "warmup"...), None when idle. Caller holds the lock."""
+        if self.flow is not None:
+            return f"{self.SHOW_MODES.get((self.test or {}).get('show'), 'a match')} (match)"
+        if self.test:
+            return self.SHOW_MODES.get(self.test.get("show")) or str(self.test.get("name"))
+        return None
+
+    def start_mode(self, mode: str, robot: str | None = None, seconds: float | None = None,
+                   replace: bool = False) -> dict:
+        """op mode.start: one of the Play screen's demo modes, each an existing path:
+          goalie   test goalie for `seconds` (saves / conceded / shots on Play),
+          offense  autoplay with reset=none, after_roll=attack for `seconds`: attack and score, then wait for a person
+                   to put the ball back in play and attack again (the robot never carries the ball back),
+          human    a match with one robot (the human plays the other side), match_s = seconds,
+          pvp      a match with both robots, match_s = seconds.
+        Refused while something else runs unless replace=true (the UI asks first): it ends that run, then starts."""
+        with self.lock:
+            if mode not in self.SHOW_MODES:
+                return {"ok": False, "error": f"mode must be one of {list(self.SHOW_MODES)}"}
+            busy = self.mode_busy()
+            if busy and not replace:
+                return {"ok": False, "error": f"{busy} is running: end it first, or start with replace=true",
+                        "busy": busy}
+            active = [r.id for r in self.active]
+            if mode == "pvp":
+                if len(active) < 2:
+                    return {"ok": False, "error": f"Pupper vs Pupper needs two active robots ({active})"}
+                want = active
+            else:
+                rid = robot or (self.playing[0] if len(self.playing) == 1 else active[0] if active else None)
+                if rid not in active:
+                    return {"ok": False, "error": f"robot {rid!r} not active ({active})"}
+                want = [rid]
+            halted = [r for r in want if self.halted(r)]
+            if halted:            # say so before ending what runs now
+                return {"ok": False, "error": self.halt_reason(halted)}
+            if mode in ("human", "pvp") and seconds is not None:
+                lo, hi = LIMITS["match_s"]
+                if not lo <= seconds <= hi:
+                    return {"ok": False, "error": f"seconds must be in [{lo}, {hi}] for a match"}
+            if busy:
+                self.say(f"mode {mode}: ending {busy} first (operator confirmed)")
+                if self.flow is not None:
+                    self._play_action("end", {})      # final score kept (last_match)
+                else:
+                    self._finish("replaced")
+                if self.link:
+                    self.link.stop_all()
+            if mode == "goalie":
+                res = self._start_test({"test": "goalie", "robot": want[0],
+                                        **({"seconds": seconds} if seconds is not None else {})})
+            elif mode == "offense":
+                res = self._start_test({"test": "autoplay", "robot": want[0], "reset": "none", "after_roll": "attack",
+                                        "minutes": (seconds if seconds is not None else 180.0) / 60.0})
+            else:
+                if seconds is not None and self.params.get("match_s") != float(seconds):
+                    self._apply_params({**self.params, "match_s": float(seconds)})
+                    self.say(f"params: match_s={float(seconds):g} (mode {mode})", params={"match_s": float(seconds)})
+                res = self._play_action("variant", {"playing": want}) if self.playing != want else {"ok": True}
+                if res.get("ok"):
+                    res = self._play_action("kickoff", {})
+            if res.get("ok") and self.test:
+                self.test["show"] = mode
+                if mode in ("goalie", "offense"):
+                    self.ticker.clear()     # no left-over match lines under a solo run
+                if self.run:
+                    self.run.event({"ev": "show", "mode": mode, "seconds": seconds})
+            return {**res, "mode": mode, "ended": busy}
 
     def _sim_eval(self, test: dict, args: str) -> None:
         cmd = [sys.executable, "-m", "fc.sim_eval", *shlex.split(args)]
@@ -2034,9 +2110,12 @@ class App:
             cmd = ["ssh", *SSH_OPTS, "--", host, remote]
         if self.dry_run_ops:
             cmd = ["echo", "DRY-RUN:", *cmd]
+        shown = " ".join(cmd)
+        if self.dry_run_ops:      # a pretend robot, so the Home -> Ready flow can be rehearsed without one
+            cmd = self._dry_robot(rid, op, shown, keep=body.get("keep_stack") is True, home=body.get("home"))
         self._op_seq += 1     # lets a client tell this op's result from an older one
-        state = {"op": op, "cmd": " ".join(cmd), "running": True, "rc": None, "out": "", "t": time.strftime("%H:%M:%S"),
-                 "timeout_s": timeout, "t0": time.monotonic(), "seq": self._op_seq}
+        state = {"op": op, "cmd": shown, "running": True, "rc": None, "out": "", "t": time.strftime("%H:%M:%S"),
+                 "timeout_s": timeout, "t0": time.monotonic(), "seq": self._op_seq, "keep_stack": body.get("keep_stack") is True}
         if op == "ready":   # POV feed after a successful Ready: default on when robots.json has a cam_url
             pov = body.get("pov")
             state["pov"] = bool(r.cam_url) if pov is None else pov
@@ -2045,6 +2124,40 @@ class App:
         target = self._run_stream if op in ("ready", "getup", "down") else self._run_op
         threading.Thread(target=target, args=(rid, state, cmd, timeout), daemon=True).start()
         return {"ok": True, "cmd": state["cmd"], "seq": state["seq"]}
+
+    DRY_STEP_S = 1.0      # pretend robot: seconds per progress line (homing really takes ~25-40 s)
+
+    def _dry_robot(self, rid: str, op: str, shown: str, keep: bool = False, home=None) -> list[str]:
+        """--dry-run-ops: a command that prints the DRY-RUN line, then fcctl-like JSON as a pretend robot would:
+        status reports a pretend phase (starts "off"), ready homes (off) or stands and links (homed / standing),
+        getup / down / stop move it on. Lets Home -> Ready -> Get up -> Lie down be rehearsed in the browser."""
+        ph, d, rc = self._dry_phase.get(rid, "off"), self.DRY_STEP_S, 0
+        lines: list = []
+        if op == "status":
+            lines = [[0.2, {"phase": ph, "light": "dry run", "phase_detail": "pretend robot (--dry-run-ops)"}]]
+        elif op in ("ready", "start") and ph == "off":
+            lines = [[d, {"phase": "starting", "ok": True, "msg": "homing (pretend)"}],
+                     [d, {"phase": "homed", "ok": True, "msg": "homed. Move the robot to the floor (pretend)", "done": True}]]
+            ph = "homed"
+        elif op == "getup" and ph == "off":
+            lines = [[0.3, {"ok": False, "msg": "stack not running: Home it on the stand (pretend)",
+                            "done": True}]]
+            rc = 1
+        elif op in ("ready", "getup"):
+            lines = [[d, {"phase": "standing", "ok": True, "msg": "standing (pretend)"}],
+                     [d, {"phase": "ready", "ok": True, "msg": "linked (pretend)", "done": True}]]
+            ph = "ready"
+        elif op == "down":
+            lines = [[d, {"phase": "lowering", "ok": True, "msg": "lowering (pretend)"}],
+                     [d / 2, {"phase": "down", "ok": True, "msg": "lying down" + (", stack kept" if keep else ""), "done": True}]]
+            ph = "homed" if keep else "off"
+        elif op == "stop":
+            ph = "off"
+        self._dry_phase[rid] = ph
+        script = ("import json, sys, time\nprint(sys.argv[2], flush=True)\n"
+                  "for d, o in json.loads(sys.argv[1]):\n    time.sleep(d)\n    print(json.dumps(o), flush=True)\n"
+                  "sys.exit(int(sys.argv[3]))\n")
+        return [sys.executable, "-c", script, json.dumps(lines), shown, str(rc)]
 
     def _run_stream(self, rid: str, state: dict, cmd: list[str], timeout: float) -> None:
         """Long op whose output is JSON progress lines (fcctl ready: phase, elapsed, ok, error):
@@ -2102,12 +2215,12 @@ class App:
         prog = state["progress"]
         ok = state["rc"] == 0 and not timed_out
         if state["op"] == "down":
-            if ok:
-                self._set_phase(rid, "off")
+            if ok:   # down --keep-stack: lying down, stack kept homed (fcctl "stack":"kept"): Ready stands it again
+                self._set_phase(rid, "homed" if state.get("keep_stack") else "off")
             elif down_failed(state):
                 self.say(f"robot {rid}: DOWN REFUSED - still standing? use R3 or support the robot ({prog.get('error')})")
             return
-        armed = ok and ((prog.get("phase") == "ready" and prog.get("ok") is True) or self.dry_run_ops)
+        armed = ok and prog.get("phase") == "ready" and prog.get("ok") is True   # the dry-run pretend robot says so too
         if armed:
             with self.lock:
                 e = self.estops.get(rid)
@@ -2226,6 +2339,9 @@ class App:
             if self.test:
                 test = {k: v for k, v in self.test.items() if k not in ("t0", "output", "obs", "sent", "last_sent")}
                 test["elapsed"] = round(now - self.test["t0"], 1)
+                total = self.test.get("seconds", self.params["test_timeout_s"]) if self.test["name"] in ("goalie", "push_ball") else \
+                    self.test.get("minutes", 0) * 60 if self.test["name"] == "autoplay" else None
+                test["time_left"] = round(max(0.0, total - test["elapsed"]), 1) if total else None
                 if "output" in self.test:
                     test["output"] = self.test["output"][-6000:]
             out = clean({
@@ -2307,6 +2423,10 @@ class App:
             hl = health(self.source, r.id in active, r.id in seen, (lstat or {}).get(r.id), self.link is not None,
                         self.ops.get(r.id), self.robot_phase.get(r.id), r.id in self.imu_bad, r.id in self.mux_lost,
                         estopped=r.id in self.estops)
+            # --dry-run-ops without a link: the pretend robot's "ready" counts as linked, so the flow can be rehearsed
+            pretend = self.dry_run_ops and self.link is None and self.sim is None
+            if pretend and self.robot_phase.get(r.id) == "ready" and r.id not in self.estops and r.id in active:
+                hl = {"level": "ok", "text": "ready (pretend robot)"}
             if cal_note and r.id in active and hl["level"] in ("ok", "warn"):
                 hl = {**hl, "text": f"{hl['text']} · {cal_note}"}   # poses come from an unconfirmed calibration
             auto_me = self.auto is not None and r.id == (self.test or {}).get("robot")
@@ -2325,8 +2445,8 @@ class App:
                 "phase_age": None if self.phase_age(r.id, now) is None else round(self.phase_age(r.id, now), 1),
                 "setup": setup_step(self.source, r.host, self.dry_run_ops, self.robot_phase.get(r.id), self.ops.get(r.id),
                                     r.id in self.estops, str((self.robot_status.get(r.id) or {}).get("detail") or ""),
-                                    age=self.phase_age(r.id), linked=bool(((lstat or {}).get(r.id) or {}).get("connected")),
-                                    estop_reason=str((self.estops.get(r.id) or {}).get("reason") or "")),
+                                    age=self.phase_age(r.id), linked=pretend or bool(((lstat or {}).get(r.id) or {}).get("connected")),
+                                    estop_reason=str((self.estops.get(r.id) or {}).get("reason") or ""), rid=r.id),
                 "cam": self.cams[r.id].status() if r.id in self.cams else None,
             }
         cam = []

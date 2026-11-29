@@ -218,6 +218,9 @@ def _players_next(app):
 
 
 def _when_kickoff(app):
+    if app.test and not app.flow and app.test.get("name") != "warmup":   # K ends a warm-up (the show: W, W, K), never
+        # a goalie / offense / test run silently (mode.start asks first)
+        return {"reason": f"{app.mode_busy()} is running: Space ends it first", "label": "Kickoff"}
     halted = [r for r in app.playing if app.halted(r)]
     if halted:
         return {"reason": app.halt_reason(halted)}
@@ -313,7 +316,8 @@ def _reposition(app, a):
     return _play(app, "reposition")
 
 
-@op("match.end", "End match", "End the match now and show the final score.", "match", safety="match", when=_need_match)
+@op("match.end", "End match", "End the match now and show the final score.", "match", key="E", safety="match",
+    when=_need_match)
 def _end(app, a):
     return _play(app, "end")
 
@@ -359,6 +363,19 @@ def _when_warmup(app):
     loops=P("int", "move-table loops, then to the spots and end; 0 = until W again (or K)", lo=0, hi=20, default=0))
 def _warmup(app, a):
     return app.warmup(a["loops"])
+
+
+# ---- Play modes ------------------------------------------------------------------------------------
+@op("mode.start", "Start mode", "Play screen modes. goalie: test goalie for `seconds`. offense: the robot attacks and "
+    "scores, then waits for a person to put the ball back in play and attacks again until `seconds` are up (autoplay "
+    "reset=none after_roll=attack: it never carries the ball back). human: a match with one robot (human vs pupper). "
+    "pvp: both robots. Matches last `seconds` (sets match_s). Refused while another mode or match runs unless "
+    "replace=true, which ends it first (the UI asks).", "match", safety="motion",
+    mode=P("str", required=True, choices=["goalie", "offense", "human", "pvp"]), robot=P("robot", choices=_robots),
+    seconds=P("num", "how long: goalie / offense run, or the match length", lo=10, hi=1800),
+    replace=P("bool", "end what runs now first", default=False))
+def _mode_start(app, a):
+    return app.start_mode(a["mode"], a.get("robot"), a.get("seconds"), a["replace"])
 
 
 # ---- robots (ssh to the Pi; results stream into /state ops[robot]) --------------------------------
@@ -457,7 +474,8 @@ def _source(app, a):
 
 # ---- tests, params, presets, sim ------------------------------------------------------------------
 @op("test.run", "Run test", "Start a test run (drive, goto, step, deadman, push_ball, goalie, match, sim_eval, autoplay). "
-    "Per-test keys pass through (step: vx vy wz seconds; goto: target; deadman: vx mute_s; sim_eval: args; "
+    "Per-test keys pass through (step: vx vy wz seconds; goto: target; deadman: vx mute_s; goalie / push_ball: seconds "
+    "(default test_timeout_s); sim_eval: args; "
     "autoplay: minutes alternate reset after_roll reset_vx).",
     "test", safety="motion", extra=True, test=P("str", required=True, choices=lambda app: _tests()),
     robot=P("robot", choices=_robots), scenario=P("str"))
@@ -565,7 +583,8 @@ def _when_recalibrate(app):
 @op("eye.recalibrate", "Recalibrate", "Camera only, idle only: full re-fit of lens, field size and camera pose from the "
     "four corner tags (empty field, up to ~8 s); the field size follows. The old calibration stays if the fit fails.",
     "camera", safety="params", when=_when_recalibrate,
-    ask="Re-fits the camera from the four corner tags: clear the field (robots and ball off the corner tags) first.")
+    ask="Re-fits the camera from the four corner tags: clear the field (robots and ball off the corner tags) first.",
+    confirm=P("bool", "set by the UI's question", choices=[True]))
 def _recalibrate(app, a):
     return app.recalibrate(timeout=8.0)
 

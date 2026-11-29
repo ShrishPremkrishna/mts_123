@@ -407,7 +407,7 @@ function renderRobots() {
     $("kv-" + r.id).innerHTML = kvHtml(rows);
     const warns = [];
     if (L && L.tailscale) warns.push(`control packets go over Tailscale (${L.addr}); set "udp_host" (Pi LAN IP) in robots.json or --udp-host ${r.id}=IP`);
-    if (L && L.rtt_p95_ms > 20) warns.push(`RTT p95 ${f2(L.rtt_p95_ms, 0)} ms > 20 ms`);
+    if (L && L.rtt_p95_ms > 120) warns.push(`RTT p95 ${f2(L.rtt_p95_ms, 0)} ms > 120 ms${L.rtt_p95_ms > 250 ? " (fails the ready check over 250)" : ""}`);
     if (S.imu_bad.includes(r.id)) warns.push("IMU BAD: app sends zero; R3 if the robot misbehaves");
     if (S.mux_lost.includes(r.id)) warns.push("MUX LOST: app sends zero; walker may keep its last command - R3 if walking; wait ~20 s before restarting the profile");
     if (L && L.hold) warns.push("bridge holding zero: " + L.hold);
