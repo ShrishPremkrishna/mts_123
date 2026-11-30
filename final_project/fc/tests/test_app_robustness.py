@@ -405,6 +405,59 @@ def test_estop_all_pauses_a_match_and_keeps_the_score(running):
     assert app.last_match["score"] == {"blue": 1, "red": 2}
 
 
+
+# ---- floor, Nov 30: a paused match ends by itself after pause_end_s (summary written, video finalized) ----------
+def test_paused_match_auto_ends_and_finalizes_summary_and_video(running):
+    import cv2
+    import numpy as np
+    from pathlib import Path
+    from fc.app import validate_params
+    from fc.media import Recorder
+    app = running
+    assert validate_params(app.params, {"pause_end_s": 5})[1] and validate_params(app.params, {"pause_end_s": 4000})[1]
+    assert validate_params(app.params, {"pause_end_s": 60})[0] == {"pause_end_s": 60}
+    assert app.action({"action": "play_here"})["ok"]
+    run_dir = Path(app.test["run_dir"])
+    frame = np.zeros((120, 160, 3), np.uint8)
+    rec = app.recorder = Recorder(run_dir / "overhead.mp4", lambda: (frame, 0), fps=10)   # sim has no camera
+    with app.lock:
+        app.flow._set("play", time.monotonic())
+        app.flow.score = {"blue": 1, "red": 0}
+        app.params["pause_end_s"] = 1.0                          # under the live-edit floor: test only
+        app.estop("all")
+        assert app.flow.phase == "paused" and app.flow.pause_why == "E-STOP: BLUE, RED"
+        assert app.play_state(time.monotonic())["flow"]["pause_why"] == "E-STOP: BLUE, RED"
+    poses = {rid: (o.pose.x, o.pose.y) for rid, o in app.world.robots.items()}
+    assert wait(lambda: app.mode == "idle", 3)                   # ended by itself
+    assert all(c.vx == 0 and c.vy == 0 and c.wz == 0 for c in app.cmds.values())
+    assert all(abs(app.world.robots[r].pose.x - x) < 0.02 and abs(app.world.robots[r].pose.y - y) < 0.02
+               for r, (x, y) in poses.items())                  # nothing moved
+    assert app.last_match["result"] == "ended" and app.last_match["ended_why"] == "ended after 1 s pause"
+    assert app.last_match["score"] == {"blue": 1, "red": 0}
+    assert wait(lambda: (run_dir / "summary.json").exists(), 3)
+    summ = json.loads((run_dir / "summary.json").read_text())
+    assert summ["result"] == "ended" and summ["ended_why"] == "ended after 1 s pause"
+    assert summ["pause_why"] == "E-STOP: BLUE, RED" and summ["score"] == {"blue": 1, "red": 0}
+    assert summ["video"]["file"] == "overhead.mp4" and summ["video"]["frames"] > 0 and not summ["video"]["error"]
+    rec.thread.join(3)
+    cap = cv2.VideoCapture(str(run_dir / "overhead.mp4"))      # finalized: the file opens and plays
+    assert cap.isOpened() and cap.read()[0] and cap.get(cv2.CAP_PROP_FRAME_COUNT) > 0
+    cap.release()
+
+
+def test_a_running_get_up_holds_the_pause_auto_end(running):
+    app = running
+    assert app.action({"action": "play_here"})["ok"]
+    with app.lock:
+        app.params["pause_end_s"] = 0.5
+        app.flow.pause(time.monotonic(), "STOP (Space)")
+        app.ops["blue"] = {"op": "getup", "running": True}
+    time.sleep(1.0)
+    assert app.mode == "match" and app.flow.pause_held          # held while the Get up runs
+    with app.lock:
+        app.ops["blue"]["running"] = False
+    assert wait(lambda: app.mode == "idle", 3) and app.last_match["ended_why"] == "ended after 0.5 s pause"
+
 # ---- eye calibration (self-healing eye, 0571987): recalibrate op, honest suspect state, run log ----------
 class FakeEye:
     """The eye's calibration surface only: recalibrate / cal_status / calibrated_size / status."""

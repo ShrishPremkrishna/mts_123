@@ -165,7 +165,8 @@ turns on the spot for `celebrate_s` at `celebrate_wz`, after stepping inside the
 0.28 m), the other robot holds or walks slowly to its spot per `celebrate_other`; in sim the robots keep their
 places) → **restart** (play resumes once the ball is seen still,
 `ball_settle_s` within `ball_rest_m`, anywhere in the field; `restart_mode=kickoff` walks back to the spots
-instead) → … → **full_time** at `match_s`. Pause holds everyone (zero at once) and freezes the clock. A
+instead) → … → **full_time** at `match_s`. Pause holds everyone (zero at once) and freezes the clock; a pause nobody resumes for `pause_end_s` (180 s; held
+while a Get up / Ready runs) ends the match like End match (summary + video closed). A
 robot the bridge halts (IMU/mux) is zeroed and bannered but the match goes on for the other one. Each
 tick logs `m` (phase, score, clock, touches) and new ticker lines `tk` to `events.jsonl`. The show settings (90 s
 `match_s`, 25/75 % kickoff spots, 3-2-1, spin celebration, kickoff restarts) are plain params in `config/params.json`;

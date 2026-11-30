@@ -85,6 +85,19 @@
   .mode .go { flex:1; margin-left:var(--s-2); }
   .mode .stepper .v { min-width:2.6em; text-align:center; }
   .final .big { font-size:var(--t-8); }
+  .final .why { color:var(--c-volt); font-weight:700; }
+  /* paused match: why, the two ways out, and when it ends by itself (floor, Nov 30: a forgotten pause ran 12 min) */
+  .pausebox { pointer-events:auto; display:flex; flex-direction:column; align-items:center; gap:var(--s-3); padding:var(--s-5) var(--s-6);
+    background:rgb(8 19 31 / .94); border-radius:var(--r-panel); box-shadow:var(--shadow), inset 0 .25rem 0 var(--c-volt), inset 0 0 0 1px var(--c-stroke); }
+  .pausebox[data-level="bad"] { box-shadow:var(--shadow), inset 0 .25rem 0 var(--c-stop), inset 0 0 0 1px var(--c-stroke); }
+  .pausebox .why { font:700 var(--t-4)/1.1 var(--f-display); letter-spacing:.06em; color:var(--c-ink-2); }
+  .pausebox[data-level="bad"] .why { color:var(--c-red-soft); }
+  .pausebox .choices { display:grid; grid-template-columns:1fr 1fr; gap:var(--s-3); }
+  .pausebox .choice { flex-direction:column; align-items:flex-start; gap:var(--s-2); padding:var(--s-3) var(--s-5); min-width:15rem; text-align:left; }
+  .pausebox .choice .ct { font-size:var(--t-5); }
+  .pausebox .choice .cd { font-weight:600; }
+  .pausebox .auto { color:var(--c-ink-3); font-weight:600; }
+  .pausebox .auto b { color:var(--c-volt); }
   .final .x { margin-top:var(--s-2); }
 
   footer.bar { display:flex; align-items:center; gap:var(--s-2); padding:var(--s-2) var(--s-5) var(--s-3); }
@@ -261,7 +274,7 @@ function renderHeader(s) {
   for (const [id, v] of [["sb", sc.blue], ["sr", sc.red]]) { const e = $(id); if (e.textContent !== String(v)) { const first = e.textContent === ""; e.textContent = v; if (!first) pulse(e, "data-pop"); } }
   for (const [id, t] of [["pb", "blue"], ["pr", "red"]]) $(id).toggleAttribute("data-dim", !s.play.playing.some((r) => teamOf(s, r) === t));
   const t = s.test, solo = t && !f && SHOW[t.show];
-  const ph = $("phase"); ph.textContent = f ? PHASE[f.phase] || f.phase : s.play.warmup ? "warm-up" : solo ? solo.toLowerCase() : lm ? RESULT[lm.result] || lm.result.replace("_", " ") : "ready";
+  const ph = $("phase"); ph.textContent = f ? (f.phase === "paused" && f.pause_end_left != null ? `paused · ends ${clock(pauseLeft(f))}` : PHASE[f.phase] || f.phase) : s.play.warmup ? "warm-up" : solo ? solo.toLowerCase() : lm ? RESULT[lm.result] || lm.result.replace("_", " ") : "ready";
   ph.toggleAttribute("data-live", (!!f && f.phase === "play") || !!solo);
   patch($("src"), s.source, () => [h("i", { class: "light", "data-level": s.source === "sim" ? "warn" : "ok" }), s.source === "sim" ? "Sim" : "Live"]);
   patch($("rec"), String(s.play.recording), () => s.play.recording ? [h("i", { class: "light", "data-level": "bad" }), "REC"] : []);
@@ -354,14 +367,15 @@ function renderCenter(s) {
     else if (f.phase === "countdown") node = h("div", { class: "count display num" }, Math.max(1, Math.ceil(f.countdown_left - (performance.now() - store.at()) / 1000)));
     else if (f.phase === "kickoff") { low = true; node = h("div", null, h("div", { class: "plate title display" }, h("span", null, "KICKOFF")), f.waiting.length ? h("div", null, h("div", { class: "sub" }, `Waiting for ${f.waiting.join(", ")}`)) : null); }
     else if (f.phase === "restart") { low = true; node = h("div", { class: "plate title display" }, h("span", null, "PLACE THE BALL")); }
-    else if (f.phase === "paused") node = h("div", { class: "plate title display" }, h("span", null, "PAUSED"));
+    else if (f.phase === "paused") node = pausePanel(s, f);
   } else if (endCard(s) && !hideCard) {
     node = endCard(s);
   } else if (s.play.last_match && !hideCard && (!s.last_summary || s.last_summary.test === "match")) {
     const lm = s.play.last_match;
     node = h("div", { class: "final" }, h("div", { class: "ft display" }, lm.result === "full_time" ? "FULL TIME" : "FINAL"),
       h("div", { class: "fs display num" }, h("b", null, lm.score.blue), " – ", h("b", null, lm.score.red)),
-      h("div", { class: "meta num" }, h("span", null, `${clock(lm.clock)} played`), h("span", null, `${lm.touches} touches`)));
+      h("div", { class: "meta num" }, h("span", null, `${clock(lm.clock)} played`), h("span", null, `${lm.touches} touches`)),
+      lm.ended_why ? h("div", { class: "why" }, cap(lm.ended_why)) : null);
   }
   patch(c, keyOf(node), () => node); c.toggleAttribute("data-low", low);
   const bs = s.play.banners.map((x) => h("div", { class: "banner", "data-level": x.level === "warn" ? "warn" : null }, x.text));
@@ -369,6 +383,27 @@ function renderCenter(s) {
   patch($("banners"), keyOf(bs), () => bs);
   const items = s.play.ticker.slice(-3).reverse();
   patch($("ticker"), items.map((x) => x.n).join(), () => items.map((x) => h("div", { class: "tick", "data-team": x.team || null, "data-kind": x.kind }, x.text)));
+}
+
+// paused match: why it paused, Resume (Get up the robots that are down, then P) or End match (E), and the auto-end
+// countdown (param pause_end_s; the server ends it, this only shows the time; it waits while a Get up runs)
+const pauseLeft = (f) => f.pause_held ? f.pause_end_left : f.pause_end_left - (performance.now() - store.at()) / 1000;
+function pausePanel(s, f) {
+  const down = f.playing.filter((rid) => s.estop[rid]), why = f.pause_why || "Paused", bad = why.startsWith("E-STOP");
+  const k = (x) => h("span", { class: "key" }, x);
+  return h("div", { class: "pausebox", "data-level": bad ? "bad" : null },
+    h("div", { class: "plate title display" }, h("span", null, "PAUSED")),
+    h("div", { class: "why" }, why),
+    h("div", { class: "choices" },
+      h("button", { class: "btn choice", type: "button", "data-tone": "go", onclick: () => ops.run(down.length ? "robot.getup_next" : "match.resume") },
+        h("span", { class: "ct display" }, "RESUME"),
+        h("span", { class: "cd" }, down.length ? [`Get up ${down.map(NAME).join(", ")} `, k("G"), " then ", k("P")] : ["Robots up: press ", k("P")])),
+      h("button", { class: "btn choice", type: "button", "data-tone": "stop", onclick: () => ops.run("match.end") },
+        h("span", { class: "ct display" }, "END MATCH"),
+        h("span", { class: "cd" }, [`Final ${f.score.blue}–${f.score.red}, summary + video saved `, k("E")]))),
+    f.pause_end_left == null ? null : h("div", { class: "auto num" }, f.pause_held
+      ? ["A robot is getting up: auto-end waits (", h("b", null, clock(f.pause_end_left)), " after it)"]
+      : ["No resume: the match ends by itself in ", h("b", null, clock(pauseLeft(f)))]));
 }
 
 // end card of the last Goalie / Offense run (a match has its own final card)

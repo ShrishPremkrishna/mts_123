@@ -300,7 +300,8 @@ def _start_now(app, a):
     return _play(app, "start_now")
 
 
-@op("match.pause", "Pause", "Everyone holds still; the clock stops.", "match", key="P", safety="match", when=_when_pause)
+@op("match.pause", "Pause", "Everyone holds still; the clock stops. A pause nobody resumes ends the match after "
+    "pause_end_s (3 min).", "match", key="P", safety="match", when=_when_pause)
 def _pause(app, a):
     return _play(app, "pause")
 

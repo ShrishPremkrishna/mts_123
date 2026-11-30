@@ -9,6 +9,9 @@ Match flow (one `match` run with flow=True):
     play --goal, celebrate_style spin|wiggle--> celebrate (scorer turns on the spot inside the fence margin,
                                     the other robot holds or walks slowly to its spot) --> kickoff / restart
     any --pause--> paused --resume--> countdown (if it was play) / where it was
+    paused --no resume for pause_end_s (the clock waits while a robot op runs)--> event "pause_timeout": the app
+                                    ends the match like End match (the floor, Nov 30: a forgotten pause kept the run
+                                    and its video open for 12 min)
     play --clock out--> full_time
 
 The clock runs only in play. Robots hold still (hard zero) in countdown, goal, restart, paused.
@@ -34,10 +37,11 @@ FLOW_DEFAULTS = {
     "celebrate_s": 2.0,          # ...this long
     "celebrate_wz": 1.5,         # ...turn rate, rad/s (brain.shape clamps to max_wz and ramps by accel_wz)
     "celebrate_other": "still",  # the robot scored on: still | walk (slowly to its kickoff spot)
+    "pause_end_s": 180.0,        # a match paused this long with no resume ends by itself (summary + video closed)
 }
 FLOW_LIMITS = {"countdown_s": (0.0, 10.0), "goal_pause_s": (0.5, 10.0), "ball_settle_s": (0.2, 5.0),
                "ball_rest_m": (0.01, 0.3), "ball_centre_tol_m": (0.05, 0.5), "kickoff_x_frac": (0.1, 0.45),
-               "celebrate_s": (0.5, 6.0), "celebrate_wz": (0.3, 2.0)}
+               "celebrate_s": (0.5, 6.0), "celebrate_wz": (0.3, 2.0), "pause_end_s": (10.0, 1800.0)}
 RESTART_MODES = ["ball_rest", "kickoff"]
 FLOW_CHOICES = {"celebrate_style": ["none", "spin", "wiggle"], "celebrate_other": ["still", "walk"]}
 SHOW_MARGIN_M = 0.28      # fence margin for show moves when the brain's wall_margin_m is 0 (off)
@@ -132,6 +136,9 @@ class MatchFlow:
         self._ball: deque = deque()
         self.phase = ""
         self.paused_from = ""
+        self.pause_why = ""                         # why it paused, for the prompt ("E-STOP: BLUE, RED")
+        self.t_pause = now                          # the pause auto-end clock counts from here (hold_pause())
+        self.pause_held = False                     # the last tick held that clock (a robot op was running)
         self.t_phase = now
         self.scorer: str | None = None              # team credited with the last goal (celebrate)
         self.cel: dict[str, dict] = {}              # celebrate: per robot {"stage", "t"}
@@ -149,12 +156,21 @@ class MatchFlow:
         if phase == "celebrate":
             self.cel, self.want = {}, {}
 
-    def pause(self, now: float) -> bool:
+    def pause(self, now: float, why: str = "") -> bool:
         if self.phase in ("paused", "full_time"):
             return False
         self.paused_from = self.phase
+        self.pause_why, self.t_pause, self.pause_held = why or "paused", now, False
         self._set("paused", now)
         return True
+
+    def hold_pause(self, now: float) -> None:
+        """Paused and the operator is busy (a Get up / Ready runs): the auto-end clock starts again from now."""
+        if self.phase == "paused":
+            self.t_pause, self.pause_held = now, True
+
+    def pause_end_left(self, now: float, p: dict) -> float | None:
+        return max(0.0, p["pause_end_s"] - (now - self.t_pause)) if self.phase == "paused" else None
 
     def resume(self, now: float) -> bool:
         if self.phase != "paused":
@@ -250,6 +266,9 @@ class MatchFlow:
             if el >= p["countdown_s"]:
                 self._set("play", now)
                 out.append("play")
+        elif ph == "paused":
+            if self.pause_end_left(now, p) <= 0.0:
+                out.append("pause_timeout")    # the app ends the match (one event per tick until it does)
         return out
 
     def _after_goal(self, p: dict) -> str:
@@ -303,7 +322,11 @@ class MatchFlow:
     def json(self, now: float, params: dict) -> dict:
         p = {**FLOW_DEFAULTS, **params}
         el = now - self.t_phase
+        pl = self.pause_end_left(now, p)
         return {"phase": self.phase, "phase_s": round(el, 2), "paused_from": self.paused_from,
+                "pause_why": self.pause_why if self.phase == "paused" else None,
+                "pause_end_left": None if pl is None else round(pl, 1), "pause_end_s": p["pause_end_s"],
+                "pause_held": self.pause_held if self.phase == "paused" else None,
                 "clock": round(self.clock, 2), "clock_left": round(max(0.0, p["match_s"] - self.clock), 2),
                 "match_s": p["match_s"], "score": dict(self.score), "touches": self.touches,
                 "goals": self.goals[-10:], "roles": dict(self.roles), "playing": list(self.cfg),

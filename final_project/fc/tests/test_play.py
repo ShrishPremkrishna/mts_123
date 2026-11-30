@@ -40,6 +40,28 @@ def test_kickoff_waits_for_spots_and_centred_still_ball():
     assert evs == ["play"] and f.phase == "play" and f.command("red") == ("brain", "auto")
 
 
+
+def test_pause_nobody_resumes_ends_after_pause_end_s_and_a_robot_op_holds_the_clock():
+    """Floor, Nov 30: E-STOP all paused a match and nobody came back for 12 min. A pause now emits pause_timeout
+    after pause_end_s (the app ends the match); hold_pause() (a Get up running) restarts that clock."""
+    p = {**P, "pause_end_s": 5.0}
+    f = MatchFlow([BLUE, RED], F, 0.0, kickoff=False)
+    run(f, 0, 1.5, ball=(0.3, 0.2), p=p)
+    assert f.phase == "play" and f.pause(1.5, "E-STOP: BLUE, RED")
+    j = f.json(1.5, p)
+    assert j["pause_why"] == "E-STOP: BLUE, RED" and j["pause_end_left"] == 5.0 and j["pause_held"] is False
+    evs, t = run(f, 1.5, 5.0, ball=(0, 0), p=p)
+    assert evs == [] and f.json(t, p)["pause_end_left"] == pytest.approx(1.5, abs=0.05)
+    f.hold_pause(t)                                            # a Get up runs: the clock starts again
+    assert f.json(t, p)["pause_end_left"] == 5.0 and f.json(t, p)["pause_held"]
+    evs, t = run(f, t, t + 4.9, ball=(0, 0), p=p)
+    assert evs == []
+    evs, t = run(f, t, t + 0.2, ball=(0, 0), p=p)
+    assert evs and set(evs) == {"pause_timeout"} and f.phase == "paused"    # the app ends it; the flow never moves
+    assert f.command("blue") == ("stop", "paused") and f.command("red") == ("stop", "paused")
+    assert f.resume(t) and f.json(t, p)["pause_why"] is None and f.json(t, p)["pause_end_left"] is None
+    assert run(f, t, t + 0.5, ball=(0, 0), p=p)[0] == []      # resumed: no auto-end
+
 def test_goal_pause_then_resume_on_still_ball_and_full_time():
     f = MatchFlow([BLUE, RED], F, 0.0, kickoff=False)
     assert f.phase == "countdown" and f.command("blue") == ("stop", "countdown")

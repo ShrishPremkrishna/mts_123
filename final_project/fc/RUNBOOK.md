@@ -6,7 +6,7 @@ Two presets: **`slow`** (0.15 m/s) and **`play`** (max_vx 0.75; the app starts w
 so slow ↔ play needs no down + Ready. **Play speed: `ctl set max_vx=1.0 wall_brake=0.5`** (1.2 was clean, 1.4 fell
 Nov 27: [STATUS](STATUS.md)); back with `ctl preset play`.
 
-**Stops** (know them first). **Space** = zero speed, legs on (UI tab focused; pauses a match, score kept). **Esc /
+**Stops** (know them first). **Space** = zero speed, legs on (UI tab focused; pauses a match, score kept; a pause nobody resumes ends the match after `pause_end_s`, 3 min). **Esc /
 E-STOP** = signed burst, legs off, damped drop, latched until **Get up** (card button or **G** on Play; "NOT CONFIRMED" → R3). **Gamepad R3** = the
 same drop, works with no laptop or link (each robot needs its own paired DualSense). The bridge also drops a robot tilted
 past 45°. `down` lowers it gently; STILL STANDING → R3 or support it, never `down --force`. Pi side: [robot/README.md](robot/README.md).

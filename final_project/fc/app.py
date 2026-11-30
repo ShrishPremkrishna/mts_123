@@ -123,6 +123,12 @@ ESTOP_RESEND_S = 3.0                               # after the burst, resend e-s
 KICKOFF_ABSENT_S = 3.0     # kickoff stops waiting for a playing robot not seen this long (a tag blip is shorter)
 
 
+def _dur(s: float) -> str:
+    """180 -> "3 min", 90 -> "1.5 min", 20 -> "20 s" (pause auto-end wording)."""
+    s = float(s)
+    return f"{s / 60:g} min" if s >= 60 else f"{s:g} s"
+
+
 def auto_args(body: dict, num) -> dict:
     """autoplay test arguments (UI / ctl / op) -> AutoPlay keywords; ValueError on a bad one."""
     out = {"minutes": num(body, "minutes", 10.0, 0.0, 240.0),
@@ -1395,6 +1401,11 @@ class App:
     def _flow_tick(self, world: World | None, now: float, goals: list[str]) -> None:
         f, t = self.flow, self.test
         before = f.phase
+        if f.phase == "paused":       # a Get up / Ready running for a playing robot holds the pause auto-end clock
+            if any((self.ops.get(rid) or {}).get("running") for rid in f.cfg):
+                f.hold_pause(now)
+            else:
+                f.pause_held = False
         for ev in f.update(now, self._dt, world, self.debug, goals, self.params, out=self._out_of_kickoff(world, now)):
             if ev.startswith("goal:"):
                 team = ev[5:]
@@ -1405,6 +1416,13 @@ class App:
                     b.reset()
                 self.coach.reset()
                 self.ticker.clear()
+            elif ev == "pause_timeout":   # nobody resumed: end it like End match (never moves a robot)
+                why = f"ended after {self._pause_end_words()} pause"
+                self.say(f"match {why} ({f.pause_why}) at {f.score['blue']}-{f.score['red']}", ended_why=why)
+                self.ticker.add(None, None, f"Match {why}  {f.score['blue']}-{f.score['red']}", "goal")
+                self._finish("ended", score=dict(f.score), touches=f.touches, goals=f.goals, ended_why=why,
+                             pause_why=f.pause_why, time_s=round(now - t["t0"], 1))
+                return
             elif ev == "full_time":
                 self.ticker.add(None, None, f"Full time  {f.score['blue']}-{f.score['red']}", "goal")
                 self._finish("full_time", score=dict(f.score), touches=f.touches, goals=f.goals,
@@ -1575,7 +1593,8 @@ class App:
                                          "error": self.recorder.error})
             self.recorder = None
         if self.flow is not None:
-            self.last_match = {**self.flow.json(time.monotonic(), self.params), "result": result}
+            self.last_match = {**self.flow.json(time.monotonic(), self.params), "result": result,
+                               "ended_why": summary.get("ended_why")}
             self.flow = None
         if self.warm is not None:
             if t and t.get("name") == "warmup" and "recentres" not in summary:
@@ -1693,7 +1712,7 @@ class App:
             ok = f.force_start(now)
             return {"ok": True, "phase": f.phase} if ok else {"ok": False, "error": f"not waiting (phase {f.phase})"}
         if a == "pause":              # strict: pausing twice is refused (resume is its own action)
-            if f.pause(now):
+            if f.pause(now, "Paused by the operator (P)"):
                 if self.link:
                     self.link.stop_all()      # zero now; the next tick holds it (hard stop per robot)
                 return {"ok": True, "phase": f.phase}
@@ -1911,12 +1930,15 @@ class App:
         with self.lock:
             self.teleop.clear()
             self.prev.clear()
-            if self._pause_match("STOP"):
+            if self._pause_match("STOP (Space)"):
                 return {"ok": True, "paused": True}
             if self.test:
                 self._finish("stopped")
             self.mode = "idle"
         return {"ok": True}
+
+    def _pause_end_words(self) -> str:
+        return _dur(self.params.get("pause_end_s", FLOW_DEFAULTS["pause_end_s"]))
 
     def _pause_match(self, why: str) -> bool:
         """A running show-flow match pauses (every robot holds zero, the score is kept; Resume = countdown, End
@@ -1925,8 +1947,11 @@ class App:
         if f is None or self.mode != "match" or not (self.test or {}).get("flow") or f.phase == "full_time":
             return False
         if f.phase != "paused":
-            f.pause(time.monotonic())
-            self.say(f"{why}: match paused at {f.score['blue']}-{f.score['red']} (Resume = countdown, End match ends it)")
+            f.pause(time.monotonic(), why)
+            self.say(f"{why}: match paused at {f.score['blue']}-{f.score['red']} (Resume = Get up robots, then P;"
+                     f" End match = E; ends by itself after {self._pause_end_words()} paused)")
+        elif why.startswith("E-STOP"):
+            f.pause_why = why          # an E-STOP while already paused: the prompt says the robots are down
         return True
 
     def estop(self, robot: str | None = None) -> dict:
@@ -1941,7 +1966,8 @@ class App:
             whole = len(targets) == len(active)
             # E-STOP all during a match pauses it like Space (score kept, operator Nov 28); the robots stay latched
             # until Get up / Ready, then Resume. Any other test ends.
-            if self.test and (whole or self.test.get("robot") in targets) and not (whole and self._pause_match("E-STOP")):
+            if self.test and (whole or self.test.get("robot") in targets) and not (whole and self._pause_match(
+                    "E-STOP: " + ", ".join(t.upper() for t in targets))):
                 self._finish("estop", estop=targets)
             if whole:
                 self.teleop.clear()
