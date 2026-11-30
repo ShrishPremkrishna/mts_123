@@ -59,10 +59,14 @@ TUNE = {
     "pose_stale_s": 1.0, "ball_stale_s": 1.0, "other_stale_s": 1.5, "ball_lead_max_s": 0.4,
     "blind_max_m": 1.0,     # own tag hidden: stop once the dead-reckoned walk since the last fix is this long (m)
     "accel_vy": 0.5, "fast_yaw_vx": 0.5,            # fast_yaw_bias_deg applies above this commanded vx
+    # sideways speed given up while turning (shape): no vy at |wz| >= vy_wz_full rad/s. Nov 30 floor: the keeper
+    # rolled over 1 s after guard took over 40-75 deg off its heading (vy 0.3 + wz 0.65 + a vx reversal)
+    "vy_wz_full": 1.0,
     # the walker clips backward vx at its max_vx_backward 0.3 (Nov 27 keeper: -0.75 commanded walked ~0.21 m/s); a
     # bigger ramp state only delayed reversals. On a robot the app overrides max_vx_back with the stack's reported
     # back cap (fcctl status back_cap: --back-cap, else 0.3; app._with_back_cap). Keeper on its line (guard): vx accel (and braking) limit
-    "max_vx_back": 0.3, "gk_accel_vx": 2.5,
+    # (2.5 -> 2.2 Nov 30: gentler shuffle reversals for ~0.5 pt of gallery saves; notes/brain.md)
+    "max_vx_back": 0.3, "gk_accel_vx": 2.2,
     # steering gains (rad/s per rad, m/s per m) and the walker's gait switch: forward commands avoid (gait_lo, gait_hi)
     "k_turn": 1.0, "k_vy": 1.5, "gait_lo": 0.45, "gait_hi": 0.60, "gait_hold_s": 0.5,
     # near the ball: closing speed capped from max_vx at contact_slow_m (surface gap) down to contact_vx at touch
@@ -74,7 +78,7 @@ TUNE = {
     "goalie_dist": 0.25, "goalie_margin": 0.05, "goalie_reach": 0.35, "k_goalie": 6.0, "goalie_vmax": 0.75,
     "return_vx": 0.75, "return_back_vx": 0.25,
     "clear_depth": 0.55, "clear_width_extra": 0.25, "clear_max_speed": 0.25,
-    "gk_shuffle_m": 0.06, "gk_shuffle_hz": 0.7, "gk_edge_m": 0.15, "gk_far_m": 2.2, "gk_near_m": 1.0, "gk_tgoal_s": 2.5,
+    "gk_shuffle_m": 0.06, "gk_shuffle_hz": 0.4, "gk_edge_m": 0.15, "gk_far_m": 2.2, "gk_near_m": 1.0, "gk_tgoal_s": 2.5,
     "gk_asym_m": 0.15,     # pre-shot keeper offset toward its slow (backward) side, m (_gk_target)
     # stuck: forward command but < stuck_dist progress for stuck_s -> reverse for unstick_s
     "stuck_s": 2.5, "stuck_dist": 0.06, "unstick_s": 1.0, "unstick_vx": 0.15,
@@ -136,7 +140,8 @@ def to_body(pose: Pose, wx: float, wy: float) -> tuple[float, float]:
 
 def shape(cmd: Cmd, prev: Cmd, dt: float, params: dict) -> Cmd:
     """The one output shaper: clamp to max_vx/vy/wz (backward vx also to max_vx_back), then rate-limit each axis from `prev` (accel_vx/vy/wz per
-    second; vx and wz toward zero at decel_vx / decel_wz if set). An all-zero command is a stop and passes at once.
+    second; vx and wz toward zero at decel_vx / decel_wz if set). Sideways speed shrinks while turning: |vy| <=
+    max_vy * (1 - |wz| / vy_wz_full) (the shaped wz; vy gives way at once). An all-zero command is a stop and passes at once.
     The caller keeps the returned Cmd as the next `prev`."""
     if cmd.vx == 0.0 and cmd.vy == 0.0 and cmd.wz == 0.0:
         return cmd
@@ -148,10 +153,12 @@ def shape(cmd: Cmd, prev: Cmd, dt: float, params: dict) -> Cmd:
     if q("decel_wz") > 0 and prev.wz * (cmd.wz - prev.wz) < 0:
         aw = q("decel_wz") * dt
     vx = clamp(cmd.vx, -min(q("max_vx"), q("max_vx_back")), q("max_vx"))
-    vy = clamp(cmd.vy, -q("max_vy"), q("max_vy"))
     wz = clamp(cmd.wz, -q("max_wz"), q("max_wz"))
-    return Cmd(prev.vx + clamp(vx - prev.vx, -ax, ax), prev.vy + clamp(vy - prev.vy, -ay, ay),
-               prev.wz + clamp(wz - prev.wz, -aw, aw), cmd.tag)
+    wz = prev.wz + clamp(wz - prev.wz, -aw, aw)
+    vym = q("max_vy") * clamp(1.0 - abs(wz) / max(1e-6, q("vy_wz_full")), 0.0, 1.0)  # turning: less sideways
+    vy = clamp(cmd.vy, -q("max_vy"), q("max_vy"))
+    vy = clamp(prev.vy + clamp(vy - prev.vy, -ay, ay), -vym, vym)
+    return Cmd(prev.vx + clamp(vx - prev.vx, -ax, ax), vy, wz, cmd.tag)
 
 
 # ---- tilt throttle (laptop side, from the bridge acks' IMU tilt) ----------------------------------------------

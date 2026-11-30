@@ -263,6 +263,34 @@ def test_goalie_ramps_faster_on_its_line():
     assert fast[-1][0].vx > slow[-1][0].vx + 0.1 and abs(slow[-1][0].vx - 5 * q["accel_vx"] / 30) < 1e-6
 
 
+def test_shape_gives_up_sideways_speed_while_turning():
+    q = {**P, "max_vy": 0.3, "accel_vy": 0.5, "max_wz": 2.0, "accel_wz": 4.0, "vy_wz_full": 1.0}
+    c = shape(Cmd(0.0, 0.3, 0.6), Cmd(0.0, 0.3, 0.6), 1 / 30, q)
+    assert abs(c.vy - 0.3 * (1 - 0.6)) < 1e-9 and c.wz == 0.6  # vy gives way at once, the turn is kept
+    assert shape(Cmd(0.0, -0.3, 1.5), Cmd(0.0, -0.3, 1.2), 1 / 30, q).vy == 0.0  # past vy_wz_full: no sideways
+    assert abs(shape(Cmd(0.0, 0.3, 0.0), Cmd(), 0.1, q).vy - 0.05) < 1e-9  # not turning: the usual accel_vy ramp
+    c = shape(Cmd(0.0, 0.3, 1.0), Cmd(0.0, 0.0, 0.0), 0.1, q)  # the cap uses the shaped (ramping) wz
+    assert abs(c.wz - 0.4) < 1e-9 and abs(c.vy - 0.05) < 1e-9
+    d = {**P, "max_vy": 0.3, "max_wz": 2.0}   # TUNE default
+    c = shape(Cmd(0.0, 0.3, 0.65), Cmd(0.0, 0.3, 0.65), 1 / 30, d)
+    assert abs(c.vy) <= 0.3 * max(0.0, 1 - 0.65 / TUNE["vy_wz_full"]) + 1e-9 and abs(c.vy) < 0.2
+
+
+def test_keeper_entering_guard_off_heading_turns_before_strafing():
+    """Nov 30 floor fall: guard took over 40-75 deg off the sideways heading and 5-20 cm off the line; it commanded
+    vy 0.3 (depth correction) + wz 0.65-1.1 (heading) together. The shaped output keeps them apart (without the cap
+    this case reaches vy -0.3 at wz -0.79)."""
+    gx = -WF.length / 2 + FAST["goalie_dist"]
+    q = {**FAST, "role_mode": "defend", "max_vy": 0.3, "max_wz": 2.0, "accel_wz": 4.0}
+    w = lambda t: world(t, (gx + 0.05, -0.2, math.pi / 2 + math.radians(60)), (gx + 1.2, 0.3))  # noqa: E731
+    out = run(Brain(BLUE, WF), w, 30, q)
+    assert all(d["phase"] == "guard" for _, d in out)
+    assert max(abs(c.wz) for c, _ in out) > 0.5  # it does turn
+    for c, _ in out:
+        assert abs(c.vy) <= 0.3 * max(0.0, 1 - abs(c.wz) / TUNE["vy_wz_full"]) + 1e-9
+        assert not (abs(c.vy) >= 0.2 and abs(c.wz) >= 0.3)
+
+
 def mworld(t, me, ball, bv=(0.0, 0.0)):
     """One robot (blue) and a ball with a velocity."""
     return World(t, Ball(ball[0], ball[1], bv[0], bv[1], t), {"blue": RobotObs("blue", Pose(*me), t)})

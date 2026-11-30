@@ -423,7 +423,7 @@ slower median (attack_solo balls start up to 0.25 m from a fence, so some are wa
 Owner floor feedback (fenced 3.36 x 2.70 m): keeper should look alive; no stop-and-go (floor mean ~0.3 m/s); faster;
 look smart (long shots). New knobs default 0 (brain.py module doc, "Demo round"); tests cover them.
 
-- **Keeper (`gk_track`, in dribble + vs-human)**: middle of the mouth on the guard line, +-6 cm shuffle at 0.7 Hz
+- **Keeper (`gk_track`, in dribble + vs-human)**: middle of the mouth on the guard line, +-6 cm shuffle at 0.7 Hz (0.4 Hz since Nov 30)
   (feed-forward, sideways body = forward/back walking, the gait's best axis), shifted toward the ball's y / predicted
   crossing with a weight 0 at 2.2 m -> 1 at 1.0 m from the goal centre, or time-to-line 2.5 -> 0.8 s; clamp mouth
   less 0.15 m. Ball-only. vs-human release rules unchanged. Facing style (vy) saves less (94 vs 100%): not used.
@@ -582,3 +582,42 @@ early nudges break up balls about to be played); 2 s ~ 3 s. No gain (within nois
 `wall_ball_m` 0 / 0.2 / 0.45 (0.45: 0.95), `dribble_shot_m` 1.5, `dribble_close` 0.8, `goalie_dist` 0.5,
 `goalie_vmax` 0.4, Coach aim toward the centre. `jockey_m` 1.2: floor +0.3 but app 0.96, and worse with only the
 field or only the errors changed: not robust.
+
+### Keeper fall: sideways + turn on guard entry, harsh shuffle reversals (2026-11-30, floor log + sim)
+
+Floor (`runs/20261130T223601Z-match`, first 2-robot match, field 2.30 x 1.40): red rolled over sideways in guard
+(tilt > 25 deg from ~76.2 s, 121 deg at 76.7 s). Every guard tick with |vy| >= 0.2 and |wz| >= 0.3 came in the first
+second after guard took over (from `jockey` at 61.1 and 75.4 s, from `dr_chase` at 73.2 s) with the body 20-75 deg off
+its sideways heading and 4-28 cm off the line in depth. Guard drives all three axes at once: depth error x `k_goalie`
+6 is body vy (saturates at 5 cm), heading error is wz, the mouth target is vx. Before the fall: vy -0.3 + wz -0.4..-0.66
++ vx +0.15..0.39 for 0.8 s, then (tag hidden 0.3-0.9 s, dead-reckoned) vx swung +0.39 -> -0.3 in 0.33 s at
+`gk_accel_vx` 2.5. accel_vy 0.5 also kept vy saturated after the depth error was gone. Red 39 vx reversals/min (blue
+17): red was keeper 27 % of play and the +-6 cm shuffle at 0.7 Hz reverses vx ~80 times per guard-minute.
+
+Changes (TUNE): **`vy_wz_full` 1.0** (shape, every command: |vy| <= max_vy (1 - |wz| / 1.0), from the shaped wz; vy
+gives way at once, so the keeper turns first, then strafes), **`gk_accel_vx` 2.5 -> 2.2**, **`gk_shuffle_hz` 0.7 -> 0.4**.
+Metrics: combo = ticks with |vy| >= 0.2 and |wz| >= 0.3; harsh = vx sign change with a > 0.4 m/s swing within 0.25 s.
+
+Gallery (as above, 4000 paired shots; base / floor field / corner shots), `vy_wz_full` 1.0 in all rows but the first:
+
+| row | saves | guard combo | vx rev / guard-min | harsh / guard-min |
+|---|---|---|---|---|
+| before (2.5, 0.7 Hz, no vy cap) | 91.8 / 96.7 / 86.2 % | 2.7 % | 58.2 | 30.5 |
+| gk_accel_vx 1.2 (no boost) | 88.8 / 94.6 / 82.7 | 0.2 | 46.3 | 13.0 |
+| 1.6 | 89.7 / 95.4 / 84.0 | 0.2 | 50.9 | 20.4 |
+| 1.8 | 90.3 / 95.4 / 84.5 | 0.2 | 52.3 | 24.5 |
+| 2.0 | 90.5 / 95.5 / 84.3 | 0.2 | 54.3 | 25.9 |
+| 2.2 | 90.6 / 96.0 / 85.0 | 0.2 | 55.7 | 28.2 |
+| 2.5 | 91.8 / 96.7 / 86.2 | 0.2 | 58.2 | 30.6 |
+| **2.2 + shuffle 0.4 Hz (kept)** | 91.2 / 96.5 / 85.5 | 0.2 | 50.3 | 24.1 |
+| 2.5 + shuffle 0.4 Hz | 92.0 / - / 86.0 | 0.2 | 53.3 | 26.5 |
+
+The vy cap costs no saves (the gallery keeper starts on its heading). 1.6-2.0 are flat; the benefit comes between 2.0
+and 2.5, half from accel and half from braking (2.0 accel + 2.5 braking 90.8 %, 2.5 + 2.0 braking 90.6 %). The shuffle
+at 0.4 Hz is free (saves +-0) and cuts reversals: 2.2 + 0.4 Hz keeps ~80-90 % of the 1.2 -> 2.5 save gain with 21 %
+fewer harsh reversals than before. Show 1v1 (300 games, app field / Nov 30 field 2.30 x 1.40): goals 1.34 -> 1.28 /
+1.22 -> 1.34 (noise ~0.07-0.1); combo 5.4 -> 0.3 % / 5.8 -> 0.4 % of ticks (guard 10.8 -> 0.9 % on the small field,
+floor red 9.9 %); harsh guard reversals 6.7 -> 5.1 / 50 -> 33 per guard-minute. `vy_wz_full` 1.5 leaves 1.9 % combo
+(dribble chase, jockey). The sim has no tipping, so whether this stops the fall is a floor question. Floor check: red
+in goal, Coach jockey -> goalie switches (it should turn to sideways before sliding sideways), shuffle reads as alive
+at 0.4 Hz, keeper saves vs the Nov 27 78 %. Teleop strafe + turn is capped too (same shaper).
