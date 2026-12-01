@@ -3,6 +3,7 @@ import math
 import time
 
 import pytest
+from pathlib import Path
 
 from fc.core import Ball, Cmd, RobotCfg, World, load_field
 from fc.play import FLOW_DEFAULTS, MatchFlow, Ticker, action_label, banners, health
@@ -153,9 +154,47 @@ def test_recorder_writes_mp4(tmp_path):
     rec.stop()
     rec.thread.join(3)
     assert rec.error is None and rec.frames >= 8 and (tmp_path / "v.mp4").stat().st_size > 1000
+    assert _frames_in(tmp_path / "v.mp4") == rec.frames
+
+
+def _frames_in(path) -> int:
     import cv2
-    cap = cv2.VideoCapture(str(tmp_path / "v.mp4"))
-    assert cap.isOpened() and int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) == rec.frames
+    cap = cv2.VideoCapture(str(path))
+    n = 0
+    while cap.isOpened() and cap.read()[0]:
+        n += 1
+    cap.release()
+    return n
+
+
+def test_recording_survives_the_app_dying_mid_run(tmp_path):
+    """Nov 30: an app restart mid-run left overhead.mp4 without its moov atom (unplayable). Here the process dies
+    by kill -9 (no cleanup at all); the fragmented MP4 (ffmpeg child, own session) is still finished and plays."""
+    pytest.importorskip("cv2")
+    import shutil
+    import signal
+    import subprocess
+    import sys
+    if not shutil.which("ffmpeg"):
+        pytest.skip("ffmpeg not installed (brew install ffmpeg): recordings fall back to mp4v")
+    out = tmp_path / "overhead.mp4"
+    code = ("import sys, time, os, signal, numpy as np\n"
+            "from fc.media import Recorder\n"
+            "f = np.zeros((120, 160, 3), np.uint8)\n"
+            "r = Recorder(sys.argv[1], lambda: (f, 0), fps=10)\n"
+            "time.sleep(2.5)\n"
+            "print(r.kind, r.frames, flush=True)\n"
+            "os.kill(os.getpid(), signal.SIGKILL)\n")
+    p = subprocess.run([sys.executable, "-c", code, str(out)], capture_output=True, text=True, timeout=30,
+                       cwd=str(Path(__file__).resolve().parents[2]))
+    assert p.returncode == -signal.SIGKILL and p.stdout.startswith("fragmented-mp4"), p.stderr
+    written = int(p.stdout.split()[1])
+    for _ in range(100):           # ffmpeg sees EOF on its stdin and finishes the file
+        n = _frames_in(out) if out.exists() else 0
+        if n >= written - 2:
+            break
+        time.sleep(0.1)
+    assert written >= 15 and n >= written - 2, (n, written)
 
 
 def test_camstream_serves_what_camfeed_reads():

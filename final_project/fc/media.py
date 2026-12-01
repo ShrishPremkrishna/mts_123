@@ -8,9 +8,17 @@ loop / HTTP handlers only read the latest result.
 - Recorder(path, grab): writes the overhead camera to an MP4 at a fixed rate. `grab()` returns
   (BGR frame, frame number); the latest frame is repeated when the camera is slower, so video
   time stays real time. Needs OpenCV (only used with the camera source).
+  The file survives the app dying mid-run (Nov 30: an app restart mid-match left overhead.mp4 without
+  its moov atom, unplayable). With ffmpeg on PATH (brew install ffmpeg) it is a FRAGMENTED MP4 written by
+  an ffmpeg child in its own session: a fragment per second is complete on disk, and when the app exits
+  in any way (Ctrl-C, kill -9, os.execv restart) the pipe closes and ffmpeg finishes the file itself.
+  Without ffmpeg it falls back to OpenCV's mp4v writer, which is playable only once close() ran
+  (App.close() finishes the run on Ctrl-C / SIGTERM / restart; a kill -9 still loses that file).
 """
 from __future__ import annotations
 
+import shutil
+import subprocess
 import threading
 import time
 import urllib.request
@@ -74,9 +82,63 @@ class CamFeed:
                 buf = b""
 
 
+def _ffmpeg_codec(ffmpeg: str) -> list[str]:
+    """H.264 when this ffmpeg has libx264 (small, plays everywhere), else its built-in MPEG-4 part 2."""
+    try:
+        enc = subprocess.run([ffmpeg, "-hide_banner", "-encoders"], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        enc = ""
+    if " libx264 " in enc:
+        return ["-c:v", "libx264", "-preset", "veryfast", "-crf", "26", "-pix_fmt", "yuv420p"]
+    return ["-c:v", "mpeg4", "-q:v", "5", "-pix_fmt", "yuv420p"]
+
+
+class _FfmpegWriter:
+    """cv2.VideoWriter look-alike: raw BGR frames into an ffmpeg child that writes a fragmented MP4 (one
+    keyframe + fragment per second). start_new_session: Ctrl-C in the app's terminal does not reach it; it
+    ends when its stdin closes (release(), or the app process dying), and finishes the file then."""
+
+    def __init__(self, ffmpeg: str, path: str, fps: float, size: tuple[int, int]):
+        w, h = size
+        g = max(1, round(fps))
+        cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgr24",
+               "-s", f"{w}x{h}", "-r", f"{fps:g}", "-i", "-", "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2",
+               *_ffmpeg_codec(ffmpeg), "-g", str(g), "-keyint_min", str(g),
+               "-movflags", "+frag_keyframe+empty_moov+default_base_moof", "-f", "mp4", path]
+        self.size = size
+        self.p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                                  start_new_session=True)
+
+    def isOpened(self) -> bool:  # noqa: N802 - cv2 name
+        return self.p.poll() is None
+
+    def write(self, frame) -> None:
+        if (frame.shape[1], frame.shape[0]) != self.size:
+            import cv2
+            frame = cv2.resize(frame, self.size)
+        try:
+            self.p.stdin.write(frame.tobytes())
+        except (BrokenPipeError, ValueError, OSError):
+            err = (self.p.stderr.read() or b"").decode(errors="replace").strip() if self.p.poll() is not None else ""
+            raise RuntimeError(f"ffmpeg stopped: {err[-200:] or 'pipe closed'}") from None
+
+    def release(self) -> None:
+        try:
+            self.p.stdin.close()
+        except OSError:
+            pass
+        try:
+            self.p.wait(timeout=20)
+        except subprocess.TimeoutExpired:
+            self.p.kill()
+
+
 class Recorder:
-    def __init__(self, path, grab, fps: float = 15.0, width: int = 1280):
+    def __init__(self, path, grab, fps: float = 15.0, width: int = 1280, ffmpeg: str | None | bool = True):
         self.path, self.grab, self.fps, self.width = str(path), grab, float(fps), int(width)
+        # ffmpeg=True: from PATH (fragmented MP4, survives a crash); False/None: OpenCV only
+        self.ffmpeg = shutil.which("ffmpeg") if ffmpeg is True else (ffmpeg or None)
+        self.kind = "fragmented-mp4" if self.ffmpeg else "mp4v"
         self.frames = 0
         self.error: str | None = None
         self._stop = False
@@ -86,6 +148,16 @@ class Recorder:
     def stop(self) -> None:
         """Ask the thread to finish the file; returns at once."""
         self._stop = True
+
+    def close(self, timeout: float = 10.0) -> None:
+        """Finish the file and wait for it (app exit)."""
+        self._stop = True
+        self.thread.join(timeout)
+
+    def _open(self, cv2, size):
+        if self.ffmpeg:
+            return _FfmpegWriter(self.ffmpeg, self.path, self.fps, size)
+        return cv2.VideoWriter(self.path, cv2.VideoWriter_fourcc(*"mp4v"), self.fps, size)
 
     def _run(self) -> None:
         try:
@@ -106,10 +178,9 @@ class Recorder:
                     last = frame
                 if last is not None:
                     if writer is None:
-                        size = (last.shape[1], last.shape[0])
-                        writer = cv2.VideoWriter(self.path, cv2.VideoWriter_fourcc(*"mp4v"), self.fps, size)
+                        writer = self._open(cv2, (last.shape[1], last.shape[0]))
                         if not writer.isOpened():
-                            self.error, writer = "VideoWriter did not open", None
+                            self.error, writer = f"{self.kind} writer did not open", None
                             return
                     # one write per tick missed so far (capped): video time stays real time
                     now = time.monotonic()

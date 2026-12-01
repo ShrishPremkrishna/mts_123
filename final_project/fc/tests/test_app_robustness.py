@@ -655,3 +655,26 @@ def test_link_drop_is_a_hard_stop_and_motion_restarts_from_zero(tmp_path):
         assert app._link_gate("blue", time.monotonic()) is None and app._link_gate("red", time.monotonic()) is None
     finally:
         app.close()
+
+
+# ---- Nov 30: overhead.mp4 unplayable after an app restart mid-run ------------------------------------------------
+def test_close_mid_run_finishes_summary_and_video(running):
+    """App.close() (Ctrl-C, SIGTERM via main(), the mode-switch restart) ends a running match: summary.json is
+    written and the video is finished and plays."""
+    import cv2
+    import numpy as np
+    from pathlib import Path
+    from fc.media import Recorder
+    app = running
+    assert app.action({"action": "play_here"})["ok"]
+    run_dir = Path(app.test["run_dir"])
+    frame = np.zeros((120, 160, 3), np.uint8)
+    rec = app.recorder = Recorder(run_dir / "overhead.mp4", lambda: (frame, 0), fps=10)
+    assert wait(lambda: rec.frames >= 5, 3)
+    app.close()
+    assert not rec.thread.is_alive()
+    summ = json.loads((run_dir / "summary.json").read_text())
+    assert summ["result"] == "aborted" and summ["ended_why"] == "app closed" and summ["video"]["frames"] >= 5
+    cap = cv2.VideoCapture(str(run_dir / "overhead.mp4"))
+    assert cap.isOpened() and cap.read()[0]
+    cap.release()

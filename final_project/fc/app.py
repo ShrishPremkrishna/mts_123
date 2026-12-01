@@ -17,6 +17,7 @@ import math
 import os
 import re
 import shlex
+import signal
 import subprocess
 import sys
 import threading
@@ -681,6 +682,7 @@ class App:
         self.cams = {r.id: CamFeed(r.cam_url) for r in self.active
                      if real and r.cam_url and CAM_URL_RE.fullmatch(r.cam_url) and (r.host or self.udp_hosts.get(r.id))}
         self.recorder: Recorder | None = None
+        self._finishing: threading.Thread | None = None   # the last run's summary writer (close() waits for it)
         self._stop = False
         self.say(f"started: source={source}, robots={[r.id for r in self.active]}"
                  + (f" ({', '.join(self.skipped)} not active: no host in robots.json; --robots to add)" if self.skipped else "")
@@ -1598,7 +1600,7 @@ class App:
         if self.recorder:
             self.recorder.stop()
             summary.setdefault("video", {"file": "overhead.mp4", "frames": self.recorder.frames,
-                                         "error": self.recorder.error})
+                                         "format": self.recorder.kind, "error": self.recorder.error})
             self.recorder = None
         if self.flow is not None:
             self.last_match = {**self.flow.json(time.monotonic(), self.params), "result": result,
@@ -1629,7 +1631,8 @@ class App:
         self.events.append({"t": time.strftime("%H:%M:%S"), "msg": f"end {t['name']}: {result}"})
         if run:
             run.event({"ev": f"end {result}"})
-            threading.Thread(target=run.finish, args=(summary,), daemon=True).start()
+            self._finishing = threading.Thread(target=run.finish, args=(summary,), daemon=True)
+            self._finishing.start()
 
     # ---- commands from the UI ------------------------------------------------------
     def action(self, body: dict) -> dict:
@@ -2673,7 +2676,18 @@ class App:
         self.restart_hook(source, preset)
 
     def close(self) -> None:
+        rec = self.recorder      # before stop(): ending a run hands the recorder off
         self.stop()
+        with self.lock:
+            if self.test is not None:   # a run in progress (Ctrl-C / SIGTERM / restart): summary + video finished
+                try:
+                    self._finish("aborted", ended_why="app closed")
+                except Exception as e:  # noqa: BLE001 - closing must go on
+                    print(f"close: finishing the run failed: {e}", flush=True)
+        if rec is not None:
+            rec.close()        # waits for the file to be finished (ffmpeg: also when this process dies)
+        if self._finishing is not None:
+            self._finishing.join(5)   # summary.json of the run just ended
         self._stop = True
         for c in self.cams.values():
             c.close()
@@ -2863,6 +2877,9 @@ def main(argv=None) -> None:
     srv = serve(app, a.host, a.port)
     print(f"Pupper FC v1: http://{a.host}:{a.port}/   source {a.source}, robots {','.join(r.id for r in app.active)},"
           f" preset {app.preset_name or 'base (none)'}   Ctrl-C to quit", flush=True)
+    def _term(*_a):            # kill / SIGTERM: the same clean exit as Ctrl-C (run summary + video finished)
+        raise KeyboardInterrupt
+    signal.signal(signal.SIGTERM, _term)
     try:
         while True:
             time.sleep(1)
