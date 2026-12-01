@@ -80,6 +80,13 @@ only), tag board + `robotcal red`, dead-man (needs the camera), step tests, the 
   Nov 30: Play shows a PAUSED prompt (why: "E-STOP: BLUE, RED"; Resume = Get up then P; End match = E) and a pause
   nobody resumes ends the match after `pause_end_s` (180 s; the clock waits while a Get up / Ready runs): summary and
   video closed, end card "Ended after 3 min pause". **device-free** (tests) + **sim** (clicked through); not yet on the floor.
+  Nov 30 (later): **the app follows fcctl status**. A robot-set latch (fallen, legs off, IMU) clears when a status asked
+  after it says stack off (reboot / battery swap: card offers Home) or standing unlatched; a successful Home clears any
+  earlier latch (fcctl re-arms there too); an operator press needs Home / Ready / Get up. Legs off (status `homed`)
+  while the app expected standing = **down** (robot latch "legs off": zero, out of play, one big Get up, G works; the
+  walker's own tilt cutoff gave no e-stop before, so G did nothing). A real robot that is e-stopped / link-less with a
+  stale phase, or whose tilt throttle switched, gets a background `fcctl status`. Cards update in place (`kit.morph`):
+  clicks no longer lost to the 10 Hz re-render. **device-free** (tests) + **dry-run** (clicked); not yet on a robot.
 - **Goals per game**: show-flow sim 1v1 at 1.0 gives ~1.0 goals per 90 s (7/25 games reach 2; target ≥ 2). Corner traps
   are the main loss; `aggression` 1.0 scores more but bumps harder (needs the floor anti-ram check first).
 - **Clone script**: `fc/robot/provision/clone_live.sh` (15db04f; guards + dry-run tested, erase/copy steps not yet run from the repo copy).

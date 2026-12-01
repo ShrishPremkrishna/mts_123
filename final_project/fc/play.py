@@ -1160,7 +1160,7 @@ def setup_card(st: dict, phase: str | None, op: dict | None, rid: str = "robot",
         ready.update(on=True, label="Re-arm", ask=st["ask"])
         primary = "ready"
     elif step == "getup" or (step == "check" and estopped and phase in READY_PHASES):
-        say = f"{n} E-STOPPED: ON ITS FEET OR BELLY, THEN GET UP"
+        say = f"{n} IS DOWN: SET IT ON ITS BELLY OR FEET, THEN PRESS GET UP"
         home["why"], ready["why"] = homed_why, "e-stopped: Get up (no homing)"
         alt, primary = {"op": "robot.getup", "label": "Get up", "ask": st["ask"] or GETUP_ASK}, "alt"
     elif step == "stand" or (step == "check" and phase == "homed"):

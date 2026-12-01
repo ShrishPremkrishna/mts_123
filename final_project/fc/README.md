@@ -149,10 +149,14 @@ E-STOP (Esc or the striped key-bar prompt = all robots; the robot card button = 
 burst of 5 `"estop": true` packets 20 ms apart (SPEC v1.1), then one e-stop packet per tick until an ack reports
 `estopped` (at most 3 s). The bridge does the R3 action (legs off, damped drop) and latches. The app latches too
 (`state.estop`): zero commands to that robot, its test ends `estop`/`estopped`, new tests are refused, the light
-and a pitch banner say `E-STOPPED · re-arm = Get up`. Nothing clears it by itself: only a Get up / Ready on that robot that
-ends in phase `ready` and started after the e-stop (sim: "clear (sim)" stands in for Ready). An ack with
-`estopped: true` that the operator did not cause (fallen-robot cutoff, another laptop) latches it the same way
-("E-STOPPED by the robot"). No confirming ack within 3 s: "E-STOP NOT CONFIRMED by the robot: use R3".
+and a pitch banner say `E-STOPPED · re-arm = Get up`. Never by time or acks: a Get up / Ready on that robot that
+ends in phase `ready`, or a Home that ends `homed` (fcctl re-arms there too), and started after the e-stop clears it
+(sim: "clear (sim)" stands in for Ready). An ack with `estopped: true` that the operator did not cause (fallen-robot
+cutoff, another laptop) latches it the same way ("E-STOPPED by the robot"), and so does an fcctl status saying the
+legs are off (`homed`) while the app expected it standing ("legs off": the walker's own tilt cutoff, R3). A robot
+latch also ends on an fcctl status asked after it that says stack `off` (reboot, battery swap: Home next) or standing
+unlatched with acks that agree. A real robot that is e-stopped or link-less with a stale phase, or that tipped, gets a
+background `fcctl status` so the card follows it. No confirming ack within 3 s: "E-STOP NOT CONFIRMED by the robot: use R3".
 A `down` that exits 1 ("still standing", lie-down not confirmed) turns the light and a banner red: "use R3 or
 support the robot". The app never passes `--force`.
 

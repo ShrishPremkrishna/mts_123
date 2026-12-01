@@ -84,7 +84,10 @@ export function robotCard(s, r, ops, opt = {}) {
       "aria-disabled": String(!b.on || mine), title: b.on ? extraTitle : b.why, onclick: () => setupPress(ops, r, which) },
     mine && su.primary === which ? "Checking…" : b.label);
   const why = !su.primary || su.primary === "alt" ? null : su.primary === "home" ? su.ready.why : null;
-  const running = su.done >= 1 && !su.busy;                       // the stack runs: lie-downs apply
+  // down (e-stopped / fallen, stack running): ONE big Get up in place of Home / Ready, no lie-downs (it is already
+  // down; stack off would mean Home on the stand)
+  const getup = real && !su.busy && su.alt && su.alt.op === "robot.getup";
+  const running = su.done >= 1 && !su.busy && !es;                // the stack runs and it is up: lie-downs apply
   return h("div", { class: "card", "data-team": r.team },
     h("div", { class: "card-head" }, h("span", { class: "display" }, NAME(r.id)), r.host ? h("span", { class: "chip" }, r.host) : null,
       h("i", { class: "light", "data-level": hl.level, title: hl.text })),
@@ -96,12 +99,15 @@ export function robotCard(s, r, ops, opt = {}) {
       h("button", { type: "button", "aria-pressed": String(job === j), onclick: () => ops.run("match.job", { robot: r.id, job: j }) },
         j === "defend" ? "Goalie" : cap(j)))) : null,
     prog != null ? h("div", { class: "meter" }, h("i", { style: { width: prog + "%" } })) : null,
-    real ? h("div", { class: "acts pair" },
+    getup ? h("div", { class: "acts" }, h("button", { class: "btn big", type: "button", "data-tone": mine ? null : "go", "aria-disabled": String(mine),
+        title: "Set it on its belly or feet first: stands it up WITHOUT homing (asks first)", onclick: () => setupPress(ops, r, "alt") },
+      mine ? "Checking…" : su.alt.label))
+    : real ? h("div", { class: "acts pair" },
       named("home", su.home, "Robot ON THE STAND: homes the legs (asks first)"),
       named("ready", su.ready, "Robot ON THE FLOOR: stands up and starts the link (asks first)")) : null,
     real && why ? h("div", { class: "why" }, `Ready: ${why}`) : null,
     h("div", { class: "acts" },
-      real && su.alt ? h("button", { class: "btn", type: "button", "data-tone": su.primary === "alt" && !mine ? "go" : null, "aria-disabled": String(mine),
+      real && su.alt && !getup ? h("button", { class: "btn", type: "button", "data-tone": su.primary === "alt" && !mine ? "go" : null, "aria-disabled": String(mine),
                                      onclick: () => setupPress(ops, r, "alt") }, mine && su.primary === "alt" ? "Checking…" : su.alt.label) : null,
       real && running && ["standing", "ready"].includes(pr.phase) ? btn("Lie down (stay homed)", "robot.down", { robot: r.id, keep_stack: true },
         { title: "Lies down, the stack keeps running: Ready stands it again, no stand needed" }) : null,

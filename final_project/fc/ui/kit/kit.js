@@ -1,6 +1,7 @@
 // Pupper FC UI kit: the pieces every screen shares. No build step, no dependencies.
 //   h()            build DOM declaratively (no innerHTML strings, no escaping bugs)
-//   patch()        replace a node's children only when its render key changed (cheap 10 Hz re-render)
+//   patch()        update a node's children only when its render key changed (cheap 10 Hz re-render); it morphs
+//                  the DOM in place, so a button under the pointer survives a text change and its click lands
 //   pulse()        restart a one-shot animation attribute (role flip, score pop)
 //   createStore()  one /state poller; screens subscribe
 //   createOps()    the operations, from GET /api/ops plus screen-local view actions. Buttons, the key bar and
@@ -9,11 +10,14 @@
 //   createToast(), ask()   one-line feedback, one-question dialog
 "use strict";
 const SVG = new Set(["svg", "path", "circle", "use", "rect", "line", "polyline"]);
+// Handlers live on the element (el.__on) behind one shared listener, so patch() can hand a kept element the newest
+// render's handlers (no stale closures) without re-adding listeners.
+function dispatch(e) { const f = this.__on && this.__on[e.type]; if (f) return f.call(this, e); }
 export function h(tag, props, ...kids) {
   const el = SVG.has(tag) ? document.createElementNS("http://www.w3.org/2000/svg", tag) : document.createElement(tag);
   for (const [k, v] of Object.entries(props || {})) {
     if (v == null || v === false) continue;
-    if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    if (k.startsWith("on")) { (el.__on || (el.__on = {}))[k.slice(2)] = v; el.addEventListener(k.slice(2), dispatch); }
     else if (k === "style" && typeof v === "object") Object.assign(el.style, v);
     else el.setAttribute(k, v === true ? "" : v);
   }
@@ -22,8 +26,36 @@ export function h(tag, props, ...kids) {
 }
 export function patch(el, key, render) {
   if (el.__key === key) return false;
-  el.__key = key; el.replaceChildren(...[render()].flat(Infinity).filter((n) => n != null && n !== false)); return true;
+  el.__key = key; morph(el, [render()].flat(Infinity).filter((n) => n != null && n !== false)); return true;
 }
+// Make el's children look like `kids` (fresh nodes from h()), keeping each existing node that matches (same tag and
+// class, in order; an inserted or removed sibling does not disturb the others): text and attributes are updated,
+// handlers swapped. Replacing the nodes instead (Nov 30) dropped clicks: the cards re-rendered up to 10x a second
+// (camera fps, "last check N s ago", op progress), and a press whose mousedown and mouseup straddle a re-render hits
+// a removed button, so the browser sends no click.
+const sameKind = (o, n) => o.nodeType === n.nodeType && o.nodeName === n.nodeName
+  && (o.nodeType !== 1 || o.getAttribute("class") === n.getAttribute("class"));
+export function morph(el, kids) {
+  const old = [...el.childNodes];
+  let j = 0;
+  for (let n of kids) {
+    if (!n.nodeType) n = document.createTextNode(String(n));
+    let k = j;
+    while (k < old.length && !sameKind(old[k], n)) k++;
+    if (k === old.length) { el.insertBefore(n, old[j] || null); continue; }   // new node: goes before the rest
+    while (j < k) old[j++].remove();                                           // dropped siblings
+    const o = old[j++];
+    if (o.nodeType === 3) { if (o.nodeValue !== n.nodeValue) o.nodeValue = n.nodeValue; continue; }
+    if (o.nodeType !== 1) { el.replaceChild(n, o); continue; }
+    for (const a of [...o.attributes]) if (!n.hasAttribute(a.name)) o.removeAttribute(a.name);
+    for (const a of n.attributes) if (o.getAttribute(a.name) !== a.value) o.setAttribute(a.name, a.value);
+    o.__on = n.__on;
+    for (const t in n.__on || {}) o.addEventListener(t, dispatch);   // the same function: added once
+    morph(o, [...n.childNodes]);
+  }
+  while (j < old.length) old[j++].remove();
+}
+
 export function pulse(el, attr) { if (!el) return; el.removeAttribute(attr); void el.offsetWidth; el.setAttribute(attr, ""); }
 export const keyOf = (nodes) => [nodes].flat(Infinity).filter(Boolean).map((n) => n.outerHTML || String(n)).join("");
 export const NAME = (id) => String(id ?? "").toUpperCase();

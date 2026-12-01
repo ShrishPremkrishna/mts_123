@@ -34,7 +34,7 @@ from .media import CamFeed, Recorder
 from . import ops as OPS
 from .play import (AUTO_AFTER_ROLL, AUTO_RESETS, FLOW_CHOICES, FLOW_DEFAULTS, FLOW_LIMITS, JOBS, RESTART_MODES, AutoPlay,
                    MatchFlow, Ticker, Warmup, action_label, banners, calibration_note, down_failed, estop_view, health, safety_banners,
-                   setup_step)
+                   setup_step, PHASE_FRESH_S)
 from .runlog import RUNS, Metrics, RunLog, list_runs
 from .sim import Sim
 from .sim import SIM_DEFAULTS
@@ -641,6 +641,9 @@ class App:
         # successful Ready on that robot (or estop_clear in sim). Never by time or by acks.
         self.estops: dict[str, dict] = {}
         self.estop_cleared: dict[str, float] = {}
+        self._watch_t: dict[str, float] = {}   # _status_watch: last background fcctl status per robot (monotonic)
+        self._watch_busy: set[str] = set()     # ...and the robots whose background status is in flight
+        self._fall_suspect: dict[str, float] = {}   # tilt held high / back down: check whether the legs went off
         self.rejoin: dict[str, float] = {}   # re-armed robot -> monotonic time its rejoin hold ends (halted until then)
         # No link (no ack within link.CONNECTED_AGE_S) = hard stop for that robot; brain + ramp reset on the drop
         # and again on the return, which holds zero LINK_BACK_HOLD_S. (Was: the brain kept ramping while the robot
@@ -705,7 +708,7 @@ class App:
                     self.robot_op({"robot": r.id, "op": "status"})
 
     def _loop(self) -> None:
-        nxt, last = time.monotonic(), time.monotonic()
+        nxt, last, period = time.monotonic(), time.monotonic(), None
         while not self._stop:
             dt = 1.0 / float(self.params.get("loop_hz", 30))
             t0 = time.monotonic()
@@ -725,8 +728,12 @@ class App:
                     self._throttled("loop2", f"loop error while stopping: {type(e2).__name__}: {e2}")
             t1 = time.monotonic()
             self.loop_stats["tick_ms"] = round((t1 - t0) * 1000, 2)
-            self.loop_stats["hz"] = round(0.9 * self.loop_stats["hz"] + 0.1 / max(t1 - last, 1e-6), 1)
+            # average the interval, then invert: averaging 1/interval let one short catch-up interval after a late
+            # tick (sleep to the absolute deadline) read as 170 Hz
+            period = (t1 - last) if period is None else 0.9 * period + 0.1 * (t1 - last)
+            self.loop_stats["hz"] = round(1.0 / max(period, 1e-6), 1)
             last = t1
+            self._status_watch(t1)
             nxt += dt
             if nxt < t1:
                 self.loop_stats["overruns"] += 1
@@ -923,6 +930,7 @@ class App:
         was = thr.active
         thr.update(now, (st.get("imu") or {}).get("tilt_deg"), st.get("ack_age"))
         if thr.active != was:
+            self._fall_suspect[rid] = now   # it tipped (or flopped back down): fcctl status says whether its legs are off
             self.say(f"TILT on {rid}: IMU {thr.tilt:.0f} deg held: zero translation until it is upright" if thr.active
                      else f"tilt on {rid} back to {thr.tilt:.0f} deg: commands pass again", robot=rid, tilt=thr.tilt)
         return thr
@@ -2283,17 +2291,22 @@ class App:
                 self._refresh_status(rid)
             return
         armed = ok and prog.get("phase") == "ready" and prog.get("ok") is True   # the dry-run pretend robot says so too
-        if armed:
+        # Home (ready from stack off, homes on the stand) is a confirmed ready --confirm: the Pi clears its latch
+        # (run/estop.json) before homing, so the app's latch from before the op ends too. Next step: Ready.
+        homed = (ok and state["op"] == "ready" and prog.get("phase") == "homed" and prog.get("ok") is True
+                 and prog.get("done") is True)
+        if armed or homed:
             with self.lock:
                 e = self.estops.get(rid)
                 if e is not None and e["t"] < state["t0"]:
                     self.estops.pop(rid)
                     self.estop_cleared[rid] = time.monotonic()
-                    self.say(f"E-STOP on {rid} cleared: {self._op_word(state['op'])} re-armed it", robot=rid)
+                    self.say(f"E-STOP on {rid} cleared: {'Home' if homed else self._op_word(state['op'])} re-armed it", robot=rid)
                     self._rejoin_hold(rid)
                 elif e is not None:
                     self.say(f"E-STOP on {rid} was pressed during {self._op_word(state['op'])}: still latched, "
                              f"press {self._op_word(state['op'])} again", robot=rid)
+        if armed:
             if state.get("pov"):
                 self._pov_start(rid)
             if not self.dry_run_ops:
@@ -2339,11 +2352,90 @@ class App:
         else:
             self.say(f"robot {rid}: POV feed not started (rc {p.returncode}): {out[-200:]}")
 
+    STATUS_WATCH_S = 15.0   # background fcctl status at most this often per robot for a stale phase (_status_watch)
+    FALL_CHECK_S = (1.0, 5.0, 60.0)   # tilt suspicion: settle, retry every, give up after (s)
+    LEGS_UP_PHASES = ("standing", "ready")   # fcctl phases with the walker's legs on
+
+    def _status_watch(self, now: float) -> None:
+        """Keep the card true to the robot when nobody re-checks it. A real robot gets a read-only fcctl status in
+        its own thread (never two at once, never while one of its ops runs) when
+          - it is e-stopped or has no link and its fcctl phase is older than PHASE_FRESH_S (every STATUS_WATCH_S):
+            Nov 30, blue fell, was rebooted with its stack off, and the card kept a 200 s old phase "ready" (Get up
+            offered, Home disabled) until an app restart;
+          - its tilt throttle switched (tipped, or flopped back) since its last phase: the walker's own tilt cutoff
+            turns the legs off without any e-stop the app could see (Nov 30, blue limp on its belly, G did nothing)."""
+        if self.source != "camera" or self.dry_run_ops:
+            return
+        settle, every, give_up = self.FALL_CHECK_S
+        for r in self.active:
+            rid = r.id
+            if not r.host or rid in self._watch_busy or (self.ops.get(rid) or {}).get("running"):
+                continue
+            since = now - self._watch_t.get(rid, -math.inf)
+            age = self.phase_age(rid, now)
+            stale = (rid in self.estops or rid in self.link_lost) and (age is None or age > PHASE_FRESH_S)
+            sus, pt = self._fall_suspect.get(rid), self.robot_phase_t.get(rid)
+            if sus is not None and (now - sus > give_up or (pt is not None and pt > sus) or rid in self.estops):
+                self._fall_suspect.pop(rid, None)
+                sus = None
+            suspect = sus is not None and now - sus >= settle
+            if not ((stale and since >= self.STATUS_WATCH_S) or (suspect and since >= every)):
+                continue
+            self._watch_t[rid] = now
+            self._watch_busy.add(rid)
+
+            def run(rid=rid):
+                try:
+                    self._refresh_status(rid)
+                finally:
+                    self._watch_busy.discard(rid)
+            threading.Thread(target=run, daemon=True, name=f"fc-status-{rid}").start()
+
+    def _status_truth(self, rid: str, st: dict, t_asked: float, prev: str | None = None,
+                      prev_t: float | None = None, own: dict | None = None) -> None:
+        """A fcctl status asked at t_asked is robot evidence for the app's e-stop latch (caller does not hold the
+        lock). prev / prev_t: the phase the app expected (and when it learned it) before this status.
+          - Legs off while the app expected them on (prev standing / ready, now phase homed = lying / limp; the
+            walker's own tilt cutoff, R3, a fall): the robot is DOWN. Latched by "robot" (reason "legs off"): zero
+            commands, out of play, the card and G offer Get up.
+          - A latch the ROBOT set (fallen cutoff, IMU fault, legs off, another laptop) ends when its stack is off
+            (phase off: reboot / battery swap / stack stopped; only a confirmed Home, then Ready, brings it back) or
+            it stands unlatched again (estopped false with the legs on, and its acks agree).
+        Never on older evidence (asked before the latch or before the expectation), never while one of its ops runs,
+        and never an operator press: that one needs a successful Home / Ready / Get up started after it. own: the
+        status op this result belongs to (still marked running)."""
+        with self.lock:
+            ph = st.get("phase")
+            cur = self.ops.get(rid)
+            if cur is not None and cur is not own and cur.get("running"):
+                return
+            e = self.estops.get(rid)
+            if e is None:
+                if prev in self.LEGS_UP_PHASES and ph == "homed" and prev_t is not None and prev_t < t_asked:
+                    self._latch(rid, "robot", confirmed=True, reason="legs off")
+                    self.say(f"{rid} is DOWN: fcctl status says its legs are off (walker tilt cutoff or R3). Set it on "
+                             "its belly or feet, then Get up", robot=rid, phase=ph, was=prev)
+                return
+            if e["by"] != "robot" or t_asked <= e["t"]:
+                return
+            lk = self._lstat.get(rid) or {}
+            if lk.get("connected") and lk.get("estopped") is True:
+                return     # its acks still say latched: the robot is the authority, keep it
+            off = ph == "off"
+            if not off and not (st.get("estopped") is False and ph in self.LEGS_UP_PHASES):
+                return
+            self.estops.pop(rid)
+            self.estop_cleared[rid] = time.monotonic()
+            self.say(f"E-STOP on {rid} cleared: fcctl status says " + ("stack off (rebooted or stopped): Home it on the stand"
+                     if off else "standing, not latched"), robot=rid, estop=e, phase=ph)
+            self._rejoin_hold(rid)
+
     def _refresh_status(self, rid: str) -> None:
         """fcctl status into robot_status without touching the op shown on the cards."""
         host = self.cfg[rid].host
         if not host or not HOST_RE.fullmatch(host) or host.startswith("-"):
             return
+        t_asked = time.monotonic()
         cmd = ["ssh", *SSH_OPTS, "--", host, "bash ~/fc-v1/robot/fcctl.sh status"]
         try:
             p = subprocess.run(cmd, capture_output=True, text=True, timeout=60, cwd=FINAL_PROJECT)
@@ -2355,9 +2447,11 @@ class App:
             except ValueError:
                 continue
             if isinstance(st, dict):
+                prev, prev_t = self.robot_phase.get(rid), self.robot_phase_t.get(rid)
                 self.robot_status[rid] = st
                 if isinstance(st.get("phase"), str):
                     self._set_phase(rid, st["phase"])
+                self._status_truth(rid, st, t_asked, prev, prev_t)
             break
 
     def _run_op(self, rid: str, state: dict, cmd: list[str], timeout: float) -> None:
@@ -2368,18 +2462,26 @@ class App:
             state["out"], state["rc"] = f"timeout after {timeout}s\n{(e.stdout or '')}"[-4000:], -1
         except OSError as e:
             state["out"], state["rc"] = str(e), -1
-        state["running"] = False
+        if state["op"] != "status":
+            state["running"] = False
         if state["op"] in ("stop", "bridge_start", "bridge_stop") and not self.dry_run_ops:
             self._set_phase(rid, None)        # changed on the Pi: unknown until the next status
-        if state["op"] == "status":
-            for line in reversed(state["out"].strip().splitlines()):
-                try:
-                    self.robot_status[rid] = json.loads(line)
-                    if isinstance(self.robot_status[rid].get("phase"), str):
-                        self._set_phase(rid, self.robot_status[rid]["phase"])
+        try:
+            if state["op"] == "status" and state["rc"] == 0:
+                for line in reversed(state["out"].strip().splitlines()):
+                    try:
+                        st = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(st, dict):
+                        prev, prev_t = self.robot_phase.get(rid), self.robot_phase_t.get(rid)
+                        self.robot_status[rid] = st
+                        if isinstance(st.get("phase"), str):
+                            self._set_phase(rid, st["phase"])
+                        self._status_truth(rid, st, state["t0"], prev, prev_t, own=state)
                     break
-                except ValueError:
-                    continue
+        finally:
+            state["running"] = False   # after the phase and latch: a client waiting for this status reads both at once
         self.say(f"robot {rid}: {state['op']} -> rc {state['rc']}", out=state["out"][-1500:])
 
     # ---- state for the UI ----------------------------------------------------------------
@@ -2591,12 +2693,15 @@ def make_handler(app: App):
             pass
 
         def _send(self, code: int, body: bytes, ctype: str) -> None:
-            self.send_response(code)
-            self.send_header("Content-Type", ctype)
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(body)
+            try:
+                self.send_response(code)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(body)
+            except (ConnectionResetError, BrokenPipeError):
+                pass    # the browser dropped an image poll (tab hidden / navigated): not an app error
 
         def _json(self, obj, code: int = 200) -> None:
             self._send(code, json.dumps(obj).encode(), "application/json")

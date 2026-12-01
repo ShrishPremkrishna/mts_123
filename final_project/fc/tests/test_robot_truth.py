@@ -1,0 +1,197 @@
+"""The app's robot state follows fcctl status (Nov 30): a rebooted robot with its stack off offers Home, a robot whose
+legs went off while it should be standing counts as down (Get up), and stale evidence never clears a latch."""
+import json
+import time
+
+import pytest
+
+import fc.app as fcapp
+from fc.app import App
+from fc.play import PHASE_FRESH_S
+
+
+def wait(pred, timeout):
+    t0 = time.monotonic()
+    while time.monotonic() - t0 < timeout:
+        if pred():
+            return True
+        time.sleep(0.01)
+    return pred()
+
+
+@pytest.fixture
+def app(tmp_path, monkeypatch):
+    """Real (not dry-run) robot ops; every ssh answers with the status in `reply`."""
+    reply = {"st": {"phase": "off", "estopped": False}, "rc": 0, "calls": []}
+
+    def fake_run(cmd, **kw):
+        reply["calls"].append(cmd)
+        return fcapp.subprocess.CompletedProcess(cmd, reply["rc"], json.dumps(reply["st"]) + "\n", "")
+
+    monkeypatch.setattr(fcapp.subprocess, "run", fake_run)
+    a = App("sim", runs_root=tmp_path / "runs", presets_dir=tmp_path / "presets")
+    a.reply = reply
+    yield a
+    a.close()
+
+
+def status(app, rid, st, t0=None):
+    """One robot.status op answered with st (synchronously)."""
+    app.reply["st"] = st
+    state = {"op": "status", "cmd": "", "running": True, "rc": None, "out": "", "t": "", "timeout_s": 60,
+             "t0": time.monotonic() if t0 is None else t0, "seq": 99}
+    app.ops[rid] = state
+    app._run_op(rid, state, ["ssh"], 60)
+    assert not state["running"]
+
+
+def old_phase(app, rid, phase, age=200.0):
+    app._set_phase(rid, phase)
+    app.robot_phase_t[rid] = time.monotonic() - age
+
+
+def setup(app, rid):
+    """The robot card's step as a real robot's card shows it (the sim app's cards say "Simulated")."""
+    src, app.source = app.source, "camera"
+    try:
+        with app.lock:
+            return app.play_state(time.monotonic())["robots"][rid]["setup"]
+    finally:
+        app.source = src
+
+
+def test_rebooted_robot_with_its_stack_off_clears_the_robot_latch_and_offers_home(app):
+    old_phase(app, "blue", "ready")                         # standing and linked, 200 s ago
+    app._latch("blue", "robot", confirmed=True, reason="fallen")
+    su = setup(app, "blue")
+    assert su["step"] == "check" and su["alt"]["op"] == "robot.getup" and not su["home"]["on"]   # the Nov 30 card
+    # battery swap + reboot: fcctl status says stack off; the Pi's latch file survives the reboot
+    status(app, "blue", {"phase": "off", "estopped": True, "estop": {"reason": "fallen"}})
+    assert "blue" not in app.estops and app.halted("blue") is None
+    su = setup(app, "blue")
+    assert su["step"] == "home" and su["home"]["on"] and su["primary"] == "home"
+
+
+def test_status_older_than_the_latch_never_clears_it(app):
+    old_phase(app, "blue", "ready")
+    t_asked = time.monotonic()
+    time.sleep(0.01)
+    app._latch("blue", "robot", confirmed=True, reason="fallen")      # latched while that status was in flight
+    status(app, "blue", {"phase": "off", "estopped": False}, t0=t_asked)
+    assert app.estops["blue"]["reason"] == "fallen"
+
+
+def test_failed_status_changes_nothing(app):
+    old_phase(app, "blue", "ready")
+    app._latch("blue", "robot", confirmed=True, reason="fallen")
+    app.reply["rc"] = 255
+    status(app, "blue", {"phase": "off", "estopped": False})
+    assert "blue" in app.estops and app.robot_phase["blue"] == "ready"
+
+
+def test_operator_estop_needs_an_explicit_action_but_home_stays_reachable(app):
+    old_phase(app, "blue", "ready")
+    app.estop("blue")
+    status(app, "blue", {"phase": "off", "estopped": True})
+    assert app.estops["blue"]["by"] == "operator"           # a press is never cleared by a status
+    su = setup(app, "blue")
+    assert su["step"] == "home" and su["home"]["on"]         # ... but the stack is off: Home on the stand
+
+
+def test_robot_latch_kept_while_its_acks_say_latched_or_it_is_limp(app):
+    old_phase(app, "blue", "ready")
+    app._latch("blue", "robot", confirmed=True, reason="fallen")
+    app._lstat = {"blue": {"connected": True, "estopped": True}}
+    status(app, "blue", {"phase": "off", "estopped": True})
+    assert "blue" in app.estops                              # the bridge still acks estopped
+    app._lstat = {}
+    status(app, "blue", {"phase": "homed", "estopped": False})
+    assert "blue" in app.estops                              # lying limp: still down
+    status(app, "blue", {"phase": "ready", "estopped": False})
+    assert "blue" not in app.estops                          # standing, not latched (re-armed on the Pi)
+
+
+def test_legs_off_while_expected_standing_counts_as_down(app):
+    app._set_phase("blue", "ready")                          # Ready ended: the app expects it standing
+    time.sleep(0.01)
+    # walker's own tilt cutoff: legs off, no e-stop anywhere (bridge unlatched)
+    status(app, "blue", {"phase": "homed", "estopped": False})
+    e = app.estops["blue"]
+    assert e["by"] == "robot" and e["reason"] == "legs off" and app.halted("blue") == "estopped"
+    su = setup(app, "blue")
+    assert su["alt"]["op"] == "robot.getup" and su["primary"] == "alt" and "BELLY OR FEET" in su["say"]
+    assert not su["ready"]["on"] and not su["home"]["on"]
+
+
+def test_lying_down_on_purpose_is_not_a_fall(app):
+    app._set_phase("blue", "homed")                          # Lie down (stay homed) ended: homed expected
+    status(app, "blue", {"phase": "homed", "estopped": False})
+    assert "blue" not in app.estops
+    app._set_phase("blue", None)                             # unknown (stack stop): no expectation either
+    status(app, "blue", {"phase": "homed", "estopped": False})
+    assert "blue" not in app.estops
+
+
+def test_status_during_another_op_never_latches(app):
+    app._set_phase("blue", "ready")
+    app.ops["blue"] = {"op": "getup", "running": True}       # a Get up started after the status was asked
+    app.reply["st"] = {"phase": "homed", "estopped": False}
+    app._refresh_status("blue")
+    assert "blue" not in app.estops
+
+
+def test_home_rearms_like_fcctl(app, monkeypatch):
+    """fcctl ready --confirm (Home) clears the Pi's latch before homing: the app's latch from before ends too."""
+    class FakeProc:
+        def __init__(self, cmd, **kw):
+            self.stdout = iter(['{"phase":"starting","ok":true}\n',
+                                '{"phase":"homed","ok":true,"elapsed":30,"done":true,"next":"ready"}\n'])
+
+        def wait(self):
+            return 0
+
+    monkeypatch.setattr(fcapp.subprocess, "Popen", FakeProc)
+    app.estop("blue")
+    app._set_phase("blue", "off")
+    assert app.robot_op({"robot": "blue", "op": "ready", "confirm": True, "home": True})["ok"]
+    assert wait(lambda: not app.ops["blue"]["running"], 2)
+    assert "blue" not in app.estops and app.robot_phase["blue"] == "homed"
+    assert setup(app, "blue")["step"] == "stand"             # next: Ready on the floor, not Get up
+
+
+def test_status_watch_rechecks_a_stale_down_robot_and_a_tipped_one(app, monkeypatch):
+    seen = []
+    monkeypatch.setattr(app, "_refresh_status", lambda rid: seen.append(rid))
+    app.source = "camera"                                    # the watch is for real robots only
+    try:
+        now = time.monotonic()
+        app._set_phase("blue", "ready")
+        app._set_phase("red", "ready")
+        app._status_watch(now)
+        assert seen == []                                    # fresh and healthy: nothing to ask
+        app._latch("blue", "robot", confirmed=True, reason="fallen")
+        app._status_watch(now)
+        assert seen == []                                    # fresh phase: still nothing
+        app.robot_phase_t["blue"] = now - PHASE_FRESH_S - 1
+        app._status_watch(now)
+        assert wait(lambda: seen == ["blue"], 1)
+        app._status_watch(now + 1)
+        assert seen == ["blue"]                              # rate limited
+        app.robot_phase_t["red"] = now - 1                   # red: fresh "ready" from before it tipped
+        app._fall_suspect["red"] = now                       # red tipped over: legs off?
+        app._status_watch(now + 0.5)
+        assert seen == ["blue"]                              # settles first
+        app._status_watch(now + 1.5)
+        assert wait(lambda: seen == ["blue", "red"], 1)
+        app.ops["red"] = {"op": "getup", "running": True}
+        app._watch_t.clear()
+        app._fall_suspect["red"] = now + 2
+        app._status_watch(now + 5)
+        assert wait(lambda: seen.count("blue") == 2, 1) and seen.count("red") == 1   # never while red's op runs
+        app.dry_run_ops = True
+        app._watch_t.clear()
+        app._status_watch(now + 100)
+        time.sleep(0.05)
+        assert len(seen) == 3                                # pretend robots: no ssh
+    finally:
+        app.source = "sim"
