@@ -144,7 +144,7 @@ load_profile() {
   # shellcheck disable=SC1090
   source "$HERE/profiles/$name.sh"
   case "${PROFILE_HEADING_HOLD:-}" in on|off|"") ;; *) die "profile '$name': bad heading hold '$PROFILE_HEADING_HOLD' (FC_HEADING_HOLD must be 0 or 1)" ;; esac
-  PROFILE_HH_ALIAS=${FC_HEADING_HOLD+set}   # the profile itself fixed the heading hold (stock_hh0, tej_u6_hh0)
+  PROFILE_HH_ALIAS=${FC_HEADING_HOLD+set}   # the profile itself fixed the heading hold (stock_hh0)
 }
 
 # ---------------------------------------------------------------- stack options (SPEC v1.1)
@@ -219,7 +219,7 @@ fc_stack_overlay() {
 }
 # fc_stack_record RUN : the start's options when no overlay is built (stock defaults, nothing changed).
 fc_stack_record() {
-  local lean=null cam=null   # profiles without the option (tej_u6): unknown; stock without overlay = stock list
+  local lean=null cam=null   # profiles without the option: unknown; stock without overlay = stock list
   if [ -n "${PROFILE_LEAN:-}" ]; then lean="\"$PROFILE_LEAN\""; if _cam_effective; then cam=true; else cam=false; fi; fi
   printf '{"kind":null,"verified":null,"overlay":false,"speed_cap":null,"speed_cap_effective":0.49,"back_cap":null,"back_cap_effective":0.3,"heading_hold":"%s","liedown":null,"lean":%s,"not_launched":[],"camera":%s}\n' \
     "${PROFILE_HEADING_HOLD:-on}" "$lean" "$cam" > "$1/stack.json"
@@ -241,7 +241,7 @@ foreign_stack() {  # robot processes fcctl did not start
   local pids p mine=" "
   for r in launch starter; do p=$(fc_pid "$r") && mine+="$p "; done
   pids=$(pgrep -f 'ros2_control_node|persistent_session.py|ros2 launch' 2>/dev/null) || return 1
-  [ -n "$(active_profile)" ] && ! active_stale && return 1   # ours (tej_u6 children are detached by Tej's helper)
+  [ -n "$(active_profile)" ] && ! active_stale && return 1   # ours
   for p in $pids; do [[ "$mine" == *" $p "* ]] || return 0; done
   return 1
 }
@@ -293,7 +293,7 @@ except Exception: print("")')
   q=$(rosq controllers 2>> "$FC_LOGS/ready.log")
   if [ -z "$ctl" ] || [ -z "${PROFILE_LIEDOWN:-}" ]; then
     _legs_down "$q" && { GENTLE_WHY="no leg controller active"; return 2; }
-    GENTLE_WHY="no lie-down controller in this run (tej_u6, FC_LIEDOWN=0 or an older start)"; return 1
+    GENTLE_WHY="no lie-down controller in this run (FC_LIEDOWN=0 or an older start)"; return 1
   fi
   read -r ctl init <<< "$ctl"
   st=$(python3 -c 'import json,sys
@@ -563,7 +563,7 @@ cmd_start() {
     sleep 0.5
   done
   if [ -f "$run/READY" ]; then
-    fc_log "ready. Next: on the floor 'fcctl.sh ready' (stands + bridge), or press X (tej_u6: Options) and 'fcctl.sh bridge start'."
+    fc_log "ready. Next: on the floor 'fcctl.sh ready' (stands + bridge), or press X and 'fcctl.sh bridge start'."
     printf '{"ok":true,"profile":"%s","run_dir":"%s","walker":"%s","cmd_topic":"%s","heading_hold":"%s","speed_cap":%s,"back_cap":%s,"liedown":%s,"lean":%s,"camera":%s}\n' \
       "$name" "$run" "$PROFILE_WALKER" "$PROFILE_CMD_TOPIC" "${PROFILE_HEADING_HOLD:-}" \
       "$(_stack_field "$run/stack.json" speed_cap_effective | grep -E '^[0-9.]+$' || echo null)" \
@@ -972,7 +972,7 @@ print("|".join(f(k) for k in ("speed_cap_effective","back_cap_effective","headin
   # Just started (or a start was in progress): the gate runs before the stand.
   [ -n "$UPRIGHT_DONE" ] || _upright_gate
   # 2. stand: the same SwitchController request the gamepad X sends (activate the walker, deactivate the
-  # other leg controllers, BEST_EFFORT). A latched Stop gateway (tej_u6) refuses it: then wait for the gamepad.
+  # other leg controllers, BEST_EFFORT). If the manager refuses it: wait for the gamepad.
   profile_env
   local st sw
   # the stand decision reads only the controllers: `rosq controllers` answers in ~1 s; `rosq probe` also waits for

@@ -55,8 +55,7 @@ Runs on mts (`~/fc-v1/imu/runs/20261124T0645*` to `T0649*`, tool copy in `~/fc-v
 
 ## Heading hold off (no rebuild)
 `heading_hold.kp = 0` in the policy JSON disables the hold (`neural_controller.cpp:291-319`, verified); the kp=0 policy has sha `9f5a3e98…`.
-Profiles `stock_hh0` / `tej_u6_hh0` (fc/robot/README.md) build and verify a fresh overlay in `<run>/hh0/` at every start and refuse to start if that fails. `status` reports `heading_hold`.
-- **u6**: prepare gets `--launch/--config/--urdf` from the overlay's `foundation/hardware/`; kit-script sha pins are still enforced.
+Profile `stock_hh0` (fc/robot/README.md) builds and verifies a fresh overlay in `<run>/hh0/` at every start and refuses to start if that fails. `status` reports `heading_hold`.
 - **stock**: `ros2 launch <run>/hh0/launch_hh0.py teleop:=False`.
 
 Files-only dry run on mts 2026-11-23 (`~/fc-v1/tmp/hh0-dryrun-20261123T115639Z/`, no stack started): u6 `persistent_session.py prepare` succeeded with native `37938659` and imu `1dd92b65`, and its generated config points `neural_controller_default` and `gemini_walk` at the kp=0 policy. Evaluating the stock launch description points `neural_controller_default(_alt)` at the policy; `neural_controller` (legacy) is unchanged.
@@ -64,7 +63,7 @@ Still needed: one straight-walk floor check per stack.
 
 ## Stale-IMU tolerance
 - **stock**: no driver change. ImuHealth `stale_ms` plus a bridge stop catches a frozen IMU.
-- **u6**: `imu/u6-stale-tolerance.patch` holds the last good sample for up to about 300 ms without reports instead of disabling motors on one 100 ms miss. NaN and bad-norm faults still fail immediately. It logs `FC_IMU_GAP … resumed after N ms`, which separates reader starvation from a BNO dropout. Built in isolation at `~/fc-v1/build/u6-stale-tol` (sha `e95b4816…`); all 56 tests pass. **Not deployed**; it needs a bench run first.
+- **u6**: `imu/u6-stale-tolerance.patch` holds the last good sample for up to about 300 ms without reports instead of disabling motors on one 100 ms miss. NaN and bad-norm faults still fail immediately. It logs `FC_IMU_GAP … resumed after N ms`, which separates reader starvation from a BNO dropout. Built in isolation at `~/fc-v1/build/u6-stale-tol` (sha `e95b4816…`); all 56 tests pass. **Not deployed**; removed 2026-11-30 with the tej_u6 profile (git tag `archive/tej-u6-vendor`).
 
 ## What decides replacement
 - Uncalibrated raw-X pulses with motors unpowered: in-chip fault, replace the BNO or the board.

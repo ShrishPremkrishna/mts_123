@@ -21,8 +21,8 @@ what reached the chip:
 It never sends tare, save DCD (0x06), DCD auto-save config (0x09), initialize,
 FRS writes or anything on SPI.
 
-Packet reads mirror pupper_bno::read_packet in bno_protocol.hpp: a 4-byte
-header read (does not consume the packet) followed by continuation reads of at
+Packet reads follow the SHTP continuation rule (reference: Tej's bno_protocol.hpp, git tag
+archive/tej-u6-vendor): a 4-byte header read (does not consume the packet) followed by continuation reads of at
 most 28 payload bytes, each with its own 4-byte continuation header.
 """
 from __future__ import annotations
@@ -129,7 +129,7 @@ class BNOReader:
         os.write(self.fd, pkt)
 
     def read_packet(self, budget_s: float = 0.025):
-        """Return (channel, payload) or None. Mirrors bno_protocol.hpp read_packet."""
+        """Return (channel, payload) or None. SHTP continuation reads (module docstring)."""
         start = time.monotonic()
         first = self._read(4)
         if len(first) != 4:

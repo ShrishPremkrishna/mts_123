@@ -12,7 +12,7 @@ Normally started by `fcctl.sh cam start` (defaults 160x120 @ 5 fps; measured cos
 Read-only camera use:
 - `ros` (default) only subscribes (best effort, depth 1) to the topic camera_ros publishes; it never
   opens the sensor or changes a control. Source the same ROS environment and ROS_DOMAIN_ID as the
-  running profile (stock: domain 0; tej_u6: 168).
+  running profile (stock: domain 0).
 - `picamera2` opens the sensor itself (the sensor can only be opened by one process, see
   follow_me_pupper/robot/viser_camera.py PiCamSource) with a preview configuration and no control
   changes. Use it only when no camera node is running.

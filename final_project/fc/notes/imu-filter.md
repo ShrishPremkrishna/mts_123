@@ -232,7 +232,7 @@ as payload, and `receivePacket()` ignored its result. Since v1 enables accel 0x0
 accel ≈ (−5.8, −0.3, 4.6)**, and the filter flagged **37 % of gyro steps frozen** (accel motion > 0.3), so the published tilt
 was held. `imu-level` refused (> 5 % outliers). With accel off (stock) the padded byte lands in the rotation vector's accuracy field, which nothing uses.
 
-**Fix** (new header `include/rt/fc_shtp_read.hpp`, mirrors `read_packet()` in the u6 driver's `bno_protocol.hpp`):
+**Fix** (new header `include/rt/fc_shtp_read.hpp`: re-read each continuation chunk with its own header, as the BNO085 SHTP protocol requires; the reference driver and the I2C capture fixtures the patch comments cite under `vendor/tej_u6/` live in git tag `archive/tej-u6-vendor`):
 - On a zero chunk header, wait 200 µs and re-read the 4-byte header until the continuation appears (25 ms budget), check
   length / channel / continuation bit / sequence, then re-read the chunk. A mismatch or timeout drops the packet
   (`receivePacket()` returns false); nothing is parsed from it.

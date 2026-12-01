@@ -67,14 +67,14 @@ def test_legs_cli():
 
 def test_install_print_renders_unit_without_changes(tmp_path):
     env = {**os.environ, "FC_BOOT_USER": "pi", "FC_BOOT_HOME": "/home/pi"}
-    out = subprocess.run(["bash", os.path.join(HERE, "boot", "install.sh"), "print", "--profile", "tej_u6",
+    out = subprocess.run(["bash", os.path.join(HERE, "boot", "install.sh"), "print", "--profile", "stock_hh0",
                           "--mode", "home", "--delay", "20"], capture_output=True, text=True, env=env, check=True).stdout
     assert "@USER@" not in out and "@HOME@" not in out
     assert "ExecStart=/bin/bash /home/pi/fc-v1/robot/fcctl.sh boot" in out
     assert "ExecStop=/bin/bash /home/pi/fc-v1/robot/fcctl.sh stop" in out
     assert "User=pi" in out and "KillMode=process" in out and "RemainAfterExit=yes" in out
     assert "Conflicts=" not in out                                     # must never stop someone's stack
-    assert "FC_BOOT_PROFILE=tej_u6\nFC_BOOT_MODE=home\nFC_BOOT_DELAY_S=20" in out
+    assert "FC_BOOT_PROFILE=stock_hh0\nFC_BOOT_MODE=home\nFC_BOOT_DELAY_S=20" in out
     for bad in (["--mode", "stand"], ["--profile", "nope"], ["--delay", "999"]):
         r = subprocess.run(["bash", os.path.join(HERE, "boot", "install.sh"), "print", *bad],
                            capture_output=True, text=True, env=env)

@@ -16,7 +16,7 @@ Modes (--mode, default auto):
          accelerometer (0x01), rotation vector (0x05) and raw gyro with
          temperature (0x15). This is the discriminating mode.
   ros    Subscribes to the running stack's /imu_sensor_broadcaster/imu (needs a
-         stack up and the profile's ROS env, e.g. ROS_DOMAIN_ID=168 for u6).
+         stack up and the profile's ROS env).
          Only calibrated gyro + fused quaternion exist there, so it measures
          the fault but cannot separate calibration from hardware. Use it for the
          "motors holding" condition (legs homed by the stack).

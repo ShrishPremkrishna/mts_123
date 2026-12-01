@@ -678,8 +678,7 @@ class FallenGuard:
 def r3_deactivate_list(states: dict | None, walker: str, legs: list[str]) -> list[str]:
     """Controllers the R3 action asks to deactivate: the leg controllers active in the latest
     list_controllers answer, plus the walker (it may have been activated since; the stock manager's
-    BEST_EFFORT skips inactive names). Only names from `legs`, so a Stop gateway that rejects
-    unknown names (tej_u6) still accepts the request."""
+    BEST_EFFORT skips inactive names). Only names from `legs`."""
     active = [c for c in legs if (states or {}).get(c) == "active"]
     if walker in legs and walker not in active:
         active.append(walker)
@@ -883,7 +882,7 @@ def main(argv=None) -> int:
     pub = node.create_publisher(Twist, args.topic, 10)
     # R3 action, kept ready so an e-stop costs no discovery time: the stock estop_controller publishes
     # /emergency_stop (active neural controllers zero kp, kd = estop_kd at their next update) and sends
-    # SwitchController(deactivate, BEST_EFFORT) to the manager (tej_u6: to the Stop gateway at the same name).
+    # SwitchController(deactivate, BEST_EFFORT) to the manager.
     estop_pub = node.create_publisher(Empty, "/emergency_stop", 10)
     switch_cli = node.create_client(SwitchController, "/controller_manager/switch_controller")
     list_cli = node.create_client(ListControllers, "/controller_manager/list_controllers")

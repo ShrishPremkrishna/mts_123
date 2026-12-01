@@ -1,10 +1,9 @@
 """stack_overlay.py: the per-start overlay (speed cap, back cap, heading hold, gentle lie-down controller).
 
-Pure: fake stock trees shaped like the Pi's installed files, the vendored real u6 launch dir. No ROS.
+Pure: fake stock trees shaped like the Pi's installed files. No ROS.
 """
 import json
 import os
-import shutil
 import subprocess
 import sys
 
@@ -16,7 +15,6 @@ sys.path.insert(0, ROBOT)
 import stack_overlay as so  # noqa: E402
 
 hh = so.hh
-U6_HW_VENDOR = os.path.join(ROBOT, "vendor", "tej_u6", "software-ballkick-20261120-u6", "foundation", "hardware")
 LIM_LO = [-1.22, -0.42, -2.79, -2.51, -3.14, -0.71] * 2
 LIM_HI = [2.51, 3.14, 0.71, 1.22, 0.42, 2.79] * 2
 STANCE = [0.26, 0.0, -0.52, -0.26, 0.0, 0.52] * 2
@@ -115,23 +113,6 @@ def stock(tmp_path, monkeypatch):
     return root
 
 
-@pytest.fixture
-def u6(tmp_path, monkeypatch):
-    hw = tmp_path / "release" / "foundation" / "hardware"
-    (hw / "floor_stock").mkdir(parents=True)
-    for rel in ("lab6_session.launch.py", "lab6-session.yaml", "floor_stock/baseline-expanded.urdf",
-                "floor_stock/shutdown_coordinator.py"):
-        shutil.copy2(os.path.join(U6_HW_VENDOR, rel), hw / rel)
-    pol = tmp_path / "default_policy.json"
-    pol.write_text(DEFAULT_POLICY)
-    monkeypatch.setattr(hh, "U6_HW", str(hw))
-    monkeypatch.setattr(hh, "U6_POLICY", str(pol))
-    monkeypatch.setattr(hh, "U6_POLICY_SHA", hh.sha256(str(pol)))
-    root = tmp_path / "fc-v1"
-    root.mkdir()
-    return root
-
-
 def out(root, name="r1"):
     return str(root / "runs" / name / "overlay")
 
@@ -197,12 +178,6 @@ def test_lean_refused_on_changed_layout(stock, tmp_path):
     with pytest.raises(so.OverlayError, match="camera_node"):
         so.build("stock", out(stock), str(stock), lean="on")
     so.build("stock", out(stock, "r2"), str(stock), lean="on", camera="on")     # camera kept: no edit needed
-
-
-def test_lean_refused_on_u6(u6):
-    for kw in ({"lean": "on"}, {"camera": "on"}):
-        with pytest.raises(so.OverlayError, match="lean"):
-            so.build("u6", out(u6), str(u6), **kw)
 
 
 def test_lean_verify_catches_relisted_node(stock):
@@ -287,20 +262,6 @@ def test_back_cap_above_speed_cap_refused(stock):
     assert so.build("stock", out(stock, "c"), str(stock), back_cap=0.45)["verified"]
 
 
-def test_u6_back_cap(u6):
-    r = so.build("u6", out(u6), str(u6), speed_cap=1.0, back_cap=0.45)
-    assert r["verified"] and r["back_cap"] == 0.45
-    snippet = so._u6_patch(None, 1.0, 0.45)
-    base = yaml.safe_load(open(os.path.join(hh.U6_HW, "lab6-session.yaml")))
-    before = json.loads(json.dumps(base))
-    exec(compile("def f(baseline):\n" + snippet, "patch", "exec"), env := {})
-    env["f"](base)
-    for w in so.U6_WALKERS:
-        before[w]["ros__parameters"].update(max_vx_forward=1.0, speed_cap=1.0, max_vx_backward=0.45)
-    assert base == before
-    assert so._u6_patch(None, 1.0) == so._u6_patch(None, 1.0, None)      # absent: the launch patch is unchanged
-
-
 @pytest.mark.parametrize("cap", ["0.29", "1.51", "abc", "-0.5", "nan"])
 def test_speed_cap_range_refused(stock, cap):
     with pytest.raises(so.OverlayError):
@@ -358,39 +319,6 @@ def test_stock_refuses_src_install_mismatch(stock, tmp_path):
     assert so.build("stock", out(stock, "r2"), str(stock), speed_cap=0.5)["verified"]   # not needed without lie-down
 
 
-def test_u6_speed_cap_and_hold_off(u6):
-    r = so.build("u6", out(u6), str(u6), speed_cap="0.75", heading_hold="off")
-    assert r["verified"] and r["speed_cap"] == 0.75 and r["policy"] and r["liedown"] is None
-    hw = os.path.dirname(r["launch"])
-    assert hh.sha256(os.path.join(hw, "lab6-session.yaml")) == hh.sha256(os.path.join(hh.U6_HW, "lab6-session.yaml"))
-    launch = open(r["launch"]).read()
-    src = open(os.path.join(hh.U6_HW, "lab6_session.launch.py")).read()
-    added = [l for l in launch.splitlines() if l not in src.splitlines()]
-    assert any("fc_params[\"max_vx_forward\"] = 0.75" in l for l in added)
-    assert any("fc_params[\"speed_cap\"] = 0.75" in l for l in added) and any(r["sha256"] in l for l in added)
-    # the inserted code runs against the real baseline yaml and sets exactly the caps
-    snippet = so._u6_patch(None, 0.75)
-    base = yaml.safe_load(open(os.path.join(hh.U6_HW, "lab6-session.yaml")))
-    before = json.loads(json.dumps(base))
-    exec(compile("def f(baseline):\n" + snippet, "patch", "exec"), env := {})
-    env["f"](base)
-    for w in so.U6_WALKERS:
-        before[w]["ros__parameters"].update(max_vx_forward=0.75, speed_cap=0.75)
-    assert base == before
-
-
-def test_u6_refuses_liedown_and_tampering(u6):
-    with pytest.raises(so.OverlayError, match="lie-down"):
-        so.build("u6", out(u6, "a"), str(u6), liedown=True)
-    r = so.build("u6", out(u6, "b"), str(u6), speed_cap=0.8)
-    raw = {"speed_cap": 0.8, "heading_hold": "on", "hh_policy": None, "launch": r["launch"], "config": r["config"],
-           "urdf": r["urdf"]}
-    assert so.verify_u6(raw)
-    open(r["launch"], "a").write("# edit\n")
-    with pytest.raises(so.OverlayError):
-        so.verify_u6(raw)
-
-
 def test_refuses_existing_or_outside_dir(stock, tmp_path):
     so.build("stock", out(stock), str(stock), speed_cap=0.8)
     with pytest.raises(so.OverlayError, match="exists"):
@@ -403,7 +331,7 @@ def test_cli_fails_loudly(tmp_path):
     root = tmp_path / "fc-v1"
     root.mkdir()
     env = {**os.environ, "HOME": str(tmp_path)}
-    for args in (["stock", str(root / "a"), "--speed-cap", "0.8"], ["u6", str(root / "b"), "--speed-cap", "2"],
+    for args in (["stock", str(root / "a"), "--speed-cap", "0.8"], ["stock", str(root / "b"), "--speed-cap", "2"],
                  ["stock", str(root / "c"), "--liedown", "on"], ["stock", str(root / "d"), "--back-cap", "0.7"]):
         p = subprocess.run([sys.executable, os.path.join(ROBOT, "stack_overlay.py"), *args, "--root", str(root)],
                            capture_output=True, text=True, env=env)

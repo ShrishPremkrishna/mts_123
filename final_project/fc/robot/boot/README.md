@@ -10,7 +10,7 @@ Pi boots, so it waits for the overseer/operator's approval.
 | 1 | operator | Robot **on the stand**, power on, gamepad on | `off` |
 | 2 | `fc-boot.service` | after boot + `FC_BOOT_DELAY_S` (15 s): `fcctl.sh start <profile> --confirm` = homing, controllers loaded, mux checked. Ends there: no standing, no bridge | `starting` → `homed` |
 | 3 | operator | lift the robot from the stand to the floor | `homed` |
-| 4 | operator | **Ready** in the UI (`fcctl.sh ready`): software stand + bridge (about 10-15 s; tej_u6 asks for Options) | `standing` → `ready` |
+| 4 | operator | **Ready** in the UI (`fcctl.sh ready`): software stand + bridge (about 10-15 s) | `standing` → `ready` |
 
 Budget: Pi boot ~30-40 s + 15 s delay + start ≤ 100 s (RUNBOOK step 2 pass criterion), then Ready ~10-15 s (mostly ROS graph queries).
 Power on during setup, not at the start of the 2-minute slot. Between matches: `fcctl.sh down --keep-stack`
@@ -55,8 +55,7 @@ forget the settings, `rm ~/fc-v1/boot.env`. Emergency rollback without the scrip
 `sudo systemctl disable --now fc-boot.service` (this also runs fcctl stop) and remove the unit file.
 
 Before relying on it, check once (read-only) that the unit gets the same realtime limits as an ssh login:
-`ssh mts 'ulimit -r -l'` vs. `systemctl show fc-boot.service -p LimitRTPRIO -p LimitMEMLOCK`, and that
-Tej's `tej_u6` session (camera, recorder) starts without a login session if that profile is chosen.
+`ssh mts 'ulimit -r -l'` vs. `systemctl show fc-boot.service -p LimitRTPRIO -p LimitMEMLOCK`.
 Not yet verified on hardware: the first installed boot should be supervised.
 
 ## Homing posture: what the stock stack needs (evidence, 2026-11-23)

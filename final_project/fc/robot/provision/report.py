@@ -22,7 +22,7 @@ TEAMS = ("blue", "red")
 STOCK_PKGS = ("neural_controller", "control_board_hardware_interface", "cmd_vel_mux", "teleop_twist_joy", "joy",
               "controller_manager")
 STAGED = ("drive_bridge.py", "fcctl.sh", "imu_health.py", "profiles/stock.sh")
-MTS_POLICY_SHA = "ecf3a4ab"     # default_policy.json on mts (audit 2026-11-23); same in stock and tej_u6
+MTS_POLICY_SHA = "ecf3a4ab"     # default_policy.json on mts (audit 2026-11-23)
 MIN_DISK_GB = 2.0
 
 

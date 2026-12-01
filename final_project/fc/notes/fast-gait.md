@@ -83,7 +83,7 @@
 
 ## 5. Recommendation
 
-**Caps.** Raise `speed_cap` and `max_vx_forward` to 0.8 for `neural_controller_default`. Use an overlay, the same way `stock_hh0` builds its kp=0 overlay (also for `tej_u6`); never edit the installed config in place.
+**Caps.** Raise `speed_cap` and `max_vx_forward` to 0.8 for `neural_controller_default`. Use an overlay, the same way `stock_hh0` builds its kp=0 overlay; never edit the installed config in place.
 
 **App settings.**
 - `max_vx` **0.75** (sim ≈ 0.7 m/s, 0 falls in 8 runs nominal and harsh).

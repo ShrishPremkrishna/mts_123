@@ -127,7 +127,7 @@ Each run writes `fc/runs/<UTC timestamp>-<test>/` (gitignored): `params.json`,
 - **Stack options** for `fcctl.sh start|ready <profile>`: `--speed-cap <0.30..1.50>` (walker speed caps,
   default stock 0.49), `--back-cap <0.30..0.60>` (walker `max_vx_backward`, default stock 0.3, at most the
   effective speed cap) and `--heading-hold on|off` (default on), applied by one per-start overlay under the
-  run dir. `stock_hh0`/`tej_u6_hh0` stay as aliases. `status` reports `speed_cap`, `back_cap` and `heading_hold`;
+  run dir. `stock_hh0` stays as an alias. `status` reports `speed_cap`, `back_cap` and `heading_hold`;
   on a robot the laptop's backward clamp (`brain.shape` `max_vx_back`) follows the reported `back_cap`.
   stock also takes `--lean on|off` (default on: no foxglove_bridge, no onboard camera node) and `--camera on|off`
   (default off); `status` adds `lean`, `camera`, `not_launched` and `heat` (governor, MHz, fan, top 5 processes).

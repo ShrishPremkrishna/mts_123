@@ -1,6 +1,6 @@
-"""Heading-hold-off profiles (stock_hh0, tej_u6_hh0) and the overlay builder imu/heading_hold.py.
+"""Heading-hold-off profile (stock_hh0) and the overlay builder imu/heading_hold.py.
 
-Pure: fake source trees (the u6 launch dir is the vendored real one), bash with stubbed fcctl helpers.
+Pure: fake source trees, bash with stubbed fcctl helpers.
 No ROS, no robot, nothing written outside tmp_path. fcctl.sh's fc_stack_overlay/status are covered in
 test_fcctl.py (Linux only).
 """
@@ -19,9 +19,6 @@ sys.path.insert(0, os.path.join(ROBOT, "imu"))
 import heading_hold as hh  # noqa: E402
 
 PROFILES = os.path.join(ROBOT, "profiles")
-VENDOR = os.path.join(ROBOT, "vendor", "tej_u6")
-U6_HW_VENDOR = os.path.join(VENDOR, "software-ballkick-20261120-u6", "foundation", "hardware")
-KIT = os.path.join(VENDOR, "kickseen-kit-20261120")
 PRESETS = os.path.join(ROBOT, "..", "config", "presets")
 
 POLICY = ('{"gait_reference": {"period": 0.5}, "obs": [1, 2, 3],\n'
@@ -53,23 +50,6 @@ def sha(path):
 
 
 @pytest.fixture
-def u6(tmp_path, monkeypatch):
-    hw = tmp_path / "release" / "foundation" / "hardware"
-    (hw / "floor_stock").mkdir(parents=True)
-    for rel in ("lab6_session.launch.py", "lab6-session.yaml", "floor_stock/baseline-expanded.urdf",
-                "floor_stock/shutdown_coordinator.py"):
-        shutil.copy2(os.path.join(U6_HW_VENDOR, rel), hw / rel)
-    pol = tmp_path / "default_policy.json"
-    pol.write_text(POLICY)
-    monkeypatch.setattr(hh, "U6_HW", str(hw))
-    monkeypatch.setattr(hh, "U6_POLICY", str(pol))
-    monkeypatch.setattr(hh, "U6_POLICY_SHA", sha(pol))
-    root = tmp_path / "fc-v1"
-    root.mkdir(exist_ok=True)
-    return root
-
-
-@pytest.fixture
 def stock(tmp_path, monkeypatch):
     src, inst = tmp_path / "src", tmp_path / "install"
     for d in (src, inst):
@@ -85,26 +65,6 @@ def stock(tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------- overlay builder
-def test_u6_overlay_points_both_walkers_at_pinned_kp0_policy(u6):
-    r = hh.build("u6", str(u6 / "runs" / "r1" / "hh0"), str(u6))
-    assert r["verified"] and r["heading_hold"]["kp"] == 0 and r["heading_hold"]["clip"] == 1.0
-    launch = open(r["launch"]).read()
-    orig = open(os.path.join(U6_HW_VENDOR, "lab6_session.launch.py")).read()
-    assert launch.count(r["sha256"]) == 1 and repr(r["policy"]) in launch
-    assert "models = [fc_policy.resolve() for _ in models]" in launch
-    # Only the inserted block differs; it sits right before the controllers line (after the stock-sha check).
-    added = [l for l in launch.splitlines() if l not in orig.splitlines()]
-    assert len(added) == 6 and launch.index("fc_policy = Path") < launch.index(hh.U6_LAUNCH_ANCHOR)
-    assert launch.index("STOCK_POLICY_SHA:") < launch.index("fc_policy = Path")
-    hw = os.path.dirname(r["launch"])
-    for rel in ("lab6-session.yaml", "floor_stock/baseline-expanded.urdf"):
-        assert sha(os.path.join(hw, rel)) == sha(os.path.join(U6_HW_VENDOR, rel))
-    assert r["config"] == os.path.join(hw, "lab6-session.yaml")
-    assert r["urdf"] == os.path.join(hw, "floor_stock", "baseline-expanded.urdf")
-    # Policy: byte-identical except the kp value.
-    assert open(r["policy"]).read().replace('"kp": 0.0', '"kp": 1.5') == POLICY
-
-
 def test_stock_overlay_replaces_only_default_policy_paths(stock):
     r = hh.build("stock", str(stock / "runs" / "r1" / "hh0"), str(stock))
     assert r["verified"] and r["model_paths_replaced"] == 2
@@ -122,9 +82,8 @@ def test_stock_refuses_when_src_and_installed_differ(stock):
         hh.build("stock", str(stock / "hh0"), str(stock))
 
 
-@pytest.mark.parametrize("kind", ["u6", "stock"])
-def test_refuses_to_write_outside_root(kind, u6, stock, tmp_path):
-    root = u6 if kind == "u6" else stock
+def test_refuses_to_write_outside_root(stock, tmp_path):
+    kind, root = "stock", stock
     with pytest.raises(hh.OverlayError, match="not inside"):
         hh.build(kind, str(tmp_path / "elsewhere"), str(root))
     os.symlink(tmp_path, root / "escape")                       # symlink out of the root is resolved
@@ -135,26 +94,7 @@ def test_refuses_to_write_outside_root(kind, u6, stock, tmp_path):
     assert not (tmp_path / "elsewhere").exists() and not (tmp_path / "hh0").exists()
 
 
-def test_u6_refuses_unpinned_policy(u6):
-    with open(hh.U6_POLICY, "a") as f:
-        f.write(" ")
-    with pytest.raises(hh.OverlayError, match="not the demonstrated one"):
-        hh.build("u6", str(u6 / "hh0"), str(u6))
-
-
-def test_u6_refuses_changed_launch_layout(u6):
-    p = os.path.join(hh.U6_HW, "lab6_session.launch.py")
-    open(p, "w").write(open(p).read().replace(hh.U6_LAUNCH_ANCHOR, "    controllers = {}\n"))
-    with pytest.raises(hh.OverlayError, match="layout changed"):
-        hh.build("u6", str(u6 / "hh0"), str(u6))
-
-
-def test_verify_catches_tampering(u6, stock):
-    r = hh.build("u6", str(u6 / "hh0"), str(u6))
-    with open(os.path.join(os.path.dirname(r["launch"]), "lab6-session.yaml"), "a") as f:
-        f.write("# x\n")
-    with pytest.raises(hh.OverlayError, match="differs from the release"):
-        hh.verify_u6(r)
+def test_verify_catches_tampering(stock):
     s = hh.build("stock", str(stock / "hh0"), str(stock))
     open(s["config"], "w").write(STOCK_CONFIG)
     with pytest.raises(hh.OverlayError, match="stock overlay config"):
@@ -177,11 +117,10 @@ def test_policy_edit_changes_only_kp(tmp_path):
 def test_cli_fails_loudly(tmp_path):
     root = tmp_path / "fc-v1"
     root.mkdir()
-    env = {**os.environ, "HOME": str(tmp_path)}                 # no Tej/monorepo trees under this HOME
-    for kind in ("u6", "stock"):
-        out = subprocess.run([sys.executable, os.path.join(ROBOT, "imu", "heading_hold.py"), kind,
-                              str(root / kind), "--root", str(root)], capture_output=True, text=True, env=env)
-        assert out.returncode == 1 and out.stdout == "" and out.stderr.startswith("heading_hold: "), out
+    env = {**os.environ, "HOME": str(tmp_path)}                 # no monorepo tree under this HOME
+    out = subprocess.run([sys.executable, os.path.join(ROBOT, "imu", "heading_hold.py"), "stock",
+                          str(root / "stock"), "--root", str(root)], capture_output=True, text=True, env=env)
+    assert out.returncode == 1 and out.stdout == "" and out.stderr.startswith("heading_hold: "), out
 
 
 # ---------------------------------------------------------------- profiles (bash, stubbed fcctl helpers)
@@ -209,13 +148,13 @@ def sh(script, tmp_path, extra_path=True):
                           cwd=str(tmp_path), timeout=60)
 
 
-@pytest.mark.parametrize("base", ["stock", "tej_u6"])
-def test_variant_is_base_with_hold_off(base, tmp_path):
+def test_variant_is_base_with_hold_off(tmp_path):
+    base = "stock"
     out = sh(f'''
 for p in {base} {base}_hh0; do
   unset FC_HEADING_HOLD PROFILE_HEADING_HOLD
   source "{PROFILES}/$p.sh"
-  echo "$p|$PROFILE_HEADING_HOLD|$PROFILE_CMD_TOPIC|$PROFILE_WALKER|$(declare -f profile_start profile_stop profile_alive profile_env _tej_derive | cksum)"
+  echo "$p|$PROFILE_HEADING_HOLD|$PROFILE_CMD_TOPIC|$PROFILE_WALKER|$(declare -f profile_start profile_stop profile_alive profile_env | cksum)"
 done''', tmp_path)
     assert out.returncode == 0, out.stderr
     (b, hb, tb, wb, fb), (v, hv, tv, wv, fv) = [l.split("|") for l in out.stdout.split("\n") if l]
@@ -231,43 +170,15 @@ def test_bad_heading_hold_value_is_marked_invalid(tmp_path):
 @pytest.mark.skipif(not os.path.isdir(PRESETS), reason="fc/config not present (robot dir mounted alone)")
 def test_presets_name_existing_profiles():
     known = {f[:-3] for f in os.listdir(PROFILES) if f.endswith(".sh")}
-    assert {"stock_hh0", "tej_u6_hh0"} <= known
+    assert "stock_hh0" in known
     for name in os.listdir(PRESETS):
         prof = json.load(open(os.path.join(PRESETS, name))).get("_profile")
         if prof is not None:
             assert prof in known and re.fullmatch(r"[a-z0-9_]+", prof), (name, prof)
 
 
-def test_u6_derive_respects_pins_and_changes_only_launch_inputs(tmp_path):
-    hw = "/home/pi/fc-v1/runs/20261123T120000Z-tej_u6_hh0/overlay/foundation/hardware"
-    out = sh(f'''
-source "{PROFILES}/tej_u6_hh0.sh"
-_tej_derive "{KIT}/kickseen6-prepare.sh" "$TEJ_PREPARE_SHA" prep.sh /x/session "{hw}" || exit 3
-_tej_derive "{KIT}/kickseen6-prepare.sh" "$TEJ_PREPARE_SHA" plain.sh /x/session || exit 4
-_tej_derive "{KIT}/kickseen6-session.sh" "$TEJ_SESSION_SHA" bad.sh /x/session "{hw}" && exit 5
-cp "{KIT}/kickseen6-prepare.sh" changed.sh; echo "# edit" >> changed.sh
-_tej_derive changed.sh "$TEJ_PREPARE_SHA" never.sh /x/session "{hw}" && exit 6
-exit 0''', tmp_path)
-    assert out.returncode == 0, (out.returncode, out.stderr)
-    assert "kit script changed" in out.stderr and not (tmp_path / "never.sh").exists()
-    orig = open(os.path.join(KIT, "kickseen6-prepare.sh")).read().splitlines()
-    prep = (tmp_path / "prep.sh").read_text().splitlines()
-    changed = [(a, b) for a, b in zip(orig, prep) if a != b]
-    assert len(prep) == len(orig) and len(changed) == 4
-    assert changed[0][1] == 'RUN_DIR="/x/session"'
-    assert [b.split()[0] for _, b in changed[1:]] == ["--launch", "--config", "--urdf"]
-    for a, b in changed[1:]:
-        assert b == a.replace('"$APP_RELEASE/foundation/hardware/', f'"{hw}/')
-    # Tej's persistent_session.py, native/imu pins and manifest are untouched.
-    text = "\n".join(prep)
-    assert text.count('"$APP_RELEASE/foundation/hardware/persistent_session.py"') == 2
-    assert "--native-sha256 37938659" in text and "--imu-sha256 1dd92b65" in text
-    plain = (tmp_path / "plain.sh").read_text().splitlines()
-    assert [b for a, b in zip(orig, plain) if a != b] == ['RUN_DIR="/x/session"']
-
-
-@pytest.mark.parametrize("prof", ["stock_hh0", "tej_u6_hh0"])
-def test_overlay_failure_refuses_before_anything_starts(prof, tmp_path):
+def test_overlay_failure_refuses_before_anything_starts(tmp_path):
+    prof = "stock_hh0"
     out = sh(f'''
 source "{PROFILES}/{prof}.sh"
 STOCK_CONFIG=$PWD/teleop.yaml; touch "$STOCK_CONFIG"
@@ -328,18 +239,3 @@ mkdir run; profile_start "$PWD/run"''', tmp_path)
     assert "lean=on camera=off" in out.stdout and "OVERLAY stock off" in out.stdout, out
     spawns = [l for l in out.stdout.splitlines() if l.startswith("SPAWN")]
     assert spawns[0] == f"SPAWN launch {tmp_path}/run/robot.log ros2 launch {tmp_path}/run/overlay/launch_fc.py teleop:=False"
-
-
-def test_tej_u6_hh0_prepares_with_overlay(tmp_path):
-    out = sh(f'''
-source "{PROFILES}/tej_u6_hh0.sh"
-TEJ_KIT="{KIT}"
-profile_env() {{ :; }}
-fc_stack_overlay() {{ echo "OVERLAY $1"; mkdir -p "$2/overlay/foundation/hardware"; OVERLAY_HW=$2/overlay/foundation/hardware; }}
-bash() {{ echo "RAN $*"; return 1; }}                  # stop at prepare: never runs Tej's scripts
-mkdir run; profile_start "$PWD/run"; echo "rc=$?"''', tmp_path)
-    assert "OVERLAY u6" in out.stdout and "rc=1" in out.stdout and "prepare failed" in out.stderr, out
-    assert (tmp_path / "run" / "prepare.log").read_text() == f"RAN {tmp_path}/run/prepare.sh\n"
-    prep = (tmp_path / "run" / "prepare.sh").read_text()
-    assert prep.count(f'"{tmp_path}/run/overlay/foundation/hardware/') == 3
-    assert f'RUN_DIR="{tmp_path}/run/session"' in prep

@@ -12,18 +12,16 @@ gamepad `/teleop_cmd_vel` wins) → `/cmd_vel` → walker. Contract: [../SPEC.md
 | `fcctl.sh` | Runs on the Pi from `~/fc-v1/robot/`: `status` (incl. `phase`/`light`, `mux_alive`, `mux_ok`, `ros.mux`), `ready [profile] [--confirm] [--no-home]`, `down [--keep-stack]`, `start <profile> --confirm`, `stop`, `bridge start\|stop`, `cam start\|stop` (POV feed), `imu-test <seconds>`, `imu-level [check\|show]` (accel bias calibration, below), `i2c-recover`, plus `walk`/`rest` and `boot` (service only). |
 | `readiness.py` | Pure: the `status` phase (`off/starting/homed/standing/ready/fault`) and the controller check `ready` uses. |
 | `boot/` | Power-on service, prepared and **not installed**: `fc-boot.service`, `install.sh` (install/uninstall/status/print). What it does, rollback and the homing-posture evidence: [boot/README.md](boot/README.md). |
-| `profiles/stock.sh` | Class platform: monorepo `ros2 launch neural_controller launch.py teleop:=False` + teleop→`/teleop_cmd_vel` + `cmd_vel_mux_node`. Domain 0. Default because it is the simplest stack known to walk (25 min on Nov 19, no driver fault), with the stock driver `01813d58` and the same policy as u6 (`ecf3a4ab`); the Pi's neural_controller has local changes, so it is "as installed", not pristine. `FC_IMU_FILTER=1` by default ([below](#imu-driver-v5-on-both-robots-since-2026-11-28-operator-approved)). |
-| `profiles/tej_u6.sh` | Tej's `software-ballkick-20261120-u6` via his `kickseen6` kit (prepare + start-native), fresh run dir, no HTTP API; + teleop→`/teleop_cmd_vel`. Domain 168. |
-| `profiles/stock_hh0.sh`, `profiles/tej_u6_hh0.sh` | Aliases of the base profile with `--heading-hold off` (set `FC_HEADING_HOLD=0`, source the base; `--heading-hold on` with an alias is refused). |
+| `profiles/stock.sh` | Class platform: monorepo `ros2 launch neural_controller launch.py teleop:=False` + teleop→`/teleop_cmd_vel` + `cmd_vel_mux_node`. Domain 0. Default because it is the simplest stack known to walk (25 min on Nov 19, no driver fault), with the stock driver `01813d58` and policy `ecf3a4ab`; the Pi's neural_controller has local changes, so it is "as installed", not pristine. `FC_IMU_FILTER=1` by default ([below](#imu-driver-v5-on-both-robots-since-2026-11-28-operator-approved)). |
+| `profiles/stock_hh0.sh` | Alias of the base profile with `--heading-hold off` (set `FC_HEADING_HOLD=0`, source the base; `--heading-hold on` with an alias is refused). |
 | `stack_overlay.py` | The one per-start overlay builder (generalises `imu/heading_hold.py`, whose kp=0 policy helper it reuses): `--speed-cap`, `--back-cap`, `--heading-hold off`, and (stock) the lie-down controller, in `<run>/overlay/`, re-read and verified (YAML parsed and compared with the source plus exactly the intended edits; launch text compared; policies compared; gains/limits never wider). Any failure refuses the start before motion. Details: [Stack options](#stack-options-spec-v11). |
 | `sim/liedown_sim.py` | Laptop only (not staged): MuJoCo check of the gentle lie-down. [Gentle lie-down](#gentle-lie-down-stock-down-and-stop). |
-| `stage.sh <host>` | Laptop: rsync this dir (minus `vendor/`, `provision/`, `sim/`) to `<host>:~/fc-v1/robot/`, print changes; copy `fc/config/link.key` (0600) and write `robot_id` from the `robots.json` entry for `<host>` (or `FC_ROBOT_ID`). Keeps the Pi-side `imu_params.json` (excluded from `--delete`). `sha_check.sh <host>` (read-only) then compares every staged file's sha256 and prints MATCH. |
+| `stage.sh <host>` | Laptop: rsync this dir (minus `provision/`, `sim/`; files removed here are removed on the Pi) to `<host>:~/fc-v1/robot/`, print changes; copy `fc/config/link.key` (0600) and write `robot_id` from the `robots.json` entry for `<host>` (or `FC_ROBOT_ID`). Keeps the Pi-side `imu_params.json` (excluded from `--delete`). `sha_check.sh <host>` (read-only) then compares every staged file's sha256 and prints MATCH. |
 | `provision/` | Laptop: `provision.sh [--check] <host> <id> <team> <tag>` takes a new Pi to game-ready (read-only probe + readiness report; stages via `stage.sh`; writes only `~/fc-v1/` unless `--fix-clone-identity` or `--apply-os`, which applies the Pi OS items below to a fresh card via `provision/os_items.sh`). Second-robot plan, clone vs class card, and per-robot calibration: [provision/PROVISION.md](provision/PROVISION.md). Not staged to the Pi. |
 | `camstream.py` | Optional robot-POV feed: front camera as small MJPEG on :8090 (`/stream.mjpg`, `/frame.jpg`, `/health`) for the laptop Play screen (`cam_url` in robots.json; blue: `http://10.5.6.112:8090/stream.mjpg`). Started by `fcctl.sh cam start`. `--source picamera2` opens the sensor at the stream rate (sensor `FrameRate` = `--fps`); `--source ros` subscribes read-only to camera_ros `/camera/image_raw/compressed`. Cost: [Robot-POV feed](#robot-pov-feed-cam-measured-on-mts-2026-11-25). |
 | `net.sh` | Pi Wi-Fi for demo venues, one JSON line out: `status`, `radio-on`, `add <ssid>` (password on stdin only → root 0600 keyfile), `prefer <ssid>...`, `join <ssid>`, `up <ssid>...`. [Network](#network). |
 | `visitor.sh`, `dispatcher/` | Stanford Visitor's Cisco sign-in ACCEPT pressed headlessly; `dispatcher/90-fc-visitor` (installed on both robots Nov 30 by `dispatcher/install.sh`) runs it whenever wlan0 joins Visitor. |
 | `keygen.py` | Laptop, once: `python -m fc.robot.keygen` writes `fc/config/link.key` (0600, gitignored). |
-| `vendor/tej_u6/` | Text sources/configs/manifests of u6, the kit, its driver source and gateway source (3.5 MB). Full archive with binaries: `~/workspace/pupper-foundation-artifacts/tej_u6_20261120.tar.gz` (+ `.sha256`, `be1cd1e2…c38781`, 279 MB: u6 release, full kit, pinned dependency sources; driver/native .so match the kit's hashes). |
 
 ## Velocity topology (one mux, one `/cmd_vel` publisher)
 
@@ -32,7 +30,6 @@ Checked on mts 2026-11-23 by reading the installed launch files (no stack starte
 | Profile | Who starts the mux | `/cmd_vel` publishers | mux inputs, priority order (500 ms timeout) |
 | --- | --- | --- | --- |
 | `stock` | `stock.sh` (`ros2 run cmd_vel_mux cmd_vel_mux_node`). The Pi's installed `neural_controller/launch/launch.py` (identical to its `src/` copy) starts **no** mux, and `teleop:=False` really drops its teleop node. A laptop monorepo copy that starts a mux is a different revision. | `cmd_vel_mux` only | 0 `/teleop_cmd_vel` ← our `teleop_twist_joy` (gamepad); 1 `/llm_cmd_vel` ← `fc_drive_bridge` only; 2 `/person_following_cmd_vel` ← nobody |
-| `tej_u6` | Tej's `lab6_session.launch.py` (a "required" node: its exit shuts the whole session down). `tej_u6.sh` starts no second one. | `cmd_vel_mux` only | 0 `/teleop_cmd_vel` ← our `teleop_twist_joy` (`FC_TELEOP=0` drops it); 1 `/llm_cmd_vel` ← `fc_drive_bridge` only (his HTTP API, the other publisher, is not started); 2 `/person_following_cmd_vel` ← his Lab 5 follower |
 
 **Graph queries need time (2026-11-23, mts).** Each `rosq` call is a new DDS participant and discovers a
 stack-sized graph in random order over seconds. The old fixed 1.5 s spin produced `ready`'s verify failure
@@ -44,8 +41,7 @@ the cause (checked): DDS islands. Under `ROS_LOCALHOST_ONLY=1` rmw_fastrtps (Jaz
 participant ids 0-11, and long-lived participants all saw each other in the repro. Remaining limit: Fast DDS
 allocates participant ids host-wide (UDP port 7000+id, across domains); two participants with ids >= 32 would
 never meet, so `status` reports `dds.participants`/`max_id` and warns from id 28. Two robots on one Wi-Fi do
-not cross-talk in this mode (only 127.0.0.1 is ever contacted); profiles keep it unchanged (Tej's kit forces
-`ROS_LOCALHOST_ONLY=1` itself, so all processes share one mode). `ready`'s verify step now rechecks the
+not cross-talk in this mode (only 127.0.0.1 is ever contacted); profiles keep it unchanged (all processes share one mode). `ready`'s verify step now rechecks the
 topology for up to 15 s before failing and reports the probe's problem text.
 
 The joystick input needs |value| > 0.05 to take over, so the gamepad's idle zeros do not mask the bridge.
@@ -115,14 +111,14 @@ fc/robot/stage.sh mts                       # laptop
 ssh mts bash ~/fc-v1/robot/fcctl.sh status
 ssh mts bash ~/fc-v1/robot/fcctl.sh start stock --confirm --speed-cap 0.80   # ROBOT ON THE STAND: homes the legs
 #   move the robot to the floor, then:
-ssh mts bash ~/fc-v1/robot/fcctl.sh ready --confirm  # stands the walker (tej_u6: waits for Options), starts the bridge
+ssh mts bash ~/fc-v1/robot/fcctl.sh ready --confirm  # stands the walker, starts the bridge
 ssh mts bash ~/fc-v1/robot/fcctl.sh down    # bridge zero -> lowered to its belly (stock) -> legs off -> stack down
 ```
 
 `ready stock --confirm` with nothing running does the start (homing) itself and then stops at `homed`
 (`"next":"ready"`): move the robot to the floor and run `ready` again (`--stand-now` stands it right away,
 on the stand, for in-air tests). Manual equivalent of `ready`:
-DualSense X (tej_u6: Options) or `fcctl.sh walk`, then `bridge start`. R3 = e-stop. Between matches `down --keep-stack` lies it down
+DualSense X or `fcctl.sh walk`, then `bridge start`. R3 = e-stop. Between matches `down --keep-stack` lies it down
 and keeps it homed, so the next `ready` needs neither the stand nor `--confirm`.
 
 ## `ready` / `down` / `status` phase (interface for the laptop UI)
@@ -162,7 +158,7 @@ JSON object per line on stdout (logs go to stderr), for example (stack already h
 `lying_down`, `down` (`done`; `"stack":"kept"` with `--keep-stack`, else the `stop` result in `stop`; `"aborted"`
 when an E-STOP cut the lowering short). No bridge to park (or no confirmation): `bridge_stopped` comes second, as
 before. `lowering` has `"gentle":true` (lowered
-under position control first) or `"gentle":false` with a "WILL DROP" message (no lie-down controller: u6,
+under position control first) or `"gentle":false` with a "WILL DROP" message (no lie-down controller:
 `FC_LIEDOWN=0`, or the STRICT handover refused); it is omitted when no leg controller is active.
 `ready` adds `rearmed` after an e-stop (below) and `homed` carries the running `speed_cap`/`back_cap`/`heading_hold`.
 
@@ -191,8 +187,7 @@ bridge after the lowering; (2) **gamepad R3**: the overlay appends `neural_contr
 switch buttons keep their controllers; verified at build); (3) `fc_lie_down`'s deactivation list
 (`PROFILE_LEG_CONTROLLERS`). A bridge that does not confirm the park (older release) is stopped as before:
 then only R3 aborts. A `down` that finds the e-stop latch skips the hand-over. `ready` replaces a bridge left
-parked by an interrupted `down`. Not for u6
-(pinned kit, latched Stop gateway): `down` drops as before with the warning. `FC_LIEDOWN=0 fcctl.sh start stock
+parked by an interrupted `down`. `FC_LIEDOWN=0 fcctl.sh start stock
 --confirm` starts without it (with no other option, the stock launch is then unchanged).
 
 Sim evidence (2026-11-23, `FORCE_CPU=1 .venv/bin/python final_project/fc/robot/sim/liedown_sim.py`, pupper-mjlab
@@ -238,15 +233,9 @@ still read `standing`/`ready` until R3 (which deactivates) or `down`.
   current pose to the stance (`init_duration`), then fades the policy in. Assumption to confirm read-only:
   the Pi's installed `estop_controller` is that stock binary, e.g.
   `strings ~/pupperv3-monorepo/ros2_ws/install/joy_utils/lib/joy_utils/estop_controller | grep -c switch_controller_backend`
-  = 0. If it were Tej's gateway instead, `ready` falls back to `waiting_operator` (no harm).
-- `tej_u6`, `tej_u6_hh0`: no, by design. Tej's Stop gateway owns `/controller_manager/switch_controller`,
-  starts **latched** and refuses every activation until a physical Options press (vendor
-  `joy_utils/include/joy_utils/stop_arbiter.hpp` `submit()`; `estop_controller.cpp` constructs it latched;
-  u6 has no software Start/release service). `ready` tries once (a refused request has no side effect),
-  then shows "press Options" and continues by itself: Options alone activates `controller_names[0]` =
-  `neural_controller_default`. Faking a `/joy` Options press would defeat the latch, so `ready` does not.
+  = 0. If it were a latching gateway instead, `ready` falls back to `waiting_operator` (no harm).
 - After R3: stock `ready` re-stands it like X would (Ready is a deliberate operator action; nothing
-  re-stands automatically). tej_u6 stays latched until Options.
+  re-stands automatically).
 
 Power-on autostart and the homing-posture finding: [boot/README.md](boot/README.md).
 
@@ -260,14 +249,9 @@ way (no overlay = stock defaults: cap 0.49, back cap 0.3, hold on).
 - **Speed cap** (fast-gait.md: the walker clips to the policy's ±1.5, then `max_vx_forward` 0.49, then the
   jump-slot cap = `speed_cap` if > 0, else the JSON walk cap 0.49, on vx and vy): sets `max_vx_forward` and
   `speed_cap` to X. `max_vx_backward` (0.3, see back cap) and wz (±2.0) are unchanged. stock: `neural_controller_default` and
-  its chord partner `_default_alt` in the overlay config.yaml. tej_u6: `neural_controller_default` and
-  `gemini_walk`, set in the launch file's in-memory baseline (inserted before `session_skill_controllers`, which
-  raises if `max_vx_forward` is missing). **u6 limits:** `lab6-session.yaml` stays byte-identical (Tej's launch
-  pins its sha), the kit scripts stay sha-checked, his trick controllers derived from that baseline inherit the
-  cap, and the Stop gateway is untouched.
+  its chord partner `_default_alt` in the overlay config.yaml.
 - **Back cap** (`--back-cap X`, 0.30..0.60; [walker-backward.md](../notes/walker-backward.md)): sets
-  `max_vx_backward` to X on the same walkers as the speed cap (stock `_default_alt` has none: inserted; u6: the
-  in-memory baseline, raises if missing). Refused above the effective speed cap (the jump-slot cap clips backward
+  `max_vx_backward` to X on the same walkers as the speed cap (stock `_default_alt` has none: inserted). Refused above the effective speed cap (the jump-slot cap clips backward
   vx too: pass `--speed-cap`, e.g. 1.5). Absent = today's 0.3, and with no other option no overlay is built.
   `ready` on a running stack refuses a different `--back-cap` (down first). The app sets the brain's backward clamp
   to the robot's reported `back_cap`. Presets: `_stack.back_cap`; `ctl ready <robot> --home --back-cap X` for one start.
@@ -281,7 +265,7 @@ way (no overlay = stock defaults: cap 0.49, back cap 0.3, hold on).
   `ros2_control_node`), joy and estop_controller are unchanged; the verifier refuses if any of them left the
   list. Inactive policy slots stay (not updated, so no CPU; R3 and fcctl name them). The installed launch.py has
   no argument for either node (`sim:=True` also swaps the URDF), hence the overlay. `--lean off` with no other
-  option = the stock launch. Refused for tej_u6. Status: `lean`, `not_launched`, `camera`.
+  option = the stock launch. Status: `lean`, `not_launched`, `camera`.
 - **Heat** (`status` field `heat`, `heat.py`): CPU governor and MHz, fan state/rpm, top 5 processes by CPU over
   0.5 s (pct per core). `python -m fc.ctl pi <robot>` prints it as a second line.
 - `ready` on a running stack with different options fails at `profile` ("down first": a new start re-homes).
@@ -291,7 +275,7 @@ way (no overlay = stock defaults: cap 0.49, back cap 0.3, hold on).
 
 Off unless started; a separate process, never in the control path. The lean stock stack has no camera node,
 so `cam start` opens the CSI camera (imx296) itself; if the running stack launched the camera node
-(`--lean off` / `--camera on`, or tej_u6) it subscribes to that topic instead. `start` with the camera node stops
+(`--lean off` / `--camera on`) it subscribes to that topic instead. `start` with the camera node stops
 a running feed first (one sensor owner). `stop` (and `down`, when it stops the stack) ends it.
 
     bash fcctl.sh cam start                          # 160x120 @ 5 fps (default)
@@ -325,7 +309,7 @@ The bridge keeps a persistent `/controller_manager/switch_controller` + `list_co
 `"estop": true` (same auth/robot/replay rules), or a quaternion tilt > `--fallen-tilt-deg` (45) held
 `--fallen-hold-s` (0.5 s), triggers the stock R3 action once: publish `std_msgs/Empty` on `/emergency_stop` (every
 active neural controller zeroes kp, kd = 0.1, at its next update) and send `SwitchController(deactivate = active
-leg controllers + walker, BEST_EFFORT)` (only profile leg names, so u6's gateway accepts it), re-listing at
+leg controllers + walker, BEST_EFFORT)` (only profile leg names), re-listing at
 20 Hz until no leg controller is active (resend after 1 s, 3 tries). Then it **latches**: zero only, acks
 `"estopped": true` (`hold: "estopped"`, `bridge.estop_reason` `link`|`fallen`), repeated estop packets are acked
 and change nothing. `run/estop.json` (0600; reason, tilt, R3 timings) survives bridge restarts (a restarted
@@ -374,13 +358,12 @@ legs off, `estop.reason` `fallen`); red's link E-STOP + Get up re-arm on the sta
 1. Link e-stop from the UI while walking slowly: legs off within a frame, UI shows estopped, Get up re-arms.
 2. Get up timed after a fallen cutoff: robot set on its belly, Get up stands it in ~20 s without homing; on its side
    Get up refuses (`at:"upright"`) and nothing moves.
-3. tej_u6 overlay launch with `--speed-cap` (not yet run).
 
 State lives in `~/fc-v1/run/` (pidfiles with process start times, `active` = profile + run dir, `lock`,
 `bridge_state.json`); each start
 gets `~/fc-v1/runs/<UTC>-<profile>/` with all logs. `start` refuses if any `ros2_control_node`,
 `persistent_session.py` or `ros2 launch` is already running. `stop` only signals processes fcctl recorded
-(tej_u6: Tej's own `session.sh shutdown` on our run dir) and never SIGKILLs. `FC_TELEOP=0` drops the added
+and never SIGKILLs. `FC_TELEOP=0` drops the added
 teleop node; `FC_STATUS_BATTERY=1` makes `status` read the battery ADC (shared I2C bus, off by default).
 The `lock` (fd 9) serialises `start`/`stop`/`bridge start`; spawned processes never inherit it, and `start`
 releases it once the detached starter runs, so `stop` works during homing (it stops the starter first).

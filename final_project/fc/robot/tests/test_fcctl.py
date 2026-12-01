@@ -205,11 +205,11 @@ def test_adopts_orphan_pid_tmp(fc):
     os.remove(fc.root / "run" / "teleop.pid")
 
 
-# Profiles with stack options (stock/tej_u6 + --speed-cap/--heading-hold, *_hh0 aliases) call fc_stack_overlay
+# Profiles with stack options (stock + --speed-cap/--heading-hold, the stock_hh0 alias) call fc_stack_overlay
 # first in profile_start, like the real ones (profiles/stock.sh: `fc_stack_options_set`).
-FAKE_HH0_PROFILE = FAKE_PROFILE.replace("profile_start() {\n", 'profile_start() {\n  fc_stack_overlay u6 "$1" || return 1\n') + \
+FAKE_HH0_PROFILE = FAKE_PROFILE.replace("profile_start() {\n", 'profile_start() {\n  fc_stack_overlay stock "$1" || return 1\n') + \
     "\nFC_HEADING_HOLD=0; PROFILE_HEADING_HOLD=off\n"
-FAKE_OPT_PROFILE = FAKE_PROFILE.replace("profile_start() {\n", 'profile_start() {\n  if fc_stack_options_set; then fc_stack_overlay u6 "$1" || return 1; fi\n') + \
+FAKE_OPT_PROFILE = FAKE_PROFILE.replace("profile_start() {\n", 'profile_start() {\n  if fc_stack_options_set; then fc_stack_overlay stock "$1" || return 1; fi\n') + \
     "\nPROFILE_HEADING_HOLD=on\n"
 FAKE_HH_TOOL = r"""
 import json, os, sys
@@ -231,7 +231,7 @@ print(json.dumps({"kind": kind, "verified": True, "speed_cap": cap, "speed_cap_e
 
 
 def test_overlay_failure_refuses_start(fc):
-    # The real stack_overlay.py: no Tej tree here, so it must fail loudly and nothing may be spawned.
+    # The real stack_overlay.py: no monorepo tree here, so it must fail loudly and nothing may be spawned.
     (fc.robot / "profiles" / "fakehh.sh").write_text(FAKE_HH0_PROFILE)
     start = fc("start", "fakehh", "--confirm")
     assert start["ok"] is False
@@ -251,13 +251,13 @@ def test_status_reports_heading_hold_off(fc):
     assert start["ok"] and start["heading_hold"] == "off", start
     st = fc("status")
     assert st["heading_hold"] == "off" and st["heading_hold_overlay"]["verified"] is True
-    assert st["heading_hold_overlay"]["sha256"].startswith("9f5a3e98") and st["heading_hold_overlay"]["kind"] == "u6"
+    assert st["heading_hold_overlay"]["sha256"].startswith("9f5a3e98") and st["heading_hold_overlay"]["kind"] == "stock"
     assert lock_holders(fc.root) == []
     assert fc("stop")["ok"]
 
 
 def test_lean_option_recorded_and_refused_without_profile_support(fc):
-    # a profile without PROFILE_LEAN (like tej_u6) refuses --lean/--camera before anything starts
+    # a profile without PROFILE_LEAN refuses --lean/--camera before anything starts
     r = fc("start", "fake", "--confirm", "--lean", "on")
     assert r["ok"] is False and "no --lean/--camera option" in r["error"], r
     assert fc("start", "fake", "--confirm", "--lean", "maybe")["error"].startswith("--lean needs on|off")

@@ -6,7 +6,7 @@
 # 2026-11-23: install/.../launch.py == src/.../launch.py; a laptop monorepo copy that starts a mux is a
 # different revision). READY also requires the live graph to show exactly one /cmd_vel publisher.
 # Stock driver (no 100 ms stale-IMU kill), stock estop_controller (X = neural_controller_default,
-# R3 = e-stop, Options = resume), default_policy.json sha ecf3a4ab (same policy as tej_u6).
+# R3 = e-stop, Options = resume), default_policy.json sha ecf3a4ab.
 # Sourced by fcctl.sh, which provides fc_spawn / fc_alive / fc_signal_group / fc_log.
 
 PROFILE_DESC="pupperv3-monorepo neural_controller launch.py + teleop->mux"

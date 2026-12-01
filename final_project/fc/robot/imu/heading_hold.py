@@ -7,29 +7,22 @@ walks (|v| > 0.05) with |wz command| < 0.1. With the drifting BNO yaw that turns
 the robot for real, and it overrides small laptop yaw commands. The camera loop
 on the laptop closes yaw instead, so the hold should be off.
 
-Where it lives (verified 2026-11-23):
-  - u6 gemini_walk: static-idle-native-20261102 neural_controller.cpp:291-319
-    (md5 822e068f...), policy default_policy.json (sha ecf3a4ab...) carries
-    "heading_hold": {"kp": 1.5, "clip": 1.0, ...}; kp <= 0 disables it.
-  - stock monorepo neural_controller (Pi working tree, rebuilt 2026-10-12):
-    same logic (neural_controller.cpp:264-275); launch/default_policy.json has the
-    same block. legacy_walk_policy.json has no gait_reference, so no hold.
+Where it lives (verified 2026-11-23): stock monorepo neural_controller (Pi working
+tree, rebuilt 2026-10-12, neural_controller.cpp:264-275); launch/default_policy.json
+carries "heading_hold": {"kp": 1.5, "clip": 1.0, ...}; kp <= 0 disables it.
+legacy_walk_policy.json has no gait_reference, so no hold.
 The hold is configured only from the policy JSON, so the overlay is a policy
 copy with heading_hold.kp = 0 plus a way to point the walker at it.
 
 Subcommands (run on the Pi with system python3; writes only under OUT_DIR,
 which must lie inside --root, default $FC_ROOT or ~/fc-v1):
   policy SRC OUT     byte-minimal copy of SRC with heading_hold.kp = 0
-  u6 OUT_DIR         copy of the pinned u6 launch dir whose generated controller
-                     config points neural_controller_default and gemini_walk at
-                     the kp=0 policy (sha-pinned inside the launch file)
   stock OUT_DIR      launch_hh0.py + config.yaml for `ros2 launch`, stock line
-u6/stock re-read what they wrote and verify it (only kp and the policy path
+stock re-reads what it wrote and verifies it (only kp and the policy path
 differ from the sources) before printing one JSON line; any failure exits non-zero.
 
-How a profile applies it: profiles/stock_hh0.sh and tej_u6_hh0.sh set
-FC_HEADING_HOLD=0 and source the base profile, whose profile_start calls
-fcctl.sh now builds every walker overlay with ../stack_overlay.py (which reuses these helpers); this
+How a profile applies it: profiles/stock_hh0.sh sets FC_HEADING_HOLD=0 and
+sources the base profile. fcctl.sh builds every walker overlay with ../stack_overlay.py (which reuses these helpers); this
 CLI remains for inspection. See fc/robot/README.md.
 """
 from __future__ import annotations
@@ -43,10 +36,6 @@ import shutil
 import sys
 
 HOME = os.path.expanduser("~")
-U6_HW = HOME + "/pupper-foundation-session-20261029/software-ballkick-20261120-u6/foundation/hardware"
-U6_POLICY = HOME + "/pupper-foundation-session-20261029/static-idle-native-20261102/install/share/neural_controller/launch/default_policy.json"
-U6_POLICY_SHA = "ecf3a4ab8ea392dccda64977faa29d813dadc0d6099ae3abff5f84cc57156712"
-U6_LAUNCH_ANCHOR = "    controllers = runtime_config.session_skill_controllers(selected)\n"
 STOCK_NC = HOME + "/pupperv3-monorepo/ros2_ws/src/neural_controller/launch"
 # What `ros2 launch neural_controller launch.py` (profile stock) really runs; the overlay is built from
 # STOCK_NC, so both must be byte-identical or the A/B would compare different launches.
@@ -106,46 +95,6 @@ def policy_hh0(src, out, kp=0.0):
             "source_sha256": sha256(src), "heading_hold": mod["heading_hold"]}
 
 
-def _u6_patch(policy, sha):
-    return (
-        "    # FC v1 heading-hold overlay (fc/robot/imu/heading_hold.py): the same policy\n"
-        "    # with heading_hold.kp = 0, pinned by sha256. Nothing else differs.\n"
-        "    fc_policy = Path(%r)\n"
-        "    if hashlib.sha256(fc_policy.read_bytes()).hexdigest() != %r:\n"
-        "        raise ValueError(\"FC heading-hold-off policy changed: \" + str(fc_policy))\n"
-        "    models = [fc_policy.resolve() for _ in models]\n" % (policy, sha))
-
-
-def _u6_launch_src():
-    src = open(os.path.join(U6_HW, "lab6_session.launch.py")).read()
-    if src.count(U6_LAUNCH_ANCHOR) != 1:
-        raise OverlayError("u6 launch file layout changed; refusing to patch")
-    return src
-
-
-def build_u6(out_dir, policy=None):
-    """Overlay launch dir for persistent_session.py prepare --launch/--config/--urdf."""
-    out_dir = os.path.abspath(out_dir)
-    policy = policy or os.path.join(out_dir, "default_policy-hh0.json")
-    if sha256(U6_POLICY) != U6_POLICY_SHA:
-        raise OverlayError("u6 walking policy is not the demonstrated one; refusing")
-    pol = policy_hh0(U6_POLICY, policy)
-    hw = os.path.join(out_dir, "foundation", "hardware")
-    os.makedirs(hw, exist_ok=True)
-    src = _u6_launch_src()
-    patched = src.replace(U6_LAUNCH_ANCHOR, _u6_patch(pol["policy"], pol["sha256"]) + U6_LAUNCH_ANCHOR)
-    with open(os.path.join(hw, "lab6_session.launch.py"), "w") as f:
-        f.write(patched)
-    shutil.copy2(os.path.join(U6_HW, "lab6-session.yaml"), hw)
-    fs = os.path.join(hw, "floor_stock")
-    os.makedirs(fs, exist_ok=True)
-    for name in ("baseline-expanded.urdf", "shutdown_coordinator.py"):
-        shutil.copy2(os.path.join(U6_HW, "floor_stock", name), fs)
-    return {"launch": os.path.join(hw, "lab6_session.launch.py"),
-            "config": os.path.join(hw, "lab6-session.yaml"),
-            "urdf": os.path.join(fs, "baseline-expanded.urdf"), **pol}
-
-
 def build_stock(out_dir, policy=None):
     out_dir = os.path.abspath(out_dir)
     os.makedirs(out_dir, exist_ok=True)
@@ -188,21 +137,6 @@ def _same(path, expected, what):
         raise OverlayError("%s differs from what the overlay should be: %s" % (what, path))
 
 
-def verify_u6(r):
-    """Check the u6 overlay on disk: only the policy (kp) and the inserted, sha-pinned patch differ."""
-    _verify_policy(r, U6_POLICY)
-    src = _u6_launch_src()
-    _same(r["launch"], src.replace(U6_LAUNCH_ANCHOR, _u6_patch(r["policy"], r["sha256"]) + U6_LAUNCH_ANCHOR),
-          "u6 overlay launch")
-    hw = os.path.dirname(r["launch"])
-    for rel in ("lab6-session.yaml", "floor_stock/baseline-expanded.urdf", "floor_stock/shutdown_coordinator.py"):
-        if sha256(os.path.join(hw, rel)) != sha256(os.path.join(U6_HW, rel)):
-            raise OverlayError("u6 overlay copy differs from the release: " + rel)
-    if os.path.dirname(r["config"]) != hw or os.path.dirname(os.path.dirname(r["urdf"])) != hw:
-        raise OverlayError("u6 overlay config/urdf are not launch siblings (prepare would refuse)")
-    return True
-
-
 def verify_stock(r):
     """Check the stock overlay on disk: config differs only in the default_policy model paths."""
     _verify_policy(r, os.path.join(STOCK_NC, "default_policy.json"))
@@ -221,8 +155,10 @@ def build(kind, out_dir, root, policy=None):
     out_dir = check_out_dir(out_dir, root)
     if policy:
         check_out_dir(policy, root)
-    r = build_u6(out_dir, policy) if kind == "u6" else build_stock(out_dir, policy)
-    (verify_u6 if kind == "u6" else verify_stock)(r)
+    if kind != "stock":
+        raise OverlayError("unknown kind %r" % kind)
+    r = build_stock(out_dir, policy)
+    verify_stock(r)
     return {"kind": kind, "verified": True, **r}
 
 
@@ -233,12 +169,11 @@ def main(argv=None):
     p.add_argument("src")
     p.add_argument("out")
     p.add_argument("--kp", type=float, default=0.0)
-    for name in ("u6", "stock"):
-        q = sub.add_parser(name)
-        q.add_argument("out_dir")
-        q.add_argument("--policy", help="where to write the kp=0 policy (default OUT_DIR/default_policy-hh0.json)")
-        q.add_argument("--root", default=os.environ.get("FC_ROOT") or HOME + "/fc-v1",
-                       help="refuse to write outside this directory (default $FC_ROOT or ~/fc-v1)")
+    q = sub.add_parser("stock")
+    q.add_argument("out_dir")
+    q.add_argument("--policy", help="where to write the kp=0 policy (default OUT_DIR/default_policy-hh0.json)")
+    q.add_argument("--root", default=os.environ.get("FC_ROOT") or HOME + "/fc-v1",
+                   help="refuse to write outside this directory (default $FC_ROOT or ~/fc-v1)")
     a = ap.parse_args(argv)
     try:
         if a.cmd == "policy":
