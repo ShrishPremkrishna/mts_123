@@ -263,3 +263,30 @@ def test_status_asked_before_a_reset_to_unknown_never_lands(app):
     assert app.robot_phase.get("blue") is None and app.phase_age("blue") is None
     status(app, "blue", {"phase": "off", "estopped": False})       # a status asked after the reset still lands
     assert app.robot_phase.get("blue") == "off"
+
+
+def test_ssh_falls_back_to_lan_when_the_configured_host_is_silent(app):
+    """Tailscale down at a venue router: ops go to the robot's mDNS name, then its venue address; a live host wins."""
+    from fc.app import pick_ssh_host
+    up = set()
+    app.ssh_probe = lambda h: h in up
+    app.udp_hosts["blue"] = "192.168.8.20"
+    cmd = ["ssh", "-o", "BatchMode=yes", "--", "mts", "bash ~/fc-v1/robot/fcctl.sh status"]
+    up.add("pi@mts.local")
+    state = {"cmd": " ".join(cmd)}
+    assert app._ssh_via("blue", cmd, state)[4] == "pi@mts.local" and "pi@mts.local" in state["cmd"]
+    up.clear(); up.add("pi@192.168.8.20")
+    assert app._ssh_via("blue", cmd)[4] == "pi@192.168.8.20"
+    up.add("mts")
+    assert app._ssh_via("blue", cmd) == cmd                                  # configured host answers: unchanged
+    up.clear()
+    assert app._ssh_via("blue", cmd) == cmd                                  # nobody answers: ssh reports why
+    assert app._ssh_via("blue", ["echo", "DRY-RUN:", *cmd])[0] == "echo"     # dry run untouched
+    t0 = time.monotonic()                                                    # a hanging probe costs at most wait_s
+    assert pick_ssh_host(["a", "b"], probe=lambda h: h == "b" or time.sleep(5), wait_s=0.3) == "b"
+    assert time.monotonic() - t0 < 1.0
+    app.reply["st"] = {"phase": "homed", "estopped": False}                  # a real op goes via the fallback
+    app.ssh_probe = lambda h: h == "pi@mts.local"
+    app._refresh_status("blue")
+    assert app.reply["calls"][-1][-2] == "pi@mts.local"
+

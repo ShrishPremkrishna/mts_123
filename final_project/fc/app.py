@@ -18,6 +18,7 @@ import os
 import re
 import shlex
 import signal
+import socket
 import subprocess
 import sys
 import threading
@@ -31,7 +32,7 @@ from pathlib import Path
 from .brain import Brain, Coach, TiltThrottle, shape
 from .brain import DEFAULTS as BRAIN_DEFAULTS
 from .core import CONFIG, Cmd, RobotCfg, World, load_field, load_params, wrap
-from .link import CEIL, Link
+from .link import CEIL, Link, resolve_host
 from .media import CamFeed, Recorder
 from . import ops as OPS
 from .play import (AUTO_AFTER_ROLL, AUTO_RESETS, FLOW_CHOICES, FLOW_DEFAULTS, FLOW_LIMITS, JOBS, RESTART_MODES, AutoPlay,
@@ -109,6 +110,7 @@ HOST_RE = re.compile(r"[A-Za-z0-9_.@-]{1,253}")   # robots.json host: [user@]nam
 # ssh to the Pi: fail in ~15 s when Wi-Fi drops mid-op (keepalives), so a running op never blocks the next
 # Ready for its whole timeout; never prompt (BatchMode).
 SSH_OPTS = ("-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3")
+SSH_PROBE_S = 3.0   # the robots.json ssh host must accept a connection this fast, else the robot's LAN/mDNS address is used
 IMU_TEST_S = (1, 900)
 IMU_MODES = ("auto", "bno", "ros")
 IMU_CONDITION_RE = re.compile(r"[a-z0-9_]{1,24}")
@@ -216,6 +218,35 @@ def cam_url_for(url: str, host: str) -> str:
         return url
     p = urllib.parse.urlsplit(url)
     return p._replace(netloc=host + (f":{p.port}" if p.port else "")).geturl()
+
+
+def ssh_port_open(host: str, timeout: float = SSH_PROBE_S) -> bool:
+    """Does host's sshd (port 22) accept a TCP connection within timeout? No login; aliases via ssh -G."""
+    ip = resolve_host(host)
+    if not ip:
+        return False
+    try:
+        socket.create_connection((ip, 22), timeout).close()
+        return True
+    except OSError:
+        return False
+
+
+def pick_ssh_host(candidates: list[str], probe=ssh_port_open, wait_s: float = SSH_PROBE_S + 1.0) -> str:
+    """The first candidate, in order, whose sshd answers. All are probed at once, so a dead first one (Tailscale
+    down at a venue router without internet) costs about wait_s. None answers: the first (ssh reports why)."""
+    if len(candidates) < 2:
+        return candidates[0]
+    res: dict[str, bool] = {}
+    threads = [threading.Thread(target=lambda h=h: res.__setitem__(h, probe(h)), daemon=True) for h in candidates]
+    for t in threads:
+        t.start()
+    deadline = time.monotonic() + wait_s
+    for h, t in zip(candidates, threads):
+        t.join(max(0.0, deadline - time.monotonic()))
+        if res.get(h):
+            return h
+    return candidates[0]
 
 
 def pov_feeds_allowed(source: str, video: str | None, camera: str, linked: bool) -> bool:
@@ -631,6 +662,11 @@ class App:
         self.ball_color_path = CONFIG / "ball_color.json"
         self.all_robots, cfg_udp = load_robot_config()
         self.udp_hosts = {**cfg_udp, **(udp_hosts or {})}
+        self.ssh_probe = ssh_port_open   # tests swap in a fake
+        try:   # mDNS names, the ssh fallback when the robots.json host (Tailscale) does not answer
+            self.mdns = {k: v.get("mdns", "") for k, v in json.loads((CONFIG / "venues.json").read_text())["robots"].items()}
+        except (OSError, ValueError, KeyError, AttributeError):
+            self.mdns = {}
         self.all_robots = [replace(r, cam_url=cam_url_for(r.cam_url, self.udp_hosts.get(r.id, ""))) for r in self.all_robots]
         ids = robot_ids or default_robot_ids(source, self.all_robots, self.udp_hosts)
         self.skipped = [] if robot_ids else [r.id for r in self.all_robots if r.id not in ids]
@@ -2265,10 +2301,28 @@ class App:
                   "sys.exit(int(sys.argv[3]))\n")
         return [sys.executable, "-c", script, json.dumps(lines), shown, str(rc)]
 
+    def _ssh_via(self, rid: str, cmd: list[str], state: dict | None = None) -> list[str]:
+        """An ssh command to the robots.json host, or, when that does not answer within SSH_PROBE_S, to the robot's
+        mDNS name (venues.json) or its venue-resolved control address (pi@...). Other commands pass unchanged."""
+        if cmd[:1] != ["ssh"] or "--" not in cmd:
+            return cmd
+        i = cmd.index("--") + 1
+        alts = [f"pi@{a}" for a in (self.mdns.get(rid), self.udp_hosts.get(rid)) if a]
+        cands = [h for h in dict.fromkeys([cmd[i], *alts]) if HOST_RE.fullmatch(h) and not h.startswith("-")]
+        host = pick_ssh_host(cands, probe=self.ssh_probe)
+        if host == cmd[i]:
+            return cmd
+        self.say(f"robot {rid}: {cmd[i]} not answering; ssh via {host}")
+        cmd = [*cmd[:i], host, *cmd[i + 1:]]
+        if state is not None:
+            state["cmd"] = " ".join(cmd)
+        return cmd
+
     def _run_stream(self, rid: str, state: dict, cmd: list[str], timeout: float) -> None:
         """Long op whose output is JSON progress lines (fcctl ready: phase, elapsed, ok, error):
         each line shows as it arrives; the newest JSON object is state["progress"]."""
         state["progress"] = {}
+        cmd = self._ssh_via(rid, cmd, state)
         try:
             p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
                                  cwd=FINAL_PROJECT)
@@ -2382,7 +2436,7 @@ class App:
         host = self.cfg[rid].host
         if not host or not HOST_RE.fullmatch(host) or host.startswith("-"):
             return
-        cmd = ["ssh", *SSH_OPTS, "--", host, "bash ~/fc-v1/robot/fcctl.sh cam start"]
+        cmd = self._ssh_via(rid, ["ssh", *SSH_OPTS, "--", host, "bash ~/fc-v1/robot/fcctl.sh cam start"])
         if self.dry_run_ops:
             cmd = ["echo", "DRY-RUN:", *cmd]
         try:
@@ -2519,7 +2573,7 @@ class App:
         if not host or not HOST_RE.fullmatch(host) or host.startswith("-"):
             return
         t_asked = time.monotonic()
-        cmd = ["ssh", *SSH_OPTS, "--", host, "bash ~/fc-v1/robot/fcctl.sh status"]
+        cmd = self._ssh_via(rid, ["ssh", *SSH_OPTS, "--", host, "bash ~/fc-v1/robot/fcctl.sh status"])
         try:
             p = subprocess.run(cmd, capture_output=True, text=True, timeout=60, cwd=FINAL_PROJECT)
         except (subprocess.TimeoutExpired, OSError):
@@ -2534,6 +2588,7 @@ class App:
             break
 
     def _run_op(self, rid: str, state: dict, cmd: list[str], timeout: float) -> None:
+        cmd = self._ssh_via(rid, cmd, state)
         try:
             p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, cwd=FINAL_PROJECT)
             state["out"], state["rc"] = (p.stdout + p.stderr)[-4000:], p.returncode

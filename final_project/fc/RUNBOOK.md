@@ -14,7 +14,7 @@ past 45°. `down` lowers it gently; STILL STANDING → R3 or support it, never `
 ## Network on demo day
 
 Two links: **ssh** (Ready/down/status) goes to the `robots.json` host = Tailscale alias, so it works from any network
-with internet; **control** (UDP 9870) should go straight over the room's Wi-Fi (Tailscale is relayed: p95 90–140 ms,
+with internet (if it does not answer in 3 s the app uses `pi@<mdns>` from venues.json, then the venue address); **control** (UDP 9870) should go straight over the room's Wi-Fi (Tailscale is relayed: p95 90–140 ms,
 spikes). One command set does both robots over ssh: `fc/run.sh net …` ([fcnet](tools/fcnet.py) → [robot/net.sh](robot/net.sh)).
 Venues and their network order: [config/venues.json](config/venues.json) (`coda`: CODA router > Stanford Visitor > TP-Link).
 Do network changes before **Ready** (a robot switching networks loses its link; the bridge holds zero).

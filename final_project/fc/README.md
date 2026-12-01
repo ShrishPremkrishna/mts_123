@@ -257,7 +257,8 @@ Network: `link.py` sends to robots.json `udp_host` (or `--udp-host`) when set, e
 `mts` resolves to a Tailscale 100.x address (p95 up to 1.1 s on Nov 24 vs ~8 ms on the LAN), so set
 `udp_host`; the UI warns and shows address, RTT, p95 and loss per robot.
 
-Robot ops run `ssh <host> bash ~/fc-v1/robot/fcctl.sh ...` or `fc/robot/stage.sh <host>` in the
+Robot ops run `ssh <host> bash ~/fc-v1/robot/fcctl.sh ...` (host silent for 3 s: `pi@<mdns>` from venues.json, then
+`pi@<udp_host>`) or `fc/robot/stage.sh <host>` in the
 background; `start` and `ready` ask for confirmation because they home the legs or stand the robot up, and
 the app then passes `--confirm` (`ready <profile> --confirm [--no-home] [stack options]`: stack off → homes and
 stops, only for Home (`home=true`; every other Ready adds `--no-home`: stack off → refused, exit 7);
