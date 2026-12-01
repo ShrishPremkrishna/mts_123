@@ -868,3 +868,17 @@ def test_getup_stays_down_when_not_upright_or_without_imu(fc):
         assert rc == 6 and out[-1]["at"] == "upright" and "rearmed" not in phases(out), (up, out)
         assert (fc.root / "run" / "estop.json").exists()
         assert (fc.root / "fake_walker").read_text().strip() == "inactive"
+
+
+def test_battery_reads_the_stock_script_on_demand(fc, tmp_path):
+    """fcctl battery: the stock check_batt_voltage.py output ("Battery:<tab>78%<tab>16.20V") as one JSON line; a
+    missing script or an I2C error says why (FC_BATTERY_SCRIPT points at a stand-in here)."""
+    script = tmp_path / "batt.py"
+    script.write_text('print("Battery:\\t78%\\t16.20V")\n')
+    assert fc("battery", extra_env={"FC_BATTERY_SCRIPT": str(script)}) == \
+        {"ok": True, "battery": {"pct": 78, "volts": 16.2}, "wall_power": False}
+    missing = fc("battery", extra_env={"FC_BATTERY_SCRIPT": str(tmp_path / "nope.py")})
+    assert missing["ok"] is False and "not found" in missing["error"]
+    script.write_text('import sys\nprint("Error accessing I2C bus: busy", file=sys.stderr)\nsys.exit(1)\n')
+    bad = fc("battery", extra_env={"FC_BATTERY_SCRIPT": str(script)})
+    assert bad["ok"] is False and "I2C bus: busy" in bad["error"]

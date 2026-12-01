@@ -42,6 +42,9 @@
 #                               Off unless started; default 160x120 @ 5 fps (~1.3% of one core, ~0.13 Mbit/s,
 #                               README). Running stack's camera node if launched (read-only ROS), else
 #                               picamera2 at the stream rate. stop (and down when it stops the stack) ends it
+#   battery                     one JSON line {"ok":true,"battery":{"pct":N,"volts":V}} from the stock
+#                               check_batt_voltage.py (FC_BATTERY_SCRIPT, default ~/pupperv3-monorepo/robot/utils/).
+#                               Reads the ADC on the shared I2C-1 bus: on demand only (the UI's Battery button)
 #   imu-test <seconds>          delegates to imu_test.py (IMU lane) if present
 #   i2c-recover [--check] [--force]
 #                               free a hung I2C-1 bus (BNO "SDA stuck at low") without a power cycle:
@@ -371,8 +374,26 @@ print(("OK /cmd_vel<-%s %s->%s teleop=%s" % (m["cmd_vel_pubs"], m["topic"], m["t
 }
 
 # ---------------------------------------------------------------- commands
+# _battery_read : {"pct":N,"volts":V} from the stock script's "Battery:<tab>78%<tab>16.20V", or nothing
+FC_BATTERY_SCRIPT=${FC_BATTERY_SCRIPT:-$HOME/pupperv3-monorepo/robot/utils/check_batt_voltage.py}
+_battery_read() {
+  timeout 5 python3 "$FC_BATTERY_SCRIPT" | sed -n 's/^Battery:[[:space:]]*\([0-9]*\)%[[:space:]]*\([0-9.]*\)V.*/{"pct":\1,"volts":\2}/p' | head -1
+}
+cmd_battery() {
+  [ -f "$FC_BATTERY_SCRIPT" ] || die "battery script not found: $FC_BATTERY_SCRIPT (set FC_BATTERY_SCRIPT)"
+  local b err=$FC_RUN/battery.err
+  b=$(_battery_read 2> "$err")
+  [ -n "$b" ] || die "no battery reading: $(tail -1 "$err" 2>/dev/null | cut -c1-160)"
+  printf '{"ok":true,"battery":%s,"wall_power":%s}\n' "$b" \
+    "$(python3 -c 'import json,sys; print("true" if json.loads(sys.argv[1])["volts"] < 5 else "false")' "$b")"
+}
+
 cmd_status() {
   local prof run alive=false stack=false foreign=false q='null' bpid=''
+  # heat.py (0.5 s CPU sample + python start) runs while the ROS probe settles, not after it
+  local heat_out=$FC_RUN/status_heat.$$
+  ( timeout 5 python3 "$HERE/heat.py" 2>/dev/null | tail -1 > "$heat_out" ) &
+  local heat_pid=$!
   prof=$(active_profile || true); run=$(active_run || true)
   if [ -n "$prof" ] && load_profile "$prof" > /dev/null && profile_alive "$run"; then alive=true; fi
   pgrep -f ros2_control_node > /dev/null && stack=true
@@ -384,12 +405,11 @@ cmd_status() {
   temp=$(vcgencmd measure_temp 2>/dev/null | sed -n "s/temp=\([0-9.]*\).*/\1/p")
   thr=$(vcgencmd get_throttled 2>/dev/null | sed -n 's/throttled=//p')
   if [ "${FC_STATUS_BATTERY:-0}" = 1 ]; then  # opt-in: reads the ADC on the shared I2C bus
-    batt=$(timeout 3 python3 /home/pi/pupper-foundation-session-20261029/battery-monitor-v1/pupperv3-monorepo/robot/utils/check_batt_voltage.py 2>/dev/null |
-      sed -n 's/^Battery:[[:space:]]*\([0-9]*\)%[[:space:]]*\([0-9.]*\)V.*/{"pct":\1,"volts":\2}/p' | head -1)
-    [ -n "$batt" ] || batt='null'
+    batt=$(_battery_read 2>/dev/null); [ -n "$batt" ] || batt='null'
   fi
   local stale=false; active_stale && stale=true
-  local heat; heat=$(timeout 5 python3 "$HERE/heat.py" 2>/dev/null | tail -1); [[ "$heat" == \{*\} ]] || heat='null'
+  local heat; wait "$heat_pid" 2>/dev/null; heat=$(cat "$heat_out" 2>/dev/null); rm -f "$heat_out"
+  [[ "$heat" == \{*\} ]] || heat='null'
   FC_HEAT=$heat FC_CAM_PID=$cpid python3 - "$prof" "$run" "$alive" "$stack" "$foreign" "$bpid" "${temp:-}" "${thr:-}" "$q" "$batt" \
     "$(cat /proc/loadavg)" "$(fc_pid starter || true)" "${PROFILE_HEADING_HOLD:-}" \
     "${PROFILE_WALKER:-}" "${PROFILE_LEG_CONTROLLERS:-}" "$stale" "$HERE" "$FC_RUN/boot.json" "$FC_RUN/estop.json" <<'PY'
@@ -895,10 +915,14 @@ cmd_ready() {
     fi
     [ -f "$run/READY" ] || ready_fail starting "profile running but never READY; fcctl.sh down, then ready $name --confirm" 1
     # Requested stack options must match the running stack (changing them means a new start = homing).
-    local have_cap have_hh have_back
-    have_cap=$(_stack_field "$run/stack.json" speed_cap_effective); have_cap=${have_cap:-0.49}
-    have_back=$(_stack_field "$run/stack.json" back_cap_effective); have_back=${have_back:-0.3}
-    have_hh=$(_stack_field "$run/stack.json" heading_hold); have_hh=${have_hh:-${PROFILE_HEADING_HOLD:-on}}
+    local have_cap have_hh have_back have_lean have_cam
+    # one python start for the five fields (was five; ~0.1 s each on the Pi)
+    IFS='|' read -r have_cap have_back have_hh have_lean have_cam < <(python3 -c 'import json,sys
+try: d=json.load(open(sys.argv[1]))
+except Exception: d={}
+f=lambda k: "" if d.get(k) is None else str(d[k])
+print("|".join(f(k) for k in ("speed_cap_effective","back_cap_effective","heading_hold","lean","camera")))' "$run/stack.json")
+    have_cap=${have_cap:-0.49}; have_back=${have_back:-0.3}; have_hh=${have_hh:-${PROFILE_HEADING_HOLD:-on}}
     if { [ -n "$STACK_SPEED_CAP" ] && ! awk -v a="$STACK_SPEED_CAP" -v b="$have_cap" 'BEGIN { exit !((a - b) ^ 2 < 1e-6) }'; } ||
        { [ -n "$STACK_HH" ] && [ "$STACK_HH" != "$have_hh" ]; }; then
       ready_fail profile "running stack has speed cap $have_cap / heading hold $have_hh, requested ${STACK_SPEED_CAP:-$have_cap} / ${STACK_HH:-$have_hh}: fcctl.sh down first (the next start homes the legs)" 1
@@ -906,8 +930,6 @@ cmd_ready() {
     if [ -n "$STACK_BACK_CAP" ] && ! awk -v a="$STACK_BACK_CAP" -v b="$have_back" 'BEGIN { exit !((a - b) ^ 2 < 1e-6) }'; then
       ready_fail profile "running stack has back cap $have_back, requested $STACK_BACK_CAP: fcctl.sh down first (the next start homes the legs)" 1
     fi
-    local have_lean have_cam
-    have_lean=$(_stack_field "$run/stack.json" lean); have_cam=$(_stack_field "$run/stack.json" camera)
     if { [ -n "$STACK_LEAN" ] && [ "$STACK_LEAN" != "$have_lean" ]; } ||
        { [ "$STACK_CAMERA" = on ] && [ "$have_cam" != True ]; } ||
        { [ "$STACK_CAMERA" = off ] && [ "$have_cam" = True ] && [ "$have_lean" = on ]; }; then
@@ -953,7 +975,9 @@ cmd_ready() {
   # other leg controllers, BEST_EFFORT). A latched Stop gateway (tej_u6) refuses it: then wait for the gamepad.
   profile_env
   local st sw
-  st=$(_legs "$(rosq probe "$PROFILE_CMD_TOPIC" 2>> "$FC_LOGS/ready.log")")
+  # the stand decision reads only the controllers: `rosq controllers` answers in ~1 s; `rosq probe` also waits for
+  # the DDS graph to settle (>= 2 s) for a topology this step never reads (step 4 verifies it once the bridge is up)
+  st=$(_legs "$(rosq controllers 2>> "$FC_LOGS/ready.log")")
   [[ "$st" == *'"reachable":true'* ]] || ready_fail stand "controller manager not answering" 1
   if [ "$rearmed" = 1 ] && [[ "$st" != *'"active_legs":[]'* ]]; then
     # after an e-stop a leg controller may still read active while limp (its estop flag clears only on activation)
@@ -979,7 +1003,7 @@ cmd_ready() {
       while :; do
         sleep 1
         profile_alive "$run" || ready_fail waiting_operator "stack exited while waiting; fcctl.sh down" 1
-        st=$(_legs "$(rosq probe "$PROFILE_CMD_TOPIC" 2>> "$FC_LOGS/ready.log")")
+        st=$(_legs "$(rosq controllers 2>> "$FC_LOGS/ready.log")")
         [[ "$st" == *'"walker_active":true'* ]] && break
         [ $SECONDS -lt $end ] || ready_fail waiting_operator "walker not active after ${FC_READY_OPERATOR_S:-180} s: $hint, then run ready again" 4
         [ $((SECONDS - beat)) -ge 10 ] && { emit waiting_operator true "$hint" ",\"action\":\"$(jesc "$hint")\""; beat=$SECONDS; }
@@ -1201,6 +1225,7 @@ cmd_imu_level() {  # imu-level [check|show] [--seconds S] [--dry-run] [--legs-on
 
 case "${1:-}" in
   status) cmd_status ;;
+  battery) cmd_battery ;;
   start) shift; cmd_start "$@" ;;
   _starter) shift; cmd__starter "$@" ;;
   stop) shift; cmd_stop "$@" ;;
@@ -1214,5 +1239,5 @@ case "${1:-}" in
   imu-test) shift; cmd_imu_test "$@" ;;
   i2c-recover) shift; cmd_i2c_recover "$@" ;;
   imu-level) shift; cmd_imu_level "$@" ;;
-  *) sed -n '2,53p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,56p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac
