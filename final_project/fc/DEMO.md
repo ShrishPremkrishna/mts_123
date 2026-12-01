@@ -1,8 +1,8 @@
 # Pupper FC demo plan (Thu Dec 3, 2026)
 
-Updated Nov 28 (after the Nov 27 evening floor session and robot 2's clone). Current state:
-[STATUS.md](STATUS.md). Next floor session: [RUNBOOK.md](RUNBOOK.md). Numbers marked sim are targets until measured on
-the floor. On stage the robot **shoots by running through the ball**: no kick policy in this demo.
+Updated Nov 30 (first two-robot matches on the floor). Current state: [STATUS.md](STATUS.md). Floor procedure:
+[RUNBOOK.md](RUNBOOK.md). Numbers marked sim are targets until measured on the floor. On stage the robot **shoots by
+running through the ball**: no kick policy in this demo.
 
 ## The vision: a 1v1 exhibition match
 
@@ -16,7 +16,7 @@ Two Puppers play a short, watchable game. Nobody drives; the Play screen shows w
    **P** starts play if the flow waits on a misread ball or spot. **Space** stops everything at once.
 5. Full time: end card (score, time played, referee touches).
 
-**Target: ≥ 2 goals per 90 s game.** Floor, one robot vs Shrish (Nov 27): 5–1 in a 90 s show-flow match. Sim 1v1 with preset `play` (Nov 28 rehearsal, the
+**Target: ≥ 2 goals per 90 s game.** Floor: one robot vs Shrish 5–1 (Nov 27); two robots 1–0 over 90 s (Nov 30, one of three matches reached full time). Sim 1v1 with preset `play` (Nov 28 rehearsal, the
 app's show flow, sim referee for traps): **1.0 goals per 90 s, 7 of 25 games reach 2**; `sim_eval --floor25` 3.3 goals
 / 3 min. `aggression` 1.0 gave 4.0 / 3 min with harder bumps (closing max 0.64 m/s): floor-check anti-ram first
 ([notes/brain.md](notes/brain.md#1v1-coach-2026-11-27-sim-only)). The biggest lever is fewer corner traps, not the Coach. Setup: `ctl preset play`; show settings (90 s, spots, 3-2-1, spin) are plain params in `config/params.json`.
@@ -32,25 +32,36 @@ What the show must prove: **nobody is driving** (hands visible), **glass box** (
 | Speed | **Done Nov 27:** 1.0 and 1.2 clean, 1.4 fell → play at `max_vx` 1.0–1.1 | — |
 | Fence | Wall and corner balls: no tip; a trapped corner ball = referee touch (open: the fence is bent) | Larger `wall_margin_m` |
 | Solo show (1 robot) | Show flow W → K → goal → celebration → spots → 3-2-1 runs clean ×3 (1 of 3 Nov 27: 5–1; calibration and camera drops needed restarts) | Fix before robot 2 time |
-| Robot 2 G0 | Stops, step test, heading bias < 5° | Solo fallback below |
-| 1v1 (at `max_vx` ≤ 1.0 until anti-ram is floor-checked) | ≥ 2 goals in ≥ 3 of 5 90 s games; 0 falls; bumps at walking pace only | Solo fallback below |
+| Robot 2 G0 | Stops, step test, heading bias < 5° (played Nov 30; R3 and step test still open) | Solo fallback below |
+| 1v1 (at `max_vx` ≤ 1.0) | ≥ 2 goals in ≥ 3 of 5 90 s games; 0 falls (10 min on the floor); bumps at walking pace only. Nov 30: 1 goal in the one full game, 2 falls in 3 | Solo fallback below |
 
 **Fallback (decide Wed Dec 2, 8 pm; never upgrade on the day):** one robot plays the same show vs Shrish or the
 referee (keeper + dribble, `play` alone uses the vs-human rules), then the 1v1 as film.
 
-## Robot 2 (critical path)
+## Open threads to Dec 3
 
-Card done Nov 28: a live clone of mts onto a USB drive with an identity reset (hostname `pupper-red`, robot_id red, tag
-11; [PROVISION.md path A](robot/provision/PROVISION.md#path-a-clone-mts-used-nov-28)). It boots, answers `ssh pupper-red`
-(LAN 10.5.6.37) and `provision.sh --check` passes except the gamepad. Remaining, in order
-([RUNBOOK robot 2 block](RUNBOOK.md#robot-2-red-first-motion--shrish-present)):
+**Owner (physical / venue)**
+- Field tags fixed to the floor, corners angled so the camera sees them.
+- Rigid tag mounts on both robots (red needs ≥ 15 cm, a colour other than blue's).
+- Real fence, goals and a bigger field (the current fence is bent).
+- Red's touchscreen cable.
+- Batteries charged (spares for every slot).
+- Rigid, wired overhead camera (phone on USB-C, fixed mount).
+- CODA router access for the venue network.
 
-1. Its own DualSense paired (each robot needs its own R3 stop).
-2. `fcctl.sh imu-level` on the stand (the bias is per chip; the clone has no `imu_cal.json`).
-3. A tag-11 board in a **different colour** from blue's, then `ctl robotcal red` on the live camera.
-4. Step test facing east and west. Eye offsets are global today, so red's tag mount must copy blue's until per-robot
-   `eye_*` is wired (open item).
-5. First motion with Shrish present: stops, then the solo show once, then the 1v1 at `max_vx` ≤ 1.0.
+**Software**
+- **Stability**: softer turning (keeper fix 3d5917a is sim-only); gate: 10 min on the floor with 0 falls.
+- **Fence**: margins and recovery when the ball sits at the fence.
+- **Network fallbacks**: CODA router → Stanford Visitor (`robot/visitor.sh`) → own router; scripts in progress.
+- **UI closed out**: click / stale-card fixes (cba8d70) need a floor check; faster setup in progress.
+- **Keeper**: goal counting, position, a clear mode.
+- **BCI exploration** (owner, after the demo): preserved at tag `archive/codex/pupper-bci`.
+
+## Robot 2
+
+Red is cloned, provisioned and played its first matches on Nov 30 ([STATUS](STATUS.md#robot-2-red-tag-11)).
+Before the demo it still needs its own DualSense (each robot needs its own R3 stop), a rigid tag mount, `ctl robotcal
+red`, and the east/west step test for `eye_yaw_offset_deg` ([RUNBOOK robot 2 block](RUNBOOK.md#robot-2-red-first-motion--shrish-present)).
 
 ## Who does what
 
@@ -61,15 +72,14 @@ Card done Nov 28: a live clone of mts onto a USB drive with an identity reset (h
 
 ## Calendar
 
-Next floor session: [RUNBOOK](RUNBOOK.md). Robot 2 G0 by Sat 28 night (card done Nov 28; motion steps above remain). Sun 29 feature freeze, film
-day. Mon 30 counted games. Tue Dec 1 param freeze, 5 run-throughs, venue drill (setup ≤ 8 min). Wed 2 video in,
+Done: robot 2 card Nov 28, first two-robot matches Mon Nov 30. Tue Dec 1 param freeze, 5 run-throughs, venue drill (setup ≤ 8 min). Wed 2 video in,
 rehearse ×5, no code, charge. Thu 3 two warm-up goals, demo. **Do not build:** kick policy, commentator, retraining, self-righting.
 
 ## Failures on stage
 
 | Event | Action | Line |
 |---|---|---|
-| Fall | Fallen cutoff drops it (or R3). Lift it out; play on solo or show film | "No get-up yet. It cut its own motors." |
+| Fall | Fallen cutoff drops it (or R3); the match pauses on E-STOP all. On its belly or feet: **G** (Get up, no homing), then P. On its side: lift it out, play on solo or show film | "It cut its own motors." |
 | `imu_bad` / tracking lost | App already zeroed it. Wait 3 s, referee checks the tag | "It lost sight of itself, so it stopped." |
 | Ball pinned on the fence or in a corner ~3 s / robots tangled | Referee pushes it off the fence toward the middle (stick), counter +1. Sim: corners eat ~26 s of 90; this rule lifts ~1.4 → ~1.9 goals/game ([brain notes](notes/brain.md)) | "Referee touch, that's one." |
 | App crash | Bridge stops the robot within 0.25 s; one relaunch (< 10 s), else film | "Laptop goes quiet, robot stops." |
