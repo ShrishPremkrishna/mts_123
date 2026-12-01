@@ -3,6 +3,8 @@
 #
 #   fc/run.sh                         # sim: home http://127.0.0.1:8800/, Play /play, old Play /play-old, ops /ops
 #   fc/run.sh camera --robots blue --udp-host blue=10.19.203.20
+#   fc/run.sh camera --venue coda     # asks each robot its address (config/venues.json); no IPs to type
+#   fc/run.sh net status coda         # robots' Wi-Fi over ssh (fc/tools/fcnet.py; RUNBOOK "Network on demo day")
 #   fc/run.sh camera --video synthetic --no-link --dry-run-ops    # offline rehearsal
 #
 # Extra arguments go to `python -m fc.app`. FC_PYTHON=/path/to/python3.12 picks the base interpreter.
@@ -37,9 +39,27 @@ then
   "$VENV/bin/python" -m pip install --disable-pip-version-check -q -r "$REQ"
 fi
 
+cd "$PROJECT"
+[ "${1:-}" = net ] && { shift; exec "$VENV/bin/python" -m fc.tools.fcnet "$@"; }
 source="sim"
 case "${1:-}" in
   sim|camera) source="$1"; shift ;;
 esac
-cd "$PROJECT"
-exec "$VENV/bin/python" -m fc.app --source "$source" "$@"
+# --venue NAME: resolve each robot's control address now (fcnet resolve) and pass it as --udp-host; any --udp-host
+# given by hand comes later and wins. Not an app flag, so it is taken out here.
+venue="" robots="" args=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --venue) venue=${2:?--venue needs a name (config/venues.json)}; shift 2 ;;
+    --venue=*) venue=${1#--venue=}; shift ;;
+    --robots) robots=${2:-}; args+=("$1" "${2:-}"); shift 2 ;;
+    --robots=*) robots=${1#--robots=}; args+=("$1"); shift ;;
+    *) args+=("$1"); shift ;;
+  esac
+done
+udp=()
+if [ -n "$venue" ]; then
+  resolved=$("$VENV/bin/python" -m fc.tools.fcnet resolve "$venue" ${robots:+--robots "$robots"}) || exit 1
+  while IFS= read -r l; do [ -n "$l" ] && udp+=("$l"); done <<< "$resolved"
+fi
+exec "$VENV/bin/python" -m fc.app --source "$source" ${udp[@]+"${udp[@]}"} ${args[@]+"${args[@]}"}

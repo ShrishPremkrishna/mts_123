@@ -10,14 +10,14 @@
 #   join    radio on, connect to the saved "Stanford Visitor" profile (wlan0), then accept
 # Also run automatically by the NetworkManager hook dispatcher/90-fc-visitor whenever wlan0 comes up.
 # Checks go out over wlan0 only (a cable or USB link may give internet another way). Env (tests): FC_CHECK_URL,
-# FC_IFACE, FC_SSID, FC_CURL.
+# FC_IFACE, FC_SSID, FC_CURL. net.sh sources this file for probe/accept (the commands below run only when executed).
 set -u
 IFACE=${FC_IFACE:-wlan0}
 SSID=${FC_SSID:-Stanford Visitor}
 CHECK=${FC_CHECK_URL:-http://captive.apple.com/hotspot-detect.html}
 CURL=${FC_CURL:-curl}
 
-jesc() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
+jesc() { printf '%s' "$1" | tr -d '\000-\037' | sed 's/\\/\\\\/g; s/"/\\"/g'; }
 probe() {  # sets ONLINE=1, or PORTAL=<login url> when redirected; ONLINE=0 PORTAL="" = no answer
   ONLINE=0 PORTAL=""
   local body
@@ -50,16 +50,18 @@ accept() {
   status_line false "still behind the sign-in page after ACCEPT"; return 1
 }
 
-case "${1:-status}" in
-  status) status_line true ;;
-  accept) accept ;;
-  join)
-    [ "$(nmcli radio wifi 2>/dev/null)" = enabled ] || sudo -n nmcli radio wifi on || { status_line false "radio off and sudo refused"; exit 1; }
-    if [ "$(cur_ssid)" != "$SSID" ]; then
-      nmcli connection up id "$SSID" ifname "$IFACE" > /dev/null 2>&1 || sudo -n nmcli connection up id "$SSID" ifname "$IFACE" > /dev/null 2>&1 ||
-        { status_line false "could not connect to '$SSID' (in range? saved profile?)"; exit 1; }
-      sleep 3
-    fi
-    accept ;;
-  *) echo "usage: visitor.sh status|accept|join" >&2; exit 2 ;;
-esac
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+  case "${1:-status}" in
+    status) status_line true ;;
+    accept) accept ;;
+    join)
+      [ "$(nmcli radio wifi 2>/dev/null)" = enabled ] || sudo -n nmcli radio wifi on || { status_line false "radio off and sudo refused"; exit 1; }
+      if [ "$(cur_ssid)" != "$SSID" ]; then
+        nmcli connection up id "$SSID" ifname "$IFACE" > /dev/null 2>&1 || sudo -n nmcli connection up id "$SSID" ifname "$IFACE" > /dev/null 2>&1 ||
+          { status_line false "could not connect to '$SSID' (in range? saved profile?)"; exit 1; }
+        sleep 3
+      fi
+      accept ;;
+    *) echo "usage: visitor.sh status|accept|join" >&2; exit 2 ;;
+  esac
+fi

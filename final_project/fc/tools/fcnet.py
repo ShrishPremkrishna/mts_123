@@ -1,0 +1,303 @@
+"""fcnet: robot/net.sh on every robot over ssh at once, plus the venue address resolver for the app.
+
+    fc/run.sh net status [VENUE]          per robot: SSID, address, online/portal, Tailscale, the control address
+    fc/run.sh net add "SSID" [--priority N] [--open] [--replace]
+                                          password typed once here (hidden), sent to each robot over ssh stdin only
+    fc/run.sh net prefer VENUE            autoconnect order from config/venues.json (coda: CODA > Visitor > TP-Link)
+    fc/run.sh net up VENUE                prefer + switch now to the first venue network in range, then report
+    fc/run.sh net join "SSID"             switch now (Stanford Visitor: presses the sign-in ACCEPT)
+    fc/run.sh net radio-on
+    fc/run.sh net resolve VENUE           --udp-host args for the app; fc/run.sh camera --venue VENUE uses this
+    --robots blue,red                     default: every robots.json entry with a host
+
+Each robot is reached by its robots.json ssh host (Tailscale alias), then pi@<mdns name> from venues.json. The control
+address is the robot's Wi-Fi address when the laptop is on the same subnet (venue control "lan"), otherwise its
+Tailscale address. join/up run detached on the Pi (changing networks drops ssh for a few seconds) and are polled.
+"""
+from __future__ import annotations
+
+import argparse
+import concurrent.futures as cf
+import getpass
+import ipaddress
+import json
+import re
+import shlex
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+CONFIG = Path(__file__).resolve().parents[1] / "config"
+REMOTE = "~/fc-v1/robot"
+RESULT = "~/fc-v1/net-last.json"
+SSH_OPTS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=6", "-o", "ControlPath=none"]
+SSID_BAD = re.compile(r'[\\"`$\x00-\x1f\x7f]')
+UDP_PORT = 9870
+
+
+def ssh_run(host: str, remote: str, stdin: str | None = None, timeout: float = 25) -> tuple[int, str, str]:
+    try:
+        p = subprocess.run(["ssh", *SSH_OPTS, "--", host, remote], input=stdin, capture_output=True, text=True,
+                           timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return 255, "", f"ssh {host}: timed out"
+    return p.returncode, p.stdout, p.stderr
+
+
+def drop_master(host: str) -> None:
+    """Close a ControlMaster socket the app's ssh may hold for host: it goes stale when the robot changes network."""
+    try:
+        subprocess.run(["ssh", "-O", "exit", host], capture_output=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
+def valid_ssid(s: str) -> str:
+    if not s or s != s.strip() or SSID_BAD.search(s) or len(s.encode()) > 32:
+        raise SystemExit(f"bad SSID {s!r}: 1-32 bytes, no quotes, backslash, backtick, $ or edge spaces")
+    return s
+
+
+def load(config: Path = CONFIG) -> tuple[list[dict], dict]:
+    robots = [r for r in json.loads((config / "robots.json").read_text()) if r.get("host")]
+    return robots, json.loads((config / "venues.json").read_text())
+
+
+def venue_of(venues: dict, name: str) -> dict:
+    v = venues["venues"].get(name)
+    if v is None:
+        raise SystemExit(f"unknown venue {name!r}; config/venues.json has {sorted(venues['venues'])}")
+    return v
+
+
+def hosts_for(robot: dict, venues: dict) -> list[str]:
+    mdns = venues.get("robots", {}).get(robot["id"], {}).get("mdns")
+    return [robot["host"]] + ([f"pi@{mdns}"] if mdns else [])
+
+
+def last_json(out: str) -> dict | None:
+    for line in reversed(out.strip().splitlines()):
+        try:
+            j = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(j, dict):
+            return j
+    return None
+
+
+def net(robot: dict, venues: dict, args: str, stdin: str | None = None, run=ssh_run, timeout: float = 25) -> dict:
+    """net.sh <args> on the robot via the first host that answers; adds "via" (the host) or explains the failure."""
+    errs = []
+    for h in hosts_for(robot, venues):
+        rc, out, err = run(h, f"bash {REMOTE}/net.sh {args}", stdin, timeout)
+        j = last_json(out)
+        if j is not None:
+            return {**j, "via": h}
+        tail = (err.strip().splitlines() or [f"exit {rc}"])[-1]
+        if "No such file" in tail:
+            tail += f" (stage first: fc/robot/stage.sh {robot['host']})"
+        errs.append(f"{h}: {tail}")
+    return {"ok": False, "via": None, "msg": "; ".join(errs)}
+
+
+def detached(robot: dict, venues: dict, args: str, run=ssh_run, wait: float = 90, poll: float = 3,
+             sleep=time.sleep, drop=drop_master) -> dict:
+    """Start net.sh <args> detached on the Pi (survives the ssh drop when the network changes), then poll its result."""
+    start = (f"rm -f {RESULT}; cd {REMOTE} && (setsid nohup bash net.sh {args} > {RESULT} 2>/dev/null"
+             f" < /dev/null &); echo started")
+    hosts = hosts_for(robot, venues)
+    errs = []
+    for h in hosts:
+        rc, out, err = run(h, start, None, 20)
+        if rc == 0 and "started" in out:
+            break
+        errs.append(f"{h}: {(err.strip().splitlines() or [f'exit {rc}'])[-1]}")
+    else:
+        return {"ok": False, "via": None, "msg": "; ".join(errs)}
+    deadline = time.monotonic() + wait
+    while time.monotonic() < deadline:
+        sleep(poll)
+        for h in hosts:
+            rc, out, _ = run(h, f"cat {RESULT} 2>/dev/null", None, 15)
+            j = last_json(out)
+            if j is not None:
+                drop(robot["host"])
+                return {**j, "via": h}
+    drop(robot["host"])
+    return {"ok": False, "via": None, "msg": f"no result after {wait:.0f} s (still switching?); fc/run.sh net status"}
+
+
+def local_source(ip: str) -> str | None:
+    """The laptop address the OS would send UDP to ip from (no packet is sent)."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect((ip, UDP_PORT))
+        return s.getsockname()[0]
+    except OSError:
+        return None
+    finally:
+        s.close()
+
+
+def control_addr(rid: str, st: dict, venue: dict, venues: dict, src=local_source) -> tuple[str, str, str | None]:
+    """(address, "lan"|"tailscale", warning) for the app's --udp-host."""
+    ts = (st.get("tailscale") or {}).get("ip") or venues.get("robots", {}).get(rid, {}).get("tailscale", "")
+    if venue.get("control") == "tailscale":
+        return ts, "tailscale", None
+    if not st.get("via"):
+        return ts, "tailscale", f"{rid} unreachable over ssh ({st.get('msg', '')}); trying Tailscale {ts or '(none)'}"
+    try:
+        iface = ipaddress.ip_interface(st.get("addr") or "")
+    except ValueError:
+        return ts, "tailscale", f"{rid} has no Wi-Fi address; control via Tailscale {ts}"
+    me = src(str(iface.ip))
+    if me and ipaddress.ip_address(me) in iface.network:
+        return str(iface.ip), "lan", None
+    return ts, "tailscale", (f"laptop ({me or 'no route'}) is not on {rid}'s network {iface.network}"
+                             f" ('{st.get('ssid', '')}'): control via Tailscale {ts} (relayed, slower)")
+
+
+def venue_notes(rid: str, st: dict, name: str, venue: dict) -> list[str]:
+    notes, ssids, s = [], venue.get("ssids", []), st.get("ssid") or ""
+    if not st.get("via"):
+        return notes
+    if not s:
+        notes.append(f"{rid} is on no Wi-Fi (radio {st.get('radio', '?')}): fc/run.sh net up {name}")
+    elif ssids and s not in ssids:
+        notes.append(f"{rid} is on '{s}', not a {name} network {ssids}: fc/run.sh net up {name}")
+    elif ssids and s != ssids[0]:
+        notes.append(f"{rid} is on fallback '{s}' ({name} prefers '{ssids[0]}')")
+    if st.get("portal"):
+        notes.append(f"{rid} is behind a sign-in page ({st['portal'][:60]}): fc/run.sh net join '{s}'")
+    return notes
+
+
+def placeholder_notes(name: str, venue: dict) -> list[str]:
+    return [f"venue {name}: '{s}' is a placeholder SSID; put the real one in config/venues.json"
+            for s in venue.get("ssids", []) if "TBD" in s]
+
+
+def each(robots: list[dict], fn) -> list[tuple[dict, dict]]:
+    with cf.ThreadPoolExecutor(max_workers=max(1, len(robots))) as ex:
+        return list(zip(robots, ex.map(fn, robots)))
+
+
+def line(r: dict, st: dict) -> str:
+    if not st.get("via"):
+        return f"{r['id']}: UNREACHABLE  {st.get('msg', '')}"
+    ts = st.get("tailscale") or {}
+    online = "online" if st.get("online") else ("SIGN-IN PAGE" if st.get("portal") else "no internet")
+    head = f"{r['id']} (via {st['via']}): {'ok' if st.get('ok') else 'FAILED'}"
+    body = (f"'{st.get('ssid', '')}' {st.get('addr') or 'no address'} {online}, "
+            f"tailscale {'up ' + ts.get('ip', '') if ts.get('up') else 'DOWN'}") if "ssid" in st else ""
+    msg = f"  [{st['msg']}]" if st.get("msg") else ""
+    return f"{head}  {body}{msg}"
+
+
+def resolve(robots: list[dict], venues: dict, name: str, run=ssh_run, src=local_source,
+            log=lambda s: print(s, file=sys.stderr)) -> list[str]:
+    """--udp-host ID=ADDR args (flat list) so the operator never types an address."""
+    venue = venue_of(venues, name)
+    for n in placeholder_notes(name, venue):
+        log(f"fcnet: ! {n}")
+    out, ssids = [], set()
+    for r, st in each(robots, lambda r: net(r, venues, "status", run=run, timeout=20)):
+        addr, how, warn = control_addr(r["id"], st, venue, venues, src)
+        log(f"fcnet: {line(r, st)}")
+        for n in venue_notes(r["id"], st, name, venue) + ([warn] if warn else []):
+            log(f"fcnet:   ! {n}")
+        if st.get("ssid"):
+            ssids.add(st["ssid"])
+        if addr:
+            log(f"fcnet:   -> {r['id']} control {addr} ({how})")
+            out += ["--udp-host", f"{r['id']}={addr}"]
+    if len(ssids) > 1:
+        log(f"fcnet: ! robots are on different networks {sorted(ssids)}")
+    return out
+
+
+def main(argv=None, run=ssh_run, ask=getpass.getpass, src=local_source, config: Path = CONFIG) -> int:
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--robots", default=None, help="comma list (default: robots.json entries with a host)")
+    common.add_argument("--json", action="store_true", help="print each robot's raw JSON")
+    ap = argparse.ArgumentParser(prog="fc/run.sh net", description=__doc__.split("\n\n")[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    P = lambda name: sub.add_parser(name, parents=[common])   # noqa: E731
+    P("status").add_argument("venue", nargs="?")
+    a_add = P("add")
+    a_add.add_argument("ssid")
+    a_add.add_argument("--priority", type=int, choices=range(0, 1000), metavar="0-999")
+    a_add.add_argument("--open", action="store_true")
+    a_add.add_argument("--replace", action="store_true")
+    P("prefer").add_argument("venue")
+    P("up").add_argument("venue")
+    P("join").add_argument("ssid")
+    P("radio-on")
+    P("resolve").add_argument("venue")
+    a = ap.parse_args(argv)
+
+    robots, venues = load(config)
+    if a.robots:
+        want = a.robots.split(",")
+        missing = set(want) - {r["id"] for r in robots}
+        if missing:
+            raise SystemExit(f"no robots.json entry with a host for {sorted(missing)}")
+        robots = [r for r in robots if r["id"] in want]
+
+    if a.cmd == "resolve":
+        print("\n".join(resolve(robots, venues, a.venue, run=run, src=src)))
+        return 0
+
+    venue = venue_of(venues, a.venue) if getattr(a, "venue", None) else None
+    for n in placeholder_notes(a.venue, venue) if venue else []:
+        print(f"! {n}")
+    q = lambda xs: " ".join(shlex.quote(x) for x in xs)   # noqa: E731
+    if a.cmd == "status":
+        res = each(robots, lambda r: net(r, venues, "status", run=run))
+    elif a.cmd == "radio-on":
+        res = each(robots, lambda r: net(r, venues, "radio-on", run=run))
+    elif a.cmd == "prefer":
+        res = each(robots, lambda r: net(r, venues, "prefer " + q(venue["ssids"]), run=run))
+    elif a.cmd == "up":
+        print(f"switching to the first network in range of {venue['ssids']} (ssh drops for a few seconds) ...")
+        res = each(robots, lambda r: detached(r, venues, "up " + q(venue["ssids"]), run=run))
+    elif a.cmd == "join":
+        print(f"switching to '{valid_ssid(a.ssid)}' (ssh drops for a few seconds) ...")
+        res = each(robots, lambda r: detached(r, venues, "join " + q([a.ssid]), run=run))
+    else:  # add
+        valid_ssid(a.ssid)
+        psk = ""
+        if not a.open:
+            psk = ask(f"Wi-Fi password for {a.ssid}: ")
+            if psk != ask("again: "):
+                raise SystemExit("passwords differ; nothing changed")
+        opts = ([f"--priority {a.priority}"] if a.priority is not None else []) + \
+               (["--open"] if a.open else []) + (["--replace"] if a.replace else [])
+        res = each(robots, lambda r: net(r, venues, " ".join(["add", q([a.ssid]), *opts]), stdin=psk + "\n", run=run))
+        psk = ""
+
+    ok = True
+    for r, st in res:
+        ok &= bool(st.get("ok"))
+        print(json.dumps({"robot": r["id"], **st}) if a.json else line(r, st))
+        if a.cmd in ("prefer",) and not a.json:
+            for c in st.get("changed", []):
+                print(f"    {c['id']}: priority {c['from']} -> {c['to']}")
+            if st.get("missing"):
+                print(f"    not saved on {r['id']}: {st['missing']} (fc/run.sh net add \"SSID\")")
+        if a.cmd == "add" and st.get("ok") and not a.json:
+            print(f"    saved {st.get('file')} priority {st.get('priority')}"
+                  f"{' (in range now)' if st.get('in_range') else ' (not in range here)'}")
+        if venue and a.cmd in ("status", "up") and st.get("via"):
+            addr, how, warn = control_addr(r["id"], st, venue, venues, src)
+            for n in venue_notes(r["id"], st, a.venue, venue) + ([warn] if warn else []):
+                print(f"    ! {n}")
+            print(f"    -> control {addr} ({how})")
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

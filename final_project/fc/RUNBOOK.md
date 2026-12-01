@@ -11,20 +11,40 @@ E-STOP** = signed burst, legs off, damped drop, latched until **Get up** (card b
 same drop, works with no laptop or link (each robot needs its own paired DualSense). The bridge also drops a robot tilted
 past 45°. `down` lowers it gently; STILL STANDING → R3 or support it, never `down --force`. Pi side: [robot/README.md](robot/README.md).
 
-## Wi-Fi in a new place
+## Network on demo day
 
-Both robots auto-join their saved networks (Shrish's iPhone hotspot, TP-Link_03CC_5G, Stanford…). For a new one,
-before **Ready**, pick and sign in to the network on the robot's touchscreen (touch turns off when Ready homes and
-comes back after `down`/stop). Fallback: turn on the phone hotspot (a saved network), wait for the robot to join,
-`ssh mts` / `ssh pupper-red`, then `nmcli dev wifi connect <SSID> --ask`. Update `udp_host` in `fc/config/robots.json`
-if the LAN IP changed.
+Two links: **ssh** (Ready/down/status) goes to the `robots.json` host = Tailscale alias, so it works from any network
+with internet; **control** (UDP 9870) should go straight over the room's Wi-Fi (Tailscale is relayed: p95 90–140 ms,
+spikes). One command set does both robots over ssh: `fc/run.sh net …` ([fcnet](tools/fcnet.py) → [robot/net.sh](robot/net.sh)).
+Venues and their network order: [config/venues.json](config/venues.json) (`coda`: CODA router > Stanford Visitor > TP-Link).
+Do network changes before **Ready** (a robot switching networks loses its link; the bridge holds zero).
 
-**Stanford Visitor fallback (no router, no screen needed; Nov 30):** the laptop joins **Stanford Visitor** too (on
-"Stanford" the control packets to Visitor are blocked). Each robot: `ssh <robot> bash ~/fc-v1/robot/visitor.sh join`
-(radio on, joins the saved "Stanford Visitor", presses the sign-in page's ACCEPT; `status` shows where it is). With the
-hook installed (`bash ~/fc-v1/robot/dispatcher/install.sh` on the Pi, once; not installed as of Nov 30) the accept happens by itself whenever a
-robot joins Visitor. A robot that joins nothing may have its radio off in software (red, Nov 30): `nmcli radio wifi` → `visitor.sh join` turns it on. Robot unreachable on Wi-Fi: Ethernet cable to the laptop + macOS **Internet Sharing** (Wi-Fi →
-USB LAN), replug, then `ssh pi@pupper-red.local`. Visitor clients reach each other (red ↔ mts ~8 ms).
+**Before (once both robots are on and staged with the latest `robot/`):**
+1. Put the CODA router's SSID in `config/venues.json` (replace `CODA-TBD`).
+2. `fc/run.sh net add "<CODA SSID>"` (password typed once, hidden; goes to each robot over ssh stdin into a root-only
+   NetworkManager file, never in a command line, log or the repo). Works while CODA is out of range.
+3. `fc/run.sh net prefer coda` → both robots print `CODA 100, Stanford Visitor 90, TP-Link 80`; missing = add it.
+   NetworkManager uses priorities when it picks a network; it does not leave a working one (that is `net up`).
+4. Test the path at home: `fc/run.sh net up tplink`, `fc/run.sh camera --venue tplink`, card RTT p95 ≤ 120 ms.
+
+**At the venue (2 min):** laptop on the venue Wi-Fi (CODA; never "Stanford" for Visitor robots: it blocks UDP to them).
+1. `fc/run.sh net status coda`: each robot shows its SSID, address, online, Tailscale, `-> control <addr> (lan)`.
+2. Not on the right network: `fc/run.sh net up coda` (switches to the first venue network in range, ~10–30 s, then reports).
+3. `fc/run.sh camera --venue coda`: asks each robot its address at start; banner lines `fcnet: -> blue control …`.
+   `(tailscale)` there = laptop and robot on different networks: fix that before a match. `--udp-host` by hand still wins.
+
+**Fallbacks, in order** (laptop joins the same network each time, then `--venue` with that name):
+1. CODA router misbehaves → `fc/run.sh net up visitor` (laptop on **Stanford Visitor**). The sign-in ACCEPT is pressed by
+   the NetworkManager hook on each robot (installed on both Nov 30 16:19, operator-approved; fired on red: logged
+   "already online" after a reconnect); `fc/run.sh net join "Stanford Visitor"` presses it by hand. Visitor clients
+   reach each other (~8 ms).
+2. Visitor fails → plug in the TP-Link router, `fc/run.sh net up tplink`.
+3. Nothing shared works but the robots have internet → `fc/run.sh camera --venue tailscale` (relayed, slower; fine for slow play).
+4. A robot on no network and not reachable over ssh: Ethernet cable to the laptop + macOS **Internet Sharing** (Wi-Fi →
+   USB LAN), replug, `ssh red-eth` (= `pi@pupper-red.local`; blue `pi@mts.local`), then
+   `bash ~/fc-v1/robot/net.sh up "Stanford Visitor"` (or `status`, `radio-on`). Both radios are on (Nov 30); `net.sh`
+   turns a radio back on if needed.
+After a network switch the app's ssh may hold a stale connection; `net up/join` close it (`ssh -O exit <host>`).
 
 ## Checklist (blue first; red follows the robot 2 block)
 

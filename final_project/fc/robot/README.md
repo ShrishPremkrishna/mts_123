@@ -20,6 +20,8 @@ gamepad `/teleop_cmd_vel` wins) → `/cmd_vel` → walker. Contract: [../SPEC.md
 | `stage.sh <host>` | Laptop: rsync this dir (minus `vendor/`, `provision/`, `sim/`) to `<host>:~/fc-v1/robot/`, print changes; copy `fc/config/link.key` (0600) and write `robot_id` from the `robots.json` entry for `<host>` (or `FC_ROBOT_ID`). Keeps the Pi-side `imu_params.json` (excluded from `--delete`). `sha_check.sh <host>` (read-only) then compares every staged file's sha256 and prints MATCH. |
 | `provision/` | Laptop: `provision.sh [--check] <host> <id> <team> <tag>` takes a new Pi to game-ready (read-only probe + readiness report; stages via `stage.sh`; writes only `~/fc-v1/` unless `--fix-clone-identity` or `--apply-os`, which applies the Pi OS items below to a fresh card via `provision/os_items.sh`). Second-robot plan, clone vs class card, and per-robot calibration: [provision/PROVISION.md](provision/PROVISION.md). Not staged to the Pi. |
 | `camstream.py` | Optional robot-POV feed: front camera as small MJPEG on :8090 (`/stream.mjpg`, `/frame.jpg`, `/health`) for the laptop Play screen (`cam_url` in robots.json; blue: `http://10.5.6.112:8090/stream.mjpg`). Started by `fcctl.sh cam start`. `--source picamera2` opens the sensor at the stream rate (sensor `FrameRate` = `--fps`); `--source ros` subscribes read-only to camera_ros `/camera/image_raw/compressed`. Cost: [Robot-POV feed](#robot-pov-feed-cam-measured-on-mts-2026-11-25). |
+| `net.sh` | Pi Wi-Fi for demo venues, one JSON line out: `status`, `radio-on`, `add <ssid>` (password on stdin only → root 0600 keyfile), `prefer <ssid>...`, `join <ssid>`, `up <ssid>...`. [Network](#network). |
+| `visitor.sh`, `dispatcher/` | Stanford Visitor's Cisco sign-in ACCEPT pressed headlessly; `dispatcher/90-fc-visitor` (installed on both robots Nov 30 by `dispatcher/install.sh`) runs it whenever wlan0 joins Visitor. |
 | `keygen.py` | Laptop, once: `python -m fc.robot.keygen` writes `fc/config/link.key` (0600, gitignored). |
 | `vendor/tej_u6/` | Text sources/configs/manifests of u6, the kit, its driver source and gateway source (3.5 MB). Full archive with binaries: `~/workspace/pupper-foundation-artifacts/tej_u6_20261120.tar.gz` (+ `.sha256`, `be1cd1e2…c38781`, 279 MB: u6 release, full kit, pinned dependency sources; driver/native .so match the kit's hashes). |
 
@@ -86,6 +88,24 @@ The bridge saves the newest accepted laptop `t`, the current sid + seq and up to
 not reopen old sessions (a SIGKILL can lose the last second). Only laptop times are compared, never the Pi
 clock. If the laptop clock steps back more than 2 s, or the file is damaged, packets are refused / the
 bridge will not start: `fcctl.sh bridge stop; fcctl.sh bridge start --reset-replay`.
+
+## Network
+
+Laptop side: `fc/run.sh net …` runs `net.sh` on both robots over ssh; venues in `fc/config/venues.json`; operator card
+in [RUNBOOK](../RUNBOOK.md#network-on-demo-day). On the Pi, from `~/fc-v1/robot/`:
+
+    bash net.sh status                          # radio, SSID, wlan0 address, online / portal URL, Tailscale, saved profiles
+    bash net.sh add "CODA SSID" --priority 100  # prompts for the password (or reads one line from stdin); --open, --replace
+    bash net.sh prefer "CODA SSID" "Stanford Visitor" TP-Link_03CC_5G   # 100, 90, 80
+    bash net.sh up "CODA SSID" "Stanford Visitor" TP-Link_03CC_5G       # prefer + join the first in range
+
+- Changes use `sudo -n nmcli` and refuse without passwordless sudo. `net.sh` owns autoconnect priorities 50–100: a
+  `prefer` drops any other profile in that band to 0; lower ones (`preconfigured` = 10, the rest 0) stay.
+- `add` writes `/etc/NetworkManager/system-connections/fc-<ssid>.nmconnection` (root, 0600) and loads it; the
+  password passes through a pipe only. A profile of that name made elsewhere (touchscreen) is kept unless `--replace`.
+  Re-adding keeps the uuid and priority. Undo: `sudo nmcli connection delete "<ssid>"`.
+- `join`/`up` change networks, which drops ssh for seconds; the laptop runs them detached (`~/fc-v1/net-last.json`).
+  NetworkManager does not leave a working network for a higher priority one; `up` does the switch.
 
 ## Operating
 
