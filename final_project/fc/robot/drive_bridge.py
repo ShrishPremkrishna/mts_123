@@ -382,11 +382,18 @@ def load_replay_state(path: str) -> dict | None:
     (fail closed: the operator decides with --reset-replay)."""
     path = os.path.expanduser(path)
     try:
-        with open(path) as f:
-            state = json.load(f)
+        with open(path, "rb") as f:
+            raw = f.read()
     except FileNotFoundError:
         return None
-    except (OSError, ValueError) as error:
+    except OSError as error:
+        raise ValueError(f"replay state {path} unreadable ({error}); restart with --reset-replay") from None
+    if not raw.strip(b"\0 \n"):   # empty or all NUL: a power cut before the data reached the disk, not a tampered file
+        print(f"[bridge] replay state {path} empty/zeroed (power cut while saving?): starting fresh", file=sys.stderr, flush=True)
+        return None
+    try:
+        state = json.loads(raw)
+    except ValueError as error:
         raise ValueError(f"replay state {path} unreadable ({error}); restart with --reset-replay") from None
     ok = (isinstance(state, dict)
           and (state.get("newest_t") is None or _number(state.get("newest_t")))
@@ -400,16 +407,27 @@ def load_replay_state(path: str) -> dict | None:
 
 
 def save_replay_state(path: str, state: dict) -> None:
-    """Atomic 0600 write (tmp + rename)."""
+    """Atomic, durable 0600 write: tmp, fsync, rename, fsync the directory. Without the fsyncs a power cut left
+    mts with a bridge_state.json of 402 NUL bytes (Nov 30): the rename reached the disk before the data, the
+    bridge then refused to start ("unreadable ... --reset-replay") and Ready stood the robot without a link."""
     path = os.path.expanduser(path)
     tmp = f"{path}.tmp{os.getpid()}"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     try:
         os.fchmod(fd, 0o600)
         os.write(fd, json.dumps(state, separators=(",", ":"), allow_nan=False).encode())
+        os.fsync(fd)
     finally:
         os.close(fd)
     os.replace(tmp, path)
+    try:
+        dfd = os.open(os.path.dirname(path) or ".", os.O_RDONLY)
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
+    except OSError:
+        pass
 
 
 class ImuGuard:

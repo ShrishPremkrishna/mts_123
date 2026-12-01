@@ -819,3 +819,13 @@ def test_real_imu_health_frozen_without_marker_still_lies_down():
         acts.append(lie.step(t, s, True))
         t += 0.05
     assert "fire" in acts and lie.reason == "imu_frozen"
+
+
+@pytest.mark.parametrize("raw", [b"\0" * 402, b"", b"\n"])
+def test_replay_state_zeroed_by_power_cut_starts_fresh(tmp_path, raw):
+    """Nov 30: mts's bridge_state.json was 402 NUL bytes after a power cut; the bridge refused to start and Ready
+    stood the robot with no link. An empty/zeroed file carries no replay state: start fresh (anything else malformed
+    still fails closed)."""
+    path = tmp_path / "s.json"
+    path.write_bytes(raw)
+    assert db.load_replay_state(str(path)) is None
