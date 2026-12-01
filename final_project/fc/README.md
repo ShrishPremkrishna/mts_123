@@ -192,7 +192,7 @@ their spots facing the field and it ends `done`. Stop / E-stop / IMU / mux end i
 
 Recording: with the camera source and `record: 1`, every run writes `<run>/overhead.mp4` (clean frames,
 `rec_fps`, ≤1280 px, real time; side thread, `summary.json` → `video`). Onboard feeds: optional
-`cam_url` per robot in robots.json (MJPEG from `robot/camstream.py`); a side thread per feed, served as
+`cam_url` per robot in robots.json (MJPEG from `robot/camstream.py`; its host is replaced by the robot's resolved control address); a side thread per feed, served as
 `/cam/<id>.jpg`; the card says "not connected" when it stalls. Feeds never touch the loop.
 
 ## Ops page (`/ops`)

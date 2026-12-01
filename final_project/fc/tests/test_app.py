@@ -1177,6 +1177,18 @@ def test_pov_feeds_only_for_real_robots():
     assert not fcapp.pov_feeds_allowed("camera", None, "phone", False)                # --no-link
 
 
+def test_cam_url_follows_the_resolved_control_address(tmp_path):
+    from fc.app import cam_url_for
+    assert cam_url_for("http://mts:8090/stream.mjpg", "10.1.2.3") == "http://10.1.2.3:8090/stream.mjpg"
+    assert cam_url_for("http://mts/stream.mjpg", "mts.local") == "http://mts.local/stream.mjpg"
+    assert cam_url_for("", "10.1.2.3") == "" and cam_url_for("http://mts:8090/s", "") == "http://mts:8090/s"
+    app = App("sim", runs_root=tmp_path / "runs", presets_dir=tmp_path / "presets", udp_hosts={"blue": "192.168.8.20"})
+    try:
+        assert app.cfg["blue"].cam_url == "http://192.168.8.20:8090/stream.mjpg"
+    finally:
+        app.close()
+
+
 def test_ready_starts_the_pov_feed(server):
     """robots.json gives blue a cam_url, so a successful Ready also runs fcctl cam start (dry run here);
     pov=false skips it."""

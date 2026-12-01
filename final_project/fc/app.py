@@ -22,6 +22,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 from collections import deque
 from dataclasses import asdict, fields, is_dataclass, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -206,6 +207,15 @@ def default_robot_ids(source: str, robots: list[RobotCfg], udp_hosts: dict[str, 
     if source == "sim":
         return every
     return [r.id for r in robots if r.host or udp_hosts.get(r.id)] or every
+
+
+def cam_url_for(url: str, host: str) -> str:
+    """The POV feed runs on the robot, so cam_url's host is the robot's resolved control address (udp_host,
+    --venue or --udp-host); robots.json only fixes the port and path."""
+    if not url or not host:
+        return url
+    p = urllib.parse.urlsplit(url)
+    return p._replace(netloc=host + (f":{p.port}" if p.port else "")).geturl()
 
 
 def pov_feeds_allowed(source: str, video: str | None, camera: str, linked: bool) -> bool:
@@ -621,6 +631,7 @@ class App:
         self.ball_color_path = CONFIG / "ball_color.json"
         self.all_robots, cfg_udp = load_robot_config()
         self.udp_hosts = {**cfg_udp, **(udp_hosts or {})}
+        self.all_robots = [replace(r, cam_url=cam_url_for(r.cam_url, self.udp_hosts.get(r.id, ""))) for r in self.all_robots]
         ids = robot_ids or default_robot_ids(source, self.all_robots, self.udp_hosts)
         self.skipped = [] if robot_ids else [r.id for r in self.all_robots if r.id not in ids]
         unknown = set(ids) - {r.id for r in self.all_robots}

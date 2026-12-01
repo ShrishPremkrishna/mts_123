@@ -106,7 +106,7 @@ Each run writes `fc/runs/<UTC timestamp>-<test>/` (gitignored): `params.json`,
   (warn 200 ms, bad 500 ms, any command).
 - Bridge ack `imu_lie` (null or `{phase: fired|switching|lowering|r3, reason: imu_<cause>, why}`): the bridge
   latched and is laying the robot down after a sustained bad IMU (robot/README.md "IMU lie-down").
-- `RobotCfg.cam_url` (optional, default ""): onboard camera MJPEG URL for the Play screen.
+- `RobotCfg.cam_url` (optional, default ""): onboard camera MJPEG URL for the Play screen; the app replaces its host with the robot's resolved control address.
 - Pi control (run by the app over ssh): `~/fc-v1/robot/fcctl.sh` with
   `status` (prints one JSON line, incl. `phase` off|starting|homed|standing|ready|fault),
   `ready [profile] [--confirm] [--no-home]` (JSON lines; homed → standing → bridge; homes only with `--confirm`;

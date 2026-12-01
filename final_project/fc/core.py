@@ -90,7 +90,8 @@ class RobotCfg:
     host: str          # ssh host / IP of the Pi ("" = sim only)
     profile: str       # robot software profile name
     udp_host: str = ""  # LAN address for control packets ("" = resolve ssh host)
-    cam_url: str = ""   # optional onboard camera MJPEG URL (fc/robot/camstream.py), "" = none
+    cam_url: str = ""   # optional onboard camera MJPEG URL (fc/robot/camstream.py), "" = none; the app swaps its
+    #                     host for the robot's resolved control address (app.cam_url_for)
 
 
 def load_field(path: Path = CONFIG / "field.json") -> Field:
