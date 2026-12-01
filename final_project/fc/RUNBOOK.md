@@ -19,6 +19,13 @@ comes back after `down`/stop). Fallback: turn on the phone hotspot (a saved netw
 `ssh mts` / `ssh pupper-red`, then `nmcli dev wifi connect <SSID> --ask`. Update `udp_host` in `fc/config/robots.json`
 if the LAN IP changed.
 
+**Stanford Visitor fallback (no router, no screen needed; Nov 30):** the laptop joins **Stanford Visitor** too (on
+"Stanford" the control packets to Visitor are blocked). Each robot: `ssh <robot> bash ~/fc-v1/robot/visitor.sh join`
+(radio on, joins the saved "Stanford Visitor", presses the sign-in page's ACCEPT; `status` shows where it is). With the
+hook installed (`bash ~/fc-v1/robot/dispatcher/install.sh` on the Pi, once) the accept happens by itself whenever a
+robot joins Visitor. Robot unreachable on Wi-Fi: Ethernet cable to the laptop + macOS **Internet Sharing** (Wi-Fi →
+USB LAN), replug, then `ssh pi@pupper-red.local`. Visitor clients reach each other (red ↔ mts ~8 ms).
+
 ## Checklist (blue first; red follows the robot 2 block)
 
 | # | Action | Pass | If it fails |

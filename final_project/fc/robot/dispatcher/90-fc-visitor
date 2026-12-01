@@ -1,0 +1,11 @@
+#!/bin/sh
+# NetworkManager dispatcher hook (installed to /etc/NetworkManager/dispatcher.d/ by dispatcher/install.sh).
+# When wlan0 comes up on Stanford Visitor, press the sign-in page's ACCEPT (fc/robot/visitor.sh accept), so a
+# robot without a screen gets online by itself. Runs as root; the script only talks HTTP over wlan0.
+[ "$1" = wlan0 ] || exit 0
+case "$2" in up|connectivity-change) ;; *) exit 0 ;; esac
+[ "${CONNECTION_ID:-}" = "Stanford Visitor" ] || exit 0
+SCRIPT=/home/pi/fc-v1/robot/visitor.sh
+[ -x "$SCRIPT" ] || [ -f "$SCRIPT" ] || exit 0
+( sleep 3; bash "$SCRIPT" accept >> /var/log/fc-visitor.log 2>&1 ) &
+exit 0
