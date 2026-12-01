@@ -303,6 +303,19 @@ def test_battery_failure_says_why(app):
     assert not app.battery["blue"]["ok"] and "I2C" in app.battery["blue"]["error"]
 
 
+def test_battery_is_refused_while_a_mode_runs(app):
+    """The battery ADC shares the IMU's I2C bus: Battery is off mid-match / mid-test, with the reason; idle again -> on."""
+    assert ops.call(app, "mode.start", {"mode": "goalie", "robot": "blue", "seconds": 30})["ok"]
+    with app.lock:
+        av = ops.availability(app)["robot.battery"]
+    assert not av["enabled"] and "I2C" in av["reason"] and "idle" in av["reason"]
+    r = ops.call(app, "robot.battery", {"robot": "blue"})
+    assert not r["ok"] and "I2C" in r["error"]
+    app.stop()
+    with app.lock:
+        assert ops.availability(app)["robot.battery"]["enabled"]
+
+
 def test_failed_ready_names_the_step_and_reason():
     from fc.play import op_failure
     base = {"op": "ready", "running": False, "rc": 1, "home": False}

@@ -709,6 +709,7 @@ class App:
         self._dry_phase: dict[str, str] = {}     # --dry-run-ops: the pretend robots' fcctl phase
         self._op_seq = 0                            # robot op counter (ops[rid].seq)
         self.robot_phase_t: dict[str, float] = {}   # monotonic time each phase was reported (setup needs a fresh one)
+        self.robot_phase_set_t: dict[str, float] = {}   # last phase change of any kind, resets to unknown included
         # Robot POV feeds: real robots only (camera source with a live camera and the link on), never sim/tests.
         real = pov_feeds_allowed(source, video, camera, self.link is not None)
         self.cams = {r.id: CamFeed(r.cam_url) for r in self.active
@@ -2120,7 +2121,9 @@ class App:
 
     # ---- robot ops over ssh ----------------------------------------------------------
     def _set_phase(self, rid: str, phase: str | None) -> None:
-        """Record an fcctl phase with its time (None = unknown: changed on the Pi)."""
+        """Record an fcctl phase with its time (None = unknown: changed on the Pi). Either way robot_phase_set_t
+        marks the change, so a status asked before it never lands as evidence (_take_status)."""
+        self.robot_phase_set_t[rid] = time.monotonic()
         if phase is None:
             self.robot_phase.pop(rid, None)
             self.robot_phase_t.pop(rid, None)
@@ -2503,8 +2506,9 @@ class App:
             self.battery[rid] = {"ok": True, **{k: st["battery"].get(k) for k in ("pct", "volts")},
                                  "wall_power": st["battery"]["volts"] < 5, "error": None, "t": time.monotonic()}
         prev, prev_t = self.robot_phase.get(rid), self.robot_phase_t.get(rid)
-        if prev_t is not None and prev_t > t_asked:
-            return
+        set_t = self.robot_phase_set_t.get(rid)
+        if (prev_t is not None and prev_t > t_asked) or (set_t is not None and set_t > t_asked):
+            return                          # asked before the last phase change (a reset to unknown counts too)
         if isinstance(st.get("phase"), str):
             self._set_phase(rid, st["phase"])
         self._status_truth(rid, st, t_asked, prev, prev_t, own=own)

@@ -93,24 +93,40 @@ export function post(path, body) {
 }
 
 // ---- toast and dialog ----
+let askNote = null;              // the page's toast: says why a second question was not asked
 export function createToast() {
   const el = h("div", { class: "toast", role: "status" }); document.body.append(el);
   let t = 0;
-  return (text, level) => { el.textContent = text; el.dataset.show = ""; if (level) el.dataset.level = level; else delete el.dataset.level;
+  const f = (text, level) => { el.textContent = text; el.dataset.show = ""; if (level) el.dataset.level = level; else delete el.dataset.level;
     clearTimeout(t); t = setTimeout(() => delete el.dataset.show, 2400); };
+  askNote = askNote || f;
+  return f;
 }
 const dlg = h("dialog", { class: "dialog" }); document.body.append(dlg);
 dlg.addEventListener("cancel", (e) => e.preventDefault());       // Esc is E-stop, never "close dialog"
 export function closeDialog() { if (dlg.open) dlg.close("no"); }
-// One question, one dialog: the primary (yes) button has the focus and Enter confirms; Cancel or Esc (which is also
-// E-STOP) says no. A held Enter (key repeat) never confirms: the press that opened it cannot answer it.
+// One question, one dialog: the primary (yes) button has the focus and Enter presses the focused button (yes; Tab to
+// Cancel and Enter says no); Cancel or Esc (which is also E-STOP) says no. A held Enter (key repeat) never confirms:
+// the press that opened it cannot answer it.
+// One question AT A TIME: while a question is open a second one is not asked (answered "no", with a toast). Replacing
+// the open one in place (Nov 30 re-check) made Enter confirm the NEW question while the operator read the old one, and
+// the old question's promise never settled, so its robot's buttons stayed busy for good.
 export function ask({ title, lines, yes, team }) {
+  if (dlg.open) {
+    if (askNote) askNote(`Not asked "${title}": answer "${dlg.dataset.title || "the open question"}" first, then press again`, "bad");
+    return Promise.resolve(false);
+  }
   return new Promise((res) => {
     if (team) dlg.dataset.team = team; else delete dlg.dataset.team;
+    dlg.dataset.title = title;
     const done = (v) => { if (dlg.open) dlg.close(); res(v); };
-    dlg.onclose = () => res(false);
+    dlg.onclose = () => { if (!dlg.open) res(false); };   // "close" fires as a later task: by then a newer question may be open
     const go = h("button", { class: "btn", type: "button", "data-tone": "go", "data-k": "yes", onclick: () => done(true) }, yes);
-    dlg.onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); if (!e.repeat) done(true); } };
+    dlg.onkeydown = (e) => {
+      if (e.key !== "Enter") return;
+      e.preventDefault(); e.stopPropagation();
+      if (!e.repeat) done(!(e.target && e.target.getAttribute && e.target.getAttribute("data-k") === "no"));
+    };
     dlg.replaceChildren(h("h3", null, title), h("ul", null, lines.map((l) => h("li", null, l))),
       h("div", { class: "acts" }, h("button", { class: "btn", type: "button", "data-k": "no", onclick: () => done(false) }, "Cancel"), go));
     dlg.showModal();

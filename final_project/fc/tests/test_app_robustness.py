@@ -427,11 +427,14 @@ def test_paused_match_auto_ends_and_finalizes_summary_and_video(running):
         app.estop("all")
         assert app.flow.phase == "paused" and app.flow.pause_why == "E-STOP: BLUE, RED"
         assert app.play_state(time.monotonic())["flow"]["pause_why"] == "E-STOP: BLUE, RED"
-    poses = {rid: (o.pose.x, o.pose.y) for rid, o in app.world.robots.items()}
+        # every command sent from here on (sim.step runs under the lock: nothing computed before the e-stop lands
+        # after it). Checks what the app SENDS, not the sim pose: a loaded machine's sim robot coasts a few cm.
+        sent, step = [], app.sim.step
+        app.sim.step = lambda out, dt: (sent.append(dict(out)), step(out, dt))[1]
     assert wait(lambda: app.mode == "idle", 3)                   # ended by itself
+    assert wait(lambda: len(sent) >= 3, 3)
     assert all(c.vx == 0 and c.vy == 0 and c.wz == 0 for c in app.cmds.values())
-    assert all(abs(app.world.robots[r].pose.x - x) < 0.02 and abs(app.world.robots[r].pose.y - y) < 0.02
-               for r, (x, y) in poses.items())                  # nothing moved
+    assert all(c.vx == 0 and c.vy == 0 and c.wz == 0 for out in sent for c in out.values())   # nothing moved them
     assert app.last_match["result"] == "ended" and app.last_match["ended_why"] == "ended after 1 s pause"
     assert app.last_match["score"] == {"blue": 1, "red": 0}
     assert wait(lambda: (run_dir / "summary.json").exists(), 3)

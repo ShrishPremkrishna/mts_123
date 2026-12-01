@@ -250,3 +250,16 @@ def test_legs_off_latch_needs_get_up_while_a_match_runs(app):
     time.sleep(0.01)
     status(app, "blue", {"phase": "ready", "estopped": False})
     assert "blue" not in app.estops
+
+
+def test_status_asked_before_a_reset_to_unknown_never_lands(app):
+    """Stop stack resets the phase to unknown; a status asked before that and landing later is stale: no fresh "ready"."""
+    app._set_phase("blue", "ready")
+    time.sleep(0.01)
+    t_asked = time.monotonic()
+    time.sleep(0.01)
+    app._set_phase("blue", None)                    # Stop stack finished: unknown until the next status
+    status(app, "blue", {"phase": "ready", "estopped": False}, t0=t_asked)
+    assert app.robot_phase.get("blue") is None and app.phase_age("blue") is None
+    status(app, "blue", {"phase": "off", "estopped": False})       # a status asked after the reset still lands
+    assert app.robot_phase.get("blue") == "off"

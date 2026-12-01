@@ -394,6 +394,15 @@ def _real_robots(app):
     return {}
 
 
+def _when_battery(app):
+    """The battery ADC shares the IMU's I2C bus: read it only while nothing drives the robots (idle)."""
+    r = _real_robots(app)
+    if r or app.mode == "idle":
+        return r
+    return {"reason": f"{app.mode_busy() or app.mode} is running: Battery reads the I2C bus the IMU uses, so only "
+                      "while idle (Stop / End match first)"}
+
+
 @op("robot.ready", "Ready", "fcctl ready: stack off -> homes the legs (robot on the stand) and stops; homed -> stands, "
     "starts the link and re-arms an e-stop. Run it again for the next step. Needs a robot.status at most 15 s old; "
     "homing (phase off) also needs home=true.", "robot", safety="confirm",
@@ -435,8 +444,8 @@ def _status(app, a):
 
 
 @op("robot.battery", "Battery", "fcctl battery: the robot's battery now (percent, volts) from the stock "
-    "check_batt_voltage.py. On demand only: it reads the ADC on the I2C bus the IMU shares.", "robot",
-    when=_real_robots, robot=P("robot", required=True, choices=_robots))
+    "check_batt_voltage.py. On demand and only while idle: it reads the ADC on the I2C bus the IMU shares.", "robot",
+    when=_when_battery, robot=P("robot", required=True, choices=_robots))
 def _battery(app, a):
     return _robot(app, "battery", a)
 
