@@ -62,4 +62,7 @@ if [ -n "$venue" ]; then
   resolved=$("$VENV/bin/python" -m fc.tools.fcnet resolve "$venue" ${robots:+--robots "$robots"}) || exit 1
   while IFS= read -r l; do [ -n "$l" ] && udp+=("$l"); done <<< "$resolved"
 fi
+# camera (a match): keep the Mac awake (display, idle, system, disk) while the app runs; -w follows this pid,
+# which the exec below hands to the app.
+[ "$source" = camera ] && command -v caffeinate >/dev/null && { caffeinate -dims -w $$ & }
 exec "$VENV/bin/python" -m fc.app --source "$source" ${udp[@]+"${udp[@]}"} ${args[@]+"${args[@]}"}
