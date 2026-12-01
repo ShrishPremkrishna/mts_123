@@ -149,6 +149,22 @@ def test_defend_clears_ball_in_front_of_goal():
     assert d["phase"].startswith("clear_")
 
 
+def test_defend_does_not_clear_a_crossing_ball_or_one_on_the_goal_line():
+    q = {**P, "role_mode": "defend", "max_vx": 0.8, "max_wz": 1.2}
+    gx = -WF.length / 2 + q["goalie_dist"]
+
+    def phase(ball, v=(0.0, 0.0)):
+        b = Brain(BLUE, WF)
+        w = World(0.0, Ball(ball[0], ball[1], v[0], v[1], 0.0), {"blue": RobotObs("blue", Pose(gx, 0.0, math.pi / 2), 0.0)})
+        return b.decide(w, q)[1]["phase"]
+
+    L = WF.length / 2
+    assert phase((-L + 0.4, 0.2)).startswith("clear_")                 # slow ball in the clear zone: cleared
+    assert phase((-L + 0.4, 0.2), (0.0, 0.2)).startswith("clear_")
+    assert not phase((-L + 0.4, 0.2), (0.0, 0.4)).startswith("clear_")  # crossing the mouth: guard
+    assert not phase((-L + 0.05, 0.5)).startswith("clear_")             # on the line by the post (Nov 29): guard
+
+
 def test_opponent_repulsion_steers_away():
     b = Brain(BLUE, F)
     rx, ry = b._repel(Pose(0, 0, 0), [Pose(0.3, 0.0, 0.0)], P)
@@ -597,9 +613,11 @@ def test_gk_track_shuffles_in_the_middle_and_aligns_with_a_near_ball():
         assert max(ys) > mid + 0.04 and min(ys) < mid - 0.04
         assert max(abs(y - mid) for y in ys) <= q["gk_shuffle_m"] + 0.02
     b = Brain(BLUE, WF)
-    _, d = b.decide(world(0.0, (gx, 0.0, math.pi / 2), (gx + 0.6, 0.3)), q)  # ball close: aligned with its y
+    _, d = b.decide(world(0.0, (gx, 0.0, math.pi / 2), (gx + 0.6, 0.3)), q)  # ball close: on the ball-goal line
+    assert abs(d["target"][1] - 0.3 * q["gk_line_min"]) < 0.02   # (not its y: Nov 29)
+    _, d = b.decide(world(0.05, (gx, 0.0, math.pi / 2), (gx - 0.1, 0.3)), q)  # beside the post: its y
     assert abs(d["target"][1] - 0.3) < 0.02
-    _, d = b.decide(world(0.1, (gx, 0.0, math.pi / 2), (gx + 0.6, 0.9)), q)  # clamped to the mouth less the edge
+    _, d = b.decide(world(0.1, (gx, 0.0, math.pi / 2), (gx + 0.1, 0.9)), q)  # clamped to the mouth less the edge
     assert abs(d["target"][1] - (WF.goal_width / 2 - q["gk_edge_m"])) < 1e-6
 
 

@@ -83,9 +83,10 @@ TUNE = {
     "goalie_dist": 0.25, "goalie_margin": 0.05, "goalie_reach": 0.35, "k_goalie": 6.0,
     "goalie_vmax": 0.45,   # guard stays in the slow gait (0.75 -> 0.45 Nov 30: no gait-band steps in goal, -1 pt saves)
     "return_vx": 0.75, "return_back_vx": 0.25,
-    "clear_depth": 0.55, "clear_width_extra": 0.25, "clear_max_speed": 0.25,
+    "clear_depth": 0.55, "clear_width_extra": 0.25, "clear_max_speed": 0.25, "clear_lat_v": 0.3, "clear_line_m": 0.15,
     "gk_shuffle_m": 0.06, "gk_shuffle_hz": 0.4, "gk_edge_m": 0.15, "gk_far_m": 2.2, "gk_near_m": 1.0, "gk_tgoal_s": 2.5,
     "gk_asym_m": 0.15,     # pre-shot keeper offset toward its slow (backward) side, m (_gk_target)
+    "gk_line_min": 0.6,    # no shot coming: guard y >= this share of the ball's y (ball-goal line nearer in)
     # stuck: forward command but < stuck_dist progress for stuck_s -> reverse for unstick_s
     "stuck_s": 2.5, "stuck_dist": 0.06, "unstick_s": 1.0, "unstick_vx": 0.15,
     "avoid_radius": 0.55, "avoid_gain": 1.0, "field_margin": 0.12, "goto_yaw_tol_deg": 8,
@@ -1235,8 +1236,13 @@ class Brain:
             gl - s * pose.x < depth - (0.0 if self.clearing else 0.05)
         coach = p.get("coach_task") in ("jockey", "goalie", "recover")
         gm = p["guard_line_m"] if self.solo else 0.0
+        # not cleared: a ball crossing in front (|vy| > clear_lat_v: it is gone before we turn to it) or one on the
+        # goal line / against a post (depth < clear_line_m: no room behind it; turning in place to push it along
+        # the line left the mouth open 0.9 s on the Nov 29 floor). The guard holds the line instead.
         clear = (not coach and not self.hold_goal and side_ok and depth < p["clear_depth"] + hyst
-                 and abs(B[1]) < f.goal_width / 2 + p["clear_width_extra"] + hyst and approach < p["clear_max_speed"])
+                 and abs(B[1]) < f.goal_width / 2 + p["clear_width_extra"] + hyst and approach < p["clear_max_speed"]
+                 and abs(bv[1]) < p["clear_lat_v"] + (0.1 if self.clearing else 0.0)
+                 and depth > p["clear_line_m"] - (0.05 if self.clearing else 0.0))
         if gm > 0 and not self.hold_goal and clear != self.clearing:
             if t - self.clear_sw_t < 0.8:  # wide-mouth goalie: clear <-> guard flips want opposite headings
                 clear = self.clearing
@@ -1311,14 +1317,19 @@ class Brain:
 
     def _gk_target(self, B, bv, x_line: float, approach: float, t: float, p: dict, pose: Pose | None = None):
         """Guard point (x_line, y) and the shuffle's feed-forward world vy. At rest in the middle of the mouth,
-        shuffling +-gk_shuffle_m at gk_shuffle_hz (looks alive); shifted toward the ball's y (its predicted crossing
-        of the guard line when it comes at goal) by a weight w that grows as the ball gets closer (gk_far_m ->
+        shuffling +-gk_shuffle_m at gk_shuffle_hz (looks alive); shifted toward the ball (its predicted crossing of
+        the guard line when it comes at goal, else toward the ball-goal-centre line) by a weight w that grows as the
+        ball gets closer (gk_far_m ->
         gk_near_m from the goal centre) or sooner (time to the line gk_tgoal_s -> 0.8 s); the shuffle fades out by
         the same weight. Before a shot (no crossing predicted) the point sits gk_asym_m * (1 - w)^2 * sin(yaw) toward
         the keeper's backward side: it walks back at ~half its forward speed (max_vx_back), so this evens out the
         time to either post. Clamped to the mouth less gk_edge_m."""
         f = self.f
-        y_aim, T = B[1], math.inf
+        # no shot coming: toward the line from the ball to the goal centre (Nov 29 floor: mirroring the ball's y
+        # within ~1 m left the centre and far post open): the ball's y scaled by guard depth / ball depth, but at
+        # least gk_line_min of it (gallery: the pure line point stands too central for the walk to reach a post)
+        gd = abs(self.own_x - x_line)
+        y_aim, T = B[1] * max(p["gk_line_min"], gd / max(gd, abs(self.own_x - B[0]))), math.inf
         if approach > 0.05 and not self.hold_goal:
             T, y_c = self._arrival(B, bv, x_line, p)
             if T < 3.0:
