@@ -664,3 +664,34 @@ dribbler row), and the cap is what costs goals unless the dribble plans for it. 
 a one-tick 0.15 m/s jump the walker needs to change gait) and the app's hard stops (goal, stale, flow stop). The sim has
 no tipping: whether this stops the falls is a floor question. **Floor check: 10 min of 1v1, 0 falls, tilt > 20 deg
 under 0.5 % of moving samples**; watch wide turns near fences, the keeper (slower to the corners), kickoff sprints.
+
+### Goalie scoring, keeper position, clear limits, stuck fence balls (2026-11-30 night, floor replays + sim)
+
+Goalie test scoring (`app.ShotCounter`, video-checked on the Nov 27/29 runs): a goal is a tracked crossing (fixes either
+side of the line <= 1 s apart, interpolated crossing inside the mouth + 0.1 m, ball >= 0.15 m out within 1.5 s); a ball
+seen again after > 1 s unseen starts a new track; shots only from in front of the line. Logged -> replayed
+(conceded / saved / missed / shots): `20261129T064739Z` 2/10/4/16 -> 1/10/3/14 (post-resting ball dropped);
+`…065006Z` 4/6/5/16 -> 4/4/3/12 (chip counted, net-retrieved ball dropped, two "saves" were balls rolled out of the
+net); `20261128T072833Z` 4/14/3/22 -> 5/11/2/18 (two corner goals the camera put 5-8 cm outside the post).
+
+Sim (play shaping unchanged). Gallery = floor-like keeper shots (base 3000, close = dribble within ~1 m 3000, floor field
+2000); show = real App, show flow, 300 games, app field / 3.67 x 2.47, sim referee (6 s, robot at the ball) or a 3-s
+push-off referee (any robot); fence + corner = s per game of play with the ball within 0.3 / 0.35 m of a fence.
+
+| | before | keeper + clear | + `wall_giveup_s` 2 |
+|---|---|---|---|
+| gallery saves base / close / floor | 84.7 / 81.3 / 91.0 % | 88.9 / 91.2 / 90.8 % | (same) |
+| show goals, sim referee | 1.02 / 0.99 | 0.96 / 0.90 | 2.01 / 1.83 |
+| show goals, 3-s referee | 1.23 / 1.02 | 1.20 / 1.05 | 1.34 / 1.08 |
+| fence + corner s, 3-s referee | 34.5 / 31.1 | 34.9 / 31.1 | 30.9 / 29.5 |
+| would-tip fence touches /game, 3-s ref | 0.7 / 0.5 | 0.6 / 0.4 | 0.4 / 0.3 |
+| hard bumps /game, 3-s ref | 0.39 / 0.39 | 0.40 / 0.37 | 0.48 / 0.45 |
+| dwz / dvx events, vx wz > 0.4 /min | 0 / 0 / 0.35-0.48 | same | same |
+
+Keeper: guard y = ball y x max(`gk_line_min` 0.6, guard depth / ball depth). The pure ball-goal-centre line point
+(min 0) was 86.2 / 83.5 / 89.0 (too central to reach a post at walking speed); 0.5-0.7 are flat. Clear limits alone
+(no clear for |vy| > 0.3 m/s or depth < 0.15 m): +0.3 / +0.4 / 0 pts; kept for the floor case the gallery lacks.
+Stuck fence ball (1v1 only): 2 s at it with < 0.1 m movement -> wait 3 s at the stage point behind where the push-off
+puts it. Most of the sim-referee gain is that the sim only nudges with a robot at the ball; alone vs a human (sim_eval
+wall) it scored fewer wall balls, so it is off there. Not changed: `wall_margin_m` 0.28. Floor check: the 3-s push-off
+with robots waiting, keeper vs close dribbles.
