@@ -1,4 +1,4 @@
-# Floor session runbook (blue = `mts`, red = `pupper-red`; current checklist, Nov 28)
+# Floor session runbook (blue = `mts`, red = `pupper-red`; current checklist, Nov 30)
 
 Run steps from the UI (home `/`, Play `/play`, tests `/ops`) or `python -m fc.ctl`; each run saves
 `fc/runs/<UTC>-<test>/`. Stop at the first failed step and fix it. Sessions ≤ 10 min, let the Pi cool between them.
@@ -22,8 +22,8 @@ if the LAN IP changed.
 **Stanford Visitor fallback (no router, no screen needed; Nov 30):** the laptop joins **Stanford Visitor** too (on
 "Stanford" the control packets to Visitor are blocked). Each robot: `ssh <robot> bash ~/fc-v1/robot/visitor.sh join`
 (radio on, joins the saved "Stanford Visitor", presses the sign-in page's ACCEPT; `status` shows where it is). With the
-hook installed (`bash ~/fc-v1/robot/dispatcher/install.sh` on the Pi, once) the accept happens by itself whenever a
-robot joins Visitor. Robot unreachable on Wi-Fi: Ethernet cable to the laptop + macOS **Internet Sharing** (Wi-Fi →
+hook installed (`bash ~/fc-v1/robot/dispatcher/install.sh` on the Pi, once; not installed as of Nov 30) the accept happens by itself whenever a
+robot joins Visitor. A robot that joins nothing may have its radio off in software (red, Nov 30): `nmcli radio wifi` → `visitor.sh join` turns it on. Robot unreachable on Wi-Fi: Ethernet cable to the laptop + macOS **Internet Sharing** (Wi-Fi →
 USB LAN), replug, then `ssh pi@pupper-red.local`. Visitor clients reach each other (red ↔ mts ~8 ms).
 
 ## Checklist (blue first; red follows the robot 2 block)

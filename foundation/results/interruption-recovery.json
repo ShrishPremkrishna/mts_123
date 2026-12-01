@@ -4,7 +4,7 @@
   "worktree": "/Users/shrish/workspace/cs123",
   "branch": "fc-v1",
   "mode": "fc_v1_floor_testing",
-  "updated_utc": "2026-11-28T08:20:00+00:00",
+  "updated_utc": "2026-12-01T02:00:00+00:00",
   "current_report": "final_project/fc/STATUS.md",
   "historical_recovery": {
     "path": "foundation/results/history/interruption-recovery-20261116-before-movement-release.json",
@@ -46,13 +46,13 @@
       "physical_robot": "Shrish, in person: operator for every floor session; owner of robot 2, balls, fence, goals, tags, room access.",
       "software": "Claude main session as overseer; focused subagents with disjoint file ownership per task."
     },
-    "goal_status": "Nov 27 evening floor on mts (preset play, robot): speed ladder 1.0/1.2 clean, 1.4 fell on the accel ramp -> play at max_vx 1.0-1.1; solo dribble 3/3 open balls; goalie vs owner 14/18 on-target saves after keeper lateral fix 0eafdc5; show flow 90 s match vs owner 5-1. Calibration (flexing fence corner tag) and phone camera drops needed app restarts. Since (sim/device-free only): self-healing calibration + eye.recalibrate, robustness fixes, keeper pre-shot hedge. Robot 2 (pupper-red) cloned from mts Nov 28, provision --check 20/21 (no DualSense), no motion yet. Detail: final_project/fc/STATUS.md.",
+    "goal_status": "Nov 30 floor (robot): first two-robot matches from the Play screen (Home -> Ready -> Pupper vs Pupper); one reached full time 1-0 (20261201T005034Z); red rolled over in goal while turning, blue fell at a raised max_vx. Fixes since (sim/device-free): keeper/turning shaper 3d5917a, PAUSED prompt + auto-end, cards follow fcctl status, durable bridge state. IMU v5 on both robots; Stanford Visitor headless accept works. Detail: final_project/fc/STATUS.md; open threads: final_project/fc/DEMO.md.",
     "pending_archives": [],
     "processes": "none"
   },
   "hardware_session": {
-    "status": "Nov 27 evening on mts (stock profile): robot files staged (walker cap 1.5 ran), IMU v4 + imu_cal.json, fallen cutoff fired once (max_vx 1.4). Nov 28 robot 2 = pupper-red (Pi 5, USB-drive clone of mts, identity reset, empty ~/fc-v1/run): LAN 10.5.6.37, Tailscale 100.92.219.105, provision --check 20 pass / 1 fail (no paired DualSense), Pi OS items ok; no motion. Not a live check: run sha_check and fcctl status before the next session.",
-    "observed_utc": "2026-11-28",
+    "status": "Nov 30: both robots (mts = blue, pupper-red = red) ran stacks with IMU driver v5, walker cap 1.5, back_cap 0.3; two-robot matches played; mts bridge_state.json was zeroed by a power cut (fix 70a0d18 needs restaging); red's Wi-Fi radio had been off in software. Not a live check: run sha_check and fcctl status before the next session.",
+    "observed_utc": "2026-12-01",
     "ssh": "mts, pupper-red",
     "pi_install": "~/fc-v1 only",
     "teammate_experiment": "/home/pi/kick preserved; do not modify or name-kill its processes"
@@ -84,20 +84,16 @@
   },
   "next": [
     {
-      "id": "robot2_bringup",
-      "action": "Robot 2 (pupper-red), owner present (final_project/fc/RUNBOOK.md robot 2 block): pair its DualSense, fcctl.sh imu-level on the stand, tag-11 board in a different colour + ctl robotcal red, stops, step tests, first motion; then the two-robot test (anti-ram at max_vx <= 1.0)."
-    },
-    {
-      "id": "floor_checklist",
-      "action": "Blue floor checklist (RUNBOOK): sha_check, app with Recalibrate if the camera moved, Ready, wall/corner balls once the fence is straight, goalie with the pre-shot hedge, show flow without a calibration restart."
+      "id": "stability",
+      "action": "Floor: 10 min with two robots and 0 falls; check the keeper/turning fix (3d5917a) with red in goal; restage both robots first (bridge state fix 70a0d18, ready --no-home)."
     },
     {
       "id": "open_threads",
-      "action": "Software: camera reconnect without an app restart (capture in a child process?), per-robot eye_yaw_offset/tag height wiring, reusable clone script in fc/robot/provision/, walker backward cap 0.3 (robot-side, keeper)."
+      "action": "Software and owner open threads to Dec 3: final_project/fc/DEMO.md#open-threads-to-dec-3 (fence margins + ball-at-fence recovery, network fallbacks, UI floor check, keeper fixes; tags, fence, cameras, batteries, red's touch cable, CODA router)."
     },
     {
-      "id": "owner",
-      "action": "Shrish: robot 2 floor time, video (Dec 2), stage script, a straight fence, jersey-styled tags, balls, replacement IMU/control board for mts."
+      "id": "robot2",
+      "action": "Red: its own DualSense (R3), rigid tag mount, ctl robotcal red, east/west step test for eye_yaw_offset_deg (RUNBOOK robot 2 block)."
     },
     {
       "id": "decide",
@@ -107,7 +103,7 @@
   "legacy_branches": [
     "pupper-foundation"
   ],
-  "context_review_date": "2026-11-28",
+  "context_review_date": "2026-11-30",
   "alignment": {
     "confirmed_2026_11_23": "Staged plan Shootout -> Keeper -> Switch -> Match adopted with its gates and dates (advisor reconciliation). Shot = hitting the ball at speed; leg kick maybe a later iteration. Goals widened to 1.0 m (now 1.22 m in field.json, Nov 24). Owner is getting light balls, a fence with 45 deg corners and rigid tags.",
     "do_not_build": "kick policy, commentator, retraining, self-righting.",
@@ -115,7 +111,7 @@
   },
   "verified_commands": {
     "status": "python3 foundation/scripts/session_status.py",
-    "fc_tests": "cd final_project && ../.venv-fc/bin/python -m pytest -q fc/tests fc/robot/tests",
+    "fc_tests": "cd final_project && ../.venv-fc/bin/python -m pytest -q fc/tests fc/robot/tests overhead_perception/tests",
     "fc_sim_app": "cd final_project && fc/run.sh",
     "fc_sim_eval": "cd final_project && python -m fc.sim_eval --preset slow play"
   }

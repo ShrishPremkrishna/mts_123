@@ -1,6 +1,6 @@
 # IMU crutch: our own tilt filter in the stock driver (2026-11-24)
 
-**Nov 28:** v5 = v4 + SHTP continuation fix, **installed on red and mts** (mts: 7–8 % bad frames on v4 → 0 %): [v5](#v5-shtp-continuation-reads-2026-11-28-installed-on-red). **Nov 27:** v4 = v3 + accel bias calibration (`FC_IMU_CAL`), built, not installed: [RCA](rca-20261127-tilt.md). **Status (Nov 25):** v3 (stall guard) built, not installed: [v3](#v3-bno-stall-guard-2026-11-25-built-not-installed). **Nov 24:** v2 installed on mts and on by default in the stock profile (`FC_IMU_FILTER=0` = stock behaviour); see [Deployment status](#deployment-status-2026-11-24).
+**Current (Nov 28): v5 on both robots** = v4 + SHTP continuation fix (red: 5–7 % bad accel frames, 37 % frozen gyro on v4 → 0 %; mts: 7–8 % → 0 %): [v5](#v5-shtp-continuation-reads-2026-11-28-installed-on-red). History: v4 (Nov 27) = v3 + accel bias calibration (`FC_IMU_CAL`), installed on mts Nov 27 ([RCA](rca-20261127-tilt.md)); v3 (Nov 25) = stall guard, superseded by v4: [v3](#v3-bno-stall-guard-2026-11-25-superseded-by-v4-installed-nov-27); v2 (Nov 24) = the filter, on by default in the stock profile (`FC_IMU_FILTER=0` = stock behaviour): [Deployment status](#deployment-status-2026-11-24).
 
 **Patch:** `fc/robot/imu/stock-imu-filter.patch`, sha `e5d41fef…` (v5 = v4 + SHTP continuation reads; v4 was `5e8ab726…`, v3 `b0d57361…`, v2 `983a6e49…`, in git history).
 - Applies to the Pi stock driver (`~/pupperv3-monorepo` `0e50afb`, `control_board_hardware_interface` at `e333272`).

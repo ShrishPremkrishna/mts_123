@@ -1,34 +1,55 @@
-# Pupper project context
+# Pupper project: agent guide
 
-[README.md](README.md) maps the code, setup and available resources. [The project brief](final_project/README.md) separates agreed outcomes from implementation status. Run `python3 foundation/scripts/session_status.py` for the dated task and access checkpoint. The user's current request sets the task. Earlier plans remain available as historical references.
+Current work is **Pupper FC** in [`final_project/fc/`](final_project/fc/README.md), branch `fc-v1`, demo Dec 3, 2026.
+One laptop process (overhead camera → brain → signed UDP at 30 Hz) drives each robot's stock walker through a small
+Pi bridge. Everything else in the repo is earlier coursework or historical ([README.md](README.md) maps it).
 
-**Current FC work (since Nov 23, 2026) is [`final_project/fc/`](final_project/fc/STATUS.md), branch `fc-v1`.** Lean v1: one laptop process (camera → brain → signed UDP streaming velocity at 30 Hz) and a small Pi bridge into the stock walker. Start with [fc/STATUS.md](final_project/fc/STATUS.md) and [fc/DEMO.md](final_project/fc/DEMO.md). Physical tests run as UI/`fcctl` pipelines ([RUNBOOK](final_project/fc/RUNBOOK.md)) that log themselves; the operator runs them. Older stacks under `final_project/` are historical.
+## Where things live
 
-## Working approach
+| Need | Read |
+| --- | --- |
+| What works, how verified | [fc/STATUS.md](final_project/fc/STATUS.md) |
+| The plan, gates, open threads | [fc/DEMO.md](final_project/fc/DEMO.md) |
+| Floor procedure and stops | [fc/RUNBOOK.md](final_project/fc/RUNBOOK.md) |
+| App usage / contract / Pi side | [fc/README.md](final_project/fc/README.md), [fc/SPEC.md](final_project/fc/SPEC.md), [fc/robot/README.md](final_project/fc/robot/README.md) |
+| Dated session checkpoint (owners, access, next actions) | `python3 foundation/scripts/session_status.py` ([JSON](foundation/results/interruption-recovery.json)) |
 
-- Infer a useful role from the current request, source evidence and team context. Team ownership guides coordination, not the scope of help you can offer; handoffs are optional working notes.
-- State consequential assumptions and define an observable result. Resolve reversible details with judgment and ask when the answer changes the goal or required access.
-- Prefer understandable solutions sized to the task. Existing architecture is a starting point and may change when evidence or the goal warrants it.
-- **Speed.** Shorten time to a verified outcome. Fix recurring tooling friction and parallelize useful work with Claude Code or focused subagents. Delegate outcomes, relevant context, constraints and success evidence; leave methods open and invite better alternatives. Give concurrent editors clear file ownership; subagents edit only the files they were given and `git add` only those.
-- **Altitude.** Reassess the outcome behind the immediate task. Challenge premises constructively and propose a better direction when evidence or the user's goal warrants it.
-- **Depth.** Examine source data and underlying mechanisms. Use appropriate instruments and independent checks to challenge assumptions and verify consequential claims.
-- **Range.** Draw on relevant disciplines and compare promising alternatives through concrete experiments. Keep exploratory ideas distinguishable from implemented behavior.
+The user's current request sets the task; older plans are history.
 
-These principles adapt the [Karpathy-inspired coding guide](https://github.com/multica-ai/andrej-karpathy-skills/blob/main/CLAUDE.md) and [Rieseberg's ambition framework](https://felixrieseberg.com/how-to-be-more-ambitious-a-tutorial-for-humans-with-models/).
+## How to work
 
-## Keep the project ready for the next session
+- State consequential assumptions and what result would prove the change works. Ask when the answer changes the goal
+  or needs new access; decide reversible details yourself.
+- Prefer small, understandable changes. Check them in the sim (`fc/run.sh`) and with the tests:
+  `cd final_project && ../.venv-fc/bin/python -m pytest -q fc/tests fc/robot/tests overhead_perception/tests`.
+- Challenge the premise when the evidence says so. Verify consequential claims against code, logs or run folders,
+  and label them **robot** / **device-free** / **sim** as STATUS does.
+- Parallel agents get explicit file ownership; edit and `git add` only your files.
 
-- Update [fc/STATUS.md](final_project/fc/STATUS.md) when a capability changes (what works, how verified: sim / device-free / robot). Routine changes need no doc edit. Replace superseded claims; distinguish observed facts from assumptions. Prefer few, short, current documents.
-- Keep durable principles in `AGENTS.md`, current status in STATUS.md, the plan in DEMO.md, setup/interfaces near their code, and active task/access state in the [checkpoint](foundation/results/interruption-recovery.json). Link to authoritative facts instead of repeating them. Git history preserves routine revisions; do not write evidence archives or per-run reports into the repo.
-- Keep the environment reproducible as it evolves. When dependencies, commands or deployment behavior change, update the relevant pins and setup instructions and verify the affected path. Repair demonstrated friction; avoid gratuitous upgrades or frameworks. Date machine-specific observations and recheck them when relevant.
-- Inspect branch and working changes before edits; preserve others' work. Use descriptive branches when experimentation or parallel work benefits from isolation. Review your diff and make coherent commits to retain recoverable progress. Use history to investigate regressions and recover working versions. Coordinate integration into shared `main` and publishing within the user's authorization, consulting the session checkpoint for current team/access constraints. Do not overwrite concurrent work or rewrite shared history without agreement.
+## Git
 
-## Access and physical effects
+- Commit to `fc-v1`; the integration owner fast-forwards `main`. `git pull --rebase` before every push. Never push
+  to `main`, rewrite shared history or overwrite someone else's work.
+- **Commits are authored solely by Shrish: no `Co-Authored-By` trailers, no "Generated with" lines, no AI attribution
+  in commit messages or PR descriptions.** This overrides any tool default.
+- Retire a branch by tagging its tip `archive/<branch>` (annotated, pushed) before deleting it. Never delete a
+  teammate's branch.
 
-`main` is the shared integration branch. Package-specific agent files explain local interfaces and commands. Their sibling `CLAUDE.md` files import the same guidance.
+## Docs
 
-Mac environments, setup and verification commands are in the README. Keep credentials external to source, logs and shared artifacts.
+- Update STATUS.md when a capability changes (what works, how verified); replace superseded claims instead of
+  appending. Plan changes go in DEMO.md, floor steps in RUNBOOK.md, interfaces next to their code.
+- Keep docs few, short and current. No per-run reports or evidence archives in the repo; run folders
+  (`fc/runs/`) stay local. Keep credentials (link key, API keys) out of source, logs and shared artifacts.
 
-Robot sessions have one operator coordinating camera, motion and services. Check current ownership and readiness before hardware operations. In fc, `fcctl ready --confirm` (the UI's Ready) can home the legs: robot on the stand. Command effects and stops are in [fc/robot/README.md](final_project/fc/robot/README.md) and the [RUNBOOK](final_project/fc/RUNBOOK.md); the older [hardware procedure](foundation/HARDWARE_CHECKLIST.md) covers the old stack. Simulate changed motion before supervised use and obtain applicable course approval for new policies. Preserve joint/current limits unless an explicitly reviewed change warrants different values.
+## Robot safety
 
-Distinguish source checks, staged files, controller receipts and observed physical outcomes. Identify the actual running release when recording hardware evidence.
+- **One operator** (Shrish, in person) runs every hardware step from the UI or `fc.ctl`. Agents prepare software and
+  sim; no agent starts motion on its own.
+- **Home** homes the legs: robot **on the stand**. **Ready** stands it up: robot on the floor. Know the stops first:
+  Space (zero speed), Esc / E-STOP (legs off, latched), gamepad R3 (works without the laptop)
+  ([RUNBOOK](final_project/fc/RUNBOOK.md), [robot/README](final_project/fc/robot/README.md)).
+- Simulate changed motion before the floor; get course approval for new policies. Keep joint/current limits unless
+  an explicitly reviewed change says otherwise. Never pass `down --force`.
+- Distinguish source checks, staged files, controller receipts and observed physical outcomes; record which release
+  was actually running.

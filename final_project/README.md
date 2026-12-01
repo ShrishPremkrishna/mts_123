@@ -1,11 +1,10 @@
 # Pupper FC
 
 > **Current work (since Nov 23, 2026): [`fc/`](fc/README.md), a lean rebuild on branch `fc-v1`.** One laptop
-> process (overhead camera → brain → signed UDP) drives each robot's stock walker through a small Pi
-> bridge. Floor plan: [fc/RUNBOOK.md](fc/RUNBOOK.md); contract: [fc/SPEC.md](fc/SPEC.md). The previous FC
-> stack is historical (see below); the Codex Phase 2–4 rebuild and other superseded `codex/*` branches are archived
-> at `archive/*` tags. On Nov 24 the laptop drove `mts` on the floor (goto, push goals, fast gait); results and
-> limits are in [fc/STATUS.md](fc/STATUS.md). Run it: `fc/run.sh` (sim; home at http://127.0.0.1:8800/, Play `/play`, tests `/ops`); quickstart for sim and robots in [fc/README.md](fc/README.md#quickstart).
+> process (overhead camera → brain → signed UDP) drives each robot's stock walker through a small Pi bridge. Two
+> robots (blue = `mts`, red = `pupper-red`) played their first matches on the floor on Nov 30; results and limits are
+> in [fc/STATUS.md](fc/STATUS.md). Run it: `fc/run.sh` (sim; home at http://127.0.0.1:8800/, Play `/play`, tests
+> `/ops`).
 
 ## Start here
 

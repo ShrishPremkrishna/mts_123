@@ -12,7 +12,7 @@ gamepad `/teleop_cmd_vel` wins) → `/cmd_vel` → walker. Contract: [../SPEC.md
 | `fcctl.sh` | Runs on the Pi from `~/fc-v1/robot/`: `status` (incl. `phase`/`light`, `mux_alive`, `mux_ok`, `ros.mux`), `ready [profile] [--confirm] [--no-home]`, `down [--keep-stack]`, `start <profile> --confirm`, `stop`, `bridge start\|stop`, `cam start\|stop` (POV feed), `imu-test <seconds>`, `imu-level [check\|show]` (accel bias calibration, below), `i2c-recover`, plus `walk`/`rest` and `boot` (service only). |
 | `readiness.py` | Pure: the `status` phase (`off/starting/homed/standing/ready/fault`) and the controller check `ready` uses. |
 | `boot/` | Power-on service, prepared and **not installed**: `fc-boot.service`, `install.sh` (install/uninstall/status/print). What it does, rollback and the homing-posture evidence: [boot/README.md](boot/README.md). |
-| `profiles/stock.sh` | Class platform: monorepo `ros2 launch neural_controller launch.py teleop:=False` + teleop→`/teleop_cmd_vel` + `cmd_vel_mux_node`. Domain 0. Default because it is the simplest stack known to walk (25 min on Nov 19, no driver fault), with the stock driver `01813d58` and the same policy as u6 (`ecf3a4ab`); the Pi's neural_controller has local changes, so it is "as installed", not pristine. `FC_IMU_FILTER=1` by default ([below](#imu-driver-on-mts-v4-since-2026-11-27-operator-approved)). |
+| `profiles/stock.sh` | Class platform: monorepo `ros2 launch neural_controller launch.py teleop:=False` + teleop→`/teleop_cmd_vel` + `cmd_vel_mux_node`. Domain 0. Default because it is the simplest stack known to walk (25 min on Nov 19, no driver fault), with the stock driver `01813d58` and the same policy as u6 (`ecf3a4ab`); the Pi's neural_controller has local changes, so it is "as installed", not pristine. `FC_IMU_FILTER=1` by default ([below](#imu-driver-v5-on-both-robots-since-2026-11-28-operator-approved)). |
 | `profiles/tej_u6.sh` | Tej's `software-ballkick-20261120-u6` via his `kickseen6` kit (prepare + start-native), fresh run dir, no HTTP API; + teleop→`/teleop_cmd_vel`. Domain 168. |
 | `profiles/stock_hh0.sh`, `profiles/tej_u6_hh0.sh` | Aliases of the base profile with `--heading-hold off` (set `FC_HEADING_HOLD=0`, source the base; `--heading-hold on` with an alias is refused). |
 | `stack_overlay.py` | The one per-start overlay builder (generalises `imu/heading_hold.py`, whose kp=0 policy helper it reuses): `--speed-cap`, `--back-cap`, `--heading-hold off`, and (stock) the lie-down controller, in `<run>/overlay/`, re-read and verified (YAML parsed and compared with the source plus exactly the intended edits; launch text compared; policies compared; gains/limits never wider). Any failure refuses the start before motion. Details: [Stack options](#stack-options-spec-v11). |
@@ -348,13 +348,12 @@ re-arm with Ready).
 ## Floor tests (operator)
 
 Done on mts Nov 24 (stock, robot): gentle lie-down (`down`, smooth, no drop), link E-STOP on the stand, fast gait at
-`--speed-cap 0.8` (0 falls in 8 pushes). Still needed:
+`--speed-cap 0.8` (0 falls in 8 pushes). Since then (robot): the fallen cutoff fired on real falls (Nov 27 ×2, Nov 30 ×2:
+legs off, `estop.reason` `fallen`); red's link E-STOP + Get up re-arm on the stand (Nov 28). Still needed:
 
-1. Link e-stop from the UI while walking slowly: legs off within a frame, UI shows estopped, Ready re-arms.
-4. Get up (not yet run on the robot): after a fallen cutoff, robot set on its belly, Get up stands it in ~20 s
-   without homing; on its side Get up refuses (`at:"upright"`) and nothing moves.
-2. Fallen cutoff: tip the standing robot over by hand (bridge up) -> legs off after ~0.5 s, `status.estop.reason`
-   `fallen`.
+1. Link e-stop from the UI while walking slowly: legs off within a frame, UI shows estopped, Get up re-arms.
+2. Get up timed after a fallen cutoff: robot set on its belly, Get up stands it in ~20 s without homing; on its side
+   Get up refuses (`at:"upright"`) and nothing moves.
 3. tej_u6 overlay launch with `--speed-cap` (not yet run).
 
 State lives in `~/fc-v1/run/` (pidfiles with process start times, `active` = profile + run dir, `lock`,
@@ -392,7 +391,7 @@ modes) needs Linux and is skipped on the Mac; run it with (`--init` reaps zombie
   `sudo systemctl link /home/pi/pupperv3-monorepo/pupper-rs/pupper-gui.service && sudo systemctl enable --now pupper-gui`.
 - Follow-me / Hailo inference will not work until the config block is removed.
 
-## IMU driver on mts (v4 since 2026-11-27, operator-approved)
+## IMU driver (v5 on both robots since 2026-11-28, operator-approved)
 
 **red runs v5 since 2026-11-28** (operator-approved): v4 + SHTP continuation fix, link to
 `~/fc-v1/build/imu-filter-v5/install/control_board_hardware_interface/lib/libcontrol_board_hardware_interface.so`
@@ -401,8 +400,8 @@ v4 copied zero padding from a not-ready continuation read into the accel (5–7 
 v5: 0 % and 0 % over 3 stack starts, `imu-level check` 0.01°. Undo (stack stopped): relink the `imu-filter-v4` build.
 **mts runs the same v5 build since 2026-11-28** (copied from red, same monorepo `0e50afb`): v4 showed 7–8 % bad accel frames there (3 × 10 s), v5 0 % (3 × 10 s), homing 12/12 in 3.7 s, `imu-level check` 0.83° with its Nov 27 calibration. Undo: same relink.
 
-`~/pupperv3-monorepo/ros2_ws/install/control_board_hardware_interface/lib/libcontrol_board_hardware_interface.so`
-links to **v4** `~/fc-v1/build/imu-filter-v4/install/control_board_hardware_interface/lib/libcontrol_board_hardware_interface.so`
+Before Nov 28, `~/pupperv3-monorepo/ros2_ws/install/control_board_hardware_interface/lib/libcontrol_board_hardware_interface.so`
+linked to **v4** `~/fc-v1/build/imu-filter-v4/install/control_board_hardware_interface/lib/libcontrol_board_hardware_interface.so`
 (sha256 `f849f254…69779c6`). v4 = filter (`FC_IMU_FILTER`, on by default in `stock.sh`; [imu-filter.md](../notes/imu-filter.md))
 + v3 stall guard + **accel bias calibration**: at start it loads `accel_bias_chip` from `$FC_IMU_CAL` or
 `~/fc-v1/run/imu_cal.json` and subtracts it from every accel sample (filter and published accel), logging
