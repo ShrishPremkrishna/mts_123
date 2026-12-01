@@ -218,7 +218,7 @@ export function robotCard(s, r, ops, opt = {}) {
         { "aria-disabled": String(!batAv.enabled), title: batAv.enabled ? "Reads the battery now (fcctl battery: the shared I2C bus, so on demand only)" : batAv.reason }) : null,
       es && !real ? btn("clear", "Clear e-stop", "estop.clear", { robot: r.id }, { "data-tone": "go" }) : null,
       btn("estop", `E-stop ${NAME(r.id)}`, "estop", { robot: r.id }, { "data-tone": "stop" }, { done: `E-stop sent to ${NAME(r.id)}`, level: "bad" })),
-    bat ? h("div", { class: "why", "data-level": /Battery: /.test(bat) ? "bad" : null }, bat) : null);
+    bat ? h("div", { class: "why", "data-level": /Battery: /.test(bat) || su.battery_warn ? "bad" : null }, su.battery_warn ? `${bat} · LOW: swap before playing` : bat) : null);
 }
 
 // the field camera as a card: found, calibrated, frame rate; Fit field re-fits it from the four corner tags

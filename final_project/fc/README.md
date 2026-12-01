@@ -115,7 +115,8 @@ One look and one set of building blocks: [ui/kit/](ui/kit/) (`tokens.css` every 
   whose card offers that button, in parallel, after one question for all. While an op runs the card shows its
   step with elapsed seconds; a failed one says which step and why from fcctl's JSON (e.g. `Ready: link didn't
   start: <bridge error>`). **Battery** = `robot.battery` (`fcctl battery`, the stock `check_batt_voltage.py`;
-  on demand only, the ADC shares I2C-1 with the IMU): `Battery 81 % · 16.3 V · 20 s ago` under the buttons.
+  on demand only, the ADC shares I2C-1 with the IMU): `Battery 81 % · 16.3 V · 20 s ago` under the buttons;
+  below 25 % (not on wall power) the line turns red and the Ready question starts with "swap it before playing".
   Questions are kept only where a wrong press is unsafe or loses something (Home, Ready / Get up, End match,
   stack off, the mode restart). FIELD CAM: **Fit field** = `eye.recalibrate` (field empty,
   4 corner tags visible; idle only; a failed fit keeps the old calibration and says so). **Simulation** shows the

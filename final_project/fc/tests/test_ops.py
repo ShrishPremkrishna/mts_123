@@ -296,6 +296,19 @@ def test_battery_op_reads_on_demand_and_lands_in_state(app):
     assert b["ok"] and b["pct"] == 81 and b["volts"] == 16.31 and b["wall_power"] is False and b["error"] is None
 
 
+def test_low_battery_warns_in_the_ready_question():
+    from fc.app import battery_warning, warn_ready
+    from fc.play import setup_step
+    now = 1000.0
+    low = {"ok": True, "pct": 18, "volts": 14.9, "wall_power": False, "error": None, "t": now - 120}
+    su = warn_ready(setup_step("camera", "mts", False, "homed", None, False, age=1.0, rid="blue"), battery_warning(low, now))
+    assert su["ready"]["on"] and su["ready"]["ask"].startswith("Battery 18 % (2 min ago): swap it before playing. ")
+    assert su["battery_warn"]
+    for b in ({**low, "pct": 25}, {**low, "wall_power": True}, {**low, "ok": False}, None):   # fine / wall / no reading
+        su = warn_ready(setup_step("camera", "mts", False, "homed", None, False, age=1.0, rid="blue"), battery_warning(b, now))
+        assert su["battery_warn"] is None and not su["ready"]["ask"].startswith("Battery")
+
+
 def test_battery_failure_says_why(app):
     state = {"op": "battery", "rc": 1, "out": '[fcctl] no battery reading: Error accessing I2C bus\n'
              '{"ok":false,"error":"no battery reading: Error accessing I2C bus"}\n'}

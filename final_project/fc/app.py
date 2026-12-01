@@ -249,6 +249,24 @@ def pick_ssh_host(candidates: list[str], probe=ssh_port_open, wait_s: float = SS
     return candidates[0]
 
 
+BATTERY_LOW_PCT = 25   # Ready asks to swap the battery below this (last on-demand reading; never polled)
+
+
+def battery_warning(b: dict | None, now: float) -> str:
+    """'' or one line for the Ready question when the robot's last battery reading is low (wall power: no warning)."""
+    if not b or not b.get("ok") or b.get("wall_power") or b.get("pct") is None or b["pct"] >= BATTERY_LOW_PCT:
+        return ""
+    return f"Battery {b['pct']} % ({max(0, now - b['t']) / 60:.0f} min ago): swap it before playing."
+
+
+def warn_ready(setup: dict, warn: str) -> dict:
+    """Add a warning to the card's Ready question (and say it on the card as battery_warn)."""
+    setup["battery_warn"] = warn or None
+    if warn and setup.get("ready", {}).get("ask"):
+        setup["ready"] = {**setup["ready"], "ask": warn + " " + setup["ready"]["ask"]}
+    return setup
+
+
 def pov_feeds_allowed(source: str, video: str | None, camera: str, linked: bool) -> bool:
     """Onboard (robot POV) feeds only for real robots: the camera source on a live camera (not a recorded
     video or the synthetic renderer) with the link on. In sim or the test server a feed would be a stray
@@ -2740,10 +2758,11 @@ class App:
                 "not_ready": self.not_ready(r.id),   # why a Play mode cannot start with it (None = can)
                 "phase": self.robot_phase.get(r.id), "playing": r.id in self.playing,
                 "phase_age": None if self.phase_age(r.id, now) is None else round(self.phase_age(r.id, now), 1),
-                "setup": setup_step(self.source, r.host, self.dry_run_ops, self.robot_phase.get(r.id), self.ops.get(r.id),
+                "setup": warn_ready(setup_step(self.source, r.host, self.dry_run_ops, self.robot_phase.get(r.id), self.ops.get(r.id),
                                     r.id in self.estops, str((self.robot_status.get(r.id) or {}).get("detail") or ""),
                                     age=self.phase_age(r.id), linked=pretend or bool(((lstat or {}).get(r.id) or {}).get("connected")),
                                     estop_reason=str((self.estops.get(r.id) or {}).get("reason") or ""), rid=r.id),
+                                    battery_warning(self.battery.get(r.id), now)),
                 "cam": self.cams[r.id].status() if r.id in self.cams else None,
             }
         cam = []
