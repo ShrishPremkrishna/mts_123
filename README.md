@@ -21,7 +21,7 @@ Then read, in this order:
 | Doc | What it is |
 | --- | --- |
 | [fc/STATUS.md](final_project/fc/STATUS.md) | What works and how it was verified (robot / device-free / sim) |
-| [fc/DEMO.md](final_project/fc/DEMO.md) | The Dec 3 plan, gates, open threads |
+| [fc/DEMO.md](final_project/fc/DEMO.md) | The Dec 3 plan and the one open-threads list |
 | [fc/RUNBOOK.md](final_project/fc/RUNBOOK.md) | Floor session procedure (stops first) |
 | [fc/README.md](final_project/fc/README.md) | App usage: screens, commands, real-robot setup |
 | [fc/SPEC.md](final_project/fc/SPEC.md) | Module and wire contract |

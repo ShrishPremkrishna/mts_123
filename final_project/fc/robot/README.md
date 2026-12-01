@@ -88,7 +88,7 @@ bridge will not start: `fcctl.sh bridge stop; fcctl.sh bridge start --reset-repl
 ## Network
 
 Laptop side: `fc/run.sh net …` runs `net.sh` on both robots over ssh; venues in `fc/config/venues.json`; operator card
-in [RUNBOOK](../RUNBOOK.md#network-on-demo-day). On the Pi, from `~/fc-v1/robot/`:
+in [RUNBOOK](../RUNBOOK.md#network). On the Pi, from `~/fc-v1/robot/`:
 
     bash net.sh status                          # radio, SSID, wlan0 address, online / portal URL, Tailscale, saved profiles
     bash net.sh add "CODA SSID" --priority 100  # prompts for the password (or reads one line from stdin); --open, --replace

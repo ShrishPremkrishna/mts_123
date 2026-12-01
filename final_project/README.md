@@ -9,8 +9,8 @@
 ## Start here
 
 - [fc/README.md](fc/README.md#quickstart): run it (sim: one command; then real robots).
-- [fc/STATUS.md](fc/STATUS.md): what works, how it was verified, what is next. Read first.
-- [fc/DEMO.md](fc/DEMO.md): the demo plan (Shootout → Keeper → Switch → Match), gates, dates, run of show.
+- [fc/STATUS.md](fc/STATUS.md): what works and how it was verified. Read first.
+- [fc/DEMO.md](fc/DEMO.md): the demo plan (1v1 exhibition match), calendar, the one open-threads list.
 - [fc/RUNBOOK.md](fc/RUNBOOK.md): floor session steps.
 - [fc/SPEC.md](fc/SPEC.md): the module and wire contract.
 

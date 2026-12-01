@@ -9,7 +9,7 @@ Pi bridge. Everything else in the repo is earlier coursework or historical ([REA
 | Need | Read |
 | --- | --- |
 | What works, how verified | [fc/STATUS.md](final_project/fc/STATUS.md) |
-| The plan, gates, open threads | [fc/DEMO.md](final_project/fc/DEMO.md) |
+| The plan and the one open-threads list | [fc/DEMO.md](final_project/fc/DEMO.md) |
 | Floor procedure and stops | [fc/RUNBOOK.md](final_project/fc/RUNBOOK.md) |
 | App usage / contract / Pi side | [fc/README.md](final_project/fc/README.md), [fc/SPEC.md](final_project/fc/SPEC.md), [fc/robot/README.md](final_project/fc/robot/README.md) |
 | Dated session checkpoint (owners, access, next actions) | `python3 foundation/scripts/session_status.py` ([JSON](foundation/results/interruption-recovery.json)) |
@@ -38,7 +38,7 @@ The user's current request sets the task; older plans are history.
 ## Docs
 
 - Update STATUS.md when a capability changes (what works, how verified); replace superseded claims instead of
-  appending. Plan changes go in DEMO.md, floor steps in RUNBOOK.md, interfaces next to their code.
+  appending. Plan changes and open threads go in DEMO.md (the only open-threads list), floor steps in RUNBOOK.md, interfaces next to their code.
 - Keep docs few, short and current. No per-run reports or evidence archives in the repo; run folders
   (`fc/runs/`) stay local. Keep credentials (link key, API keys) out of source, logs and shared artifacts.
 

@@ -5,8 +5,7 @@ Goal: the second Pupper (`red`, tag 11) passes `provision.sh` and its calibratio
 **State (Nov 28, device-free):** red was made by cloning mts (path A below). It boots (Pi 5), answers `ssh pupper-red`
 (LAN 10.5.6.37, Tailscale node `pupper-red` 100.92.219.105), and `provision.sh --check pupper-red red red 11` gives 20 pass,
 1 fail (no paired DualSense), all Pi OS items ok incl. `imu_v4`; I2C shows the IMU (0x4B) and ADC (0x48). `robots.json`
-red: host `pupper-red`, `udp_host` 10.5.6.37. Next: the [RUNBOOK robot 2 block](../../RUNBOOK.md#robot-2-red-first-motion--shrish-present)
-(DualSense, `imu-level`, tag board + `robotcal red`, step tests, first motion with Shrish present).
+red: host `pupper-red`, `udp_host` 10.5.6.37. Red has played since Nov 30; what it still needs is in [DEMO open threads](../../DEMO.md#open-threads-to-dec-3) (test 11).
 
 ## Why cloning is safe
 
@@ -31,7 +30,7 @@ the boot drive or any mounted disk. `--print-excludes` lists the excludes; `--ex
    `ssh mts 'sudo nohup bash /tmp/clone_live.sh --yes --serial <SERIAL> --hostname pupper-red --robot-id red >/dev/null 2>&1 &'`. Poll with
    `ssh mts 'cat /var/log/fc-clone-pupper-red.log.done 2>/dev/null || tail -c 300 /var/log/fc-clone-pupper-red.log'`:
    `.done` holds the exit code (0 cloned + verified, 1 failed, 2 refused). Not `pgrep -f`: it matches the ssh command itself.
-4. Move the drive to robot 2 and boot it on the stand. It joins the saved Wi-Fi networks ([RUNBOOK Wi-Fi](../../RUNBOOK.md#wi-fi-in-a-new-place)).
+4. Move the drive to robot 2 and boot it on the stand. It joins the saved Wi-Fi networks ([RUNBOOK Wi-Fi](../../RUNBOOK.md#network)).
    Laptop: add `Host pupper-red` to `~/.ssh/config`. Optional: `sudo tailscale up --hostname=pupper-red` (browser login).
 5. `fc/robot/provision/provision.sh --check pupper-red red red 11`, set red's `host` / `udp_host` in `robots.json`, then
    `stage.sh` + `sha_check.sh` and the per-robot steps below.

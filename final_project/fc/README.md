@@ -19,17 +19,19 @@ Below, `python` means `../.venv-fc/bin/python` (macOS has no bare `python`; or `
 1. `python -m fc.robot.keygen` writes the shared HMAC link key `config/link.key` (gitignored, never commit it).
    Every laptop that drives the same robots needs the same key: copy the file, or make a new one and re-stage.
 2. `config/robots.json` lists this site's robots: `host` is an ssh alias in your `~/.ssh/config` (ours: `mts`,
-   `pupper-red`), `udp_host` the Pi's LAN IP (changes per Wi-Fi), `tag` its AprilTag id. Edit it for your robots.
+   `pupper-red`), `udp_host` the Pi's LAN IP at home (changes per Wi-Fi), `tag` its AprilTag id. Elsewhere,
+   `config/venues.json` + `--venue <name>` finds each robot's address (RUNBOOK [network](RUNBOOK.md#network)).
 3. On a Pi set up per [robot/README.md](robot/README.md), `fc/robot/stage.sh <host>` copies `fc/robot` and the key
    (`bash fc/robot/sha_check.sh <host>` verifies).
-4. `fc/run.sh camera --robots blue --udp-host blue=<LAN IP>`. The first start fits `config/eye_cal.json` (per
+4. `fc/run.sh camera` (or `--venue <name>`, or `--robots blue --udp-host blue=<LAN IP>` by hand). The first start fits `config/eye_cal.json` (per
    site, gitignored) from corner tags 0-3 on an empty field.
 
 ## Commands
 
 ```bash
 fc/run.sh                                          # http://127.0.0.1:8800/: home (Play / Simulation / Test bench)
-fc/run.sh camera --robots blue --udp-host blue=<LAN IP>
+fc/run.sh camera [--venue coda]                    # robots from robots.json; --venue resolves their addresses; keeps the Mac awake
+fc/run.sh net status|add|prefer|up|join <venue>    # both robots' Wi-Fi over ssh (RUNBOOK network)
 python -m fc.app --source sim                      # what fc/run.sh runs, without the venv check
 
 # camera, robots listed in config/robots.json (needs OpenCV: see requirements.txt)
@@ -42,7 +44,7 @@ python -m fc.ctl status                            # one line per robot (--url, 
 python -m fc.ctl ops                               # every operation the app accepts, enabled now or why not
 python -m fc.ctl op match.kickoff                  # run any one of them by name: op <name> k=v ... (JSON reply)
 python -m fc.ctl test step vx=0.2 --wait           # also ready/down/estop/pi/preset/set/drive/stop/last/check/sleep: --help
-python -m fc.ctl batch fc/sessions/S1.batch        # first floor session (RUNBOOK) as one batch; pauses wait for Enter
+python -m fc.ctl batch fc/sessions/S1.batch        # the Nov 24 first floor session as one batch (historical speeds); pauses wait for Enter
 python -m fc.ctl preset play                       # the demo brain (or `slow` for the first motion after a change)
 python -m fc.ctl show warmup [loops=N] [--wait]    # warm-up at the kickoff spots (W); again = walk to the spots and end
 python -m fc.ctl show kickoff --wait               # K, then follow the match: 3-2-1, goals, full time (show watch / show go = P)
@@ -135,7 +137,7 @@ One look and one set of building blocks: [ui/kit/](ui/kit/) (`tokens.css` every 
   always (even over a dialog), K kickoff (current players), P play / start now / pause / resume, R back to the
   kickoff spots, E end match (asks first), T / shift+T referee touch, G get up the e-stopped robot (sim: clear), W warm-up,
   C field view, 1/2 robot cameras, Tab Robots drawer (the same robot cards, plus match jobs), H hide the end card.
-  A (autoplay with the ball brought back) and V (cycle players) stay on `/ops` / ctl only.
+  Autoplay (ball brought back) and cycling players have no key: `/ops` buttons or `fc.ctl op`.
 - **Rehearsal without robots**: `--source camera --video synthetic --no-link --dry-run-ops` gives each robot a
   pretend fcctl (phase starts `off`; Home homes, Ready stands and links, Get up / Lie down move it on, ~1 s per
   step), so Home → Ready → modes → E-stop → Get up can be clicked through end to end.
@@ -249,14 +251,14 @@ edited since) and its stack; each robot card shows the running `speed_cap`/`head
 0.49) or the running options differ from the preset's. Each run's `params.json` records `preset`,
 `preset_modified`, `preset_profile`, `preset_stack`, `profile_running` (acks), `stack_running`, `estops` and the
 link address. Shipped (two; older ones are in git history before the Nov 27 simplification):
-- `play`: the demo brain at max_vx 0.75 under a walker cap of 1.5 (`_stack.speed_cap`), so the speed ladder runs
-  live: `ctl set max_vx=0.9 wall_brake=0.5` (= the old `dribble-fast`), then 1.0. `stale_stop_s` 1.6 (the brain dead
-  reckons through short tag dropouts).
+- `play`: the demo brain at `max_vx` 0.8 (owner, Nov 30) with the softer turn/speed shaping (max_wz 1.2,
+  accel/decel_wz 1.5, accel_vx 0.8, decel_vx 1.2; its `_note` has the why) and `wall_brake` 0.5, under a walker cap
+  of 1.5 (`_stack.speed_cap`). `stale_stop_s` 1.6 (the brain dead reckons through short tag dropouts).
 - `slow`: the same brain at walking speed (0.15 m/s, stock walker cap) for the first motion after a change.
 
-Network: `link.py` sends to robots.json `udp_host` (or `--udp-host`) when set, else the ssh alias's address.
-`mts` resolves to a Tailscale 100.x address (p95 up to 1.1 s on Nov 24 vs ~8 ms on the LAN), so set
-`udp_host`; the UI warns and shows address, RTT, p95 and loss per robot.
+Network: `link.py` sends to `--udp-host` (what `--venue` passes), else robots.json `udp_host`, else the ssh alias's
+address (a Tailscale 100.x address: relayed, p95 up to 1.1 s on Nov 24 vs ~8 ms on the LAN). The card shows address,
+RTT, p95 and loss per robot.
 
 Robot ops run `ssh <host> bash ~/fc-v1/robot/fcctl.sh ...` (host silent for 3 s: `pi@<mdns>` from venues.json, then
 `pi@<udp_host>`) or `fc/robot/stage.sh <host>` in the
