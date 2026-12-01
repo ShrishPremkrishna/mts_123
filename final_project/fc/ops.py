@@ -333,7 +333,7 @@ def _touch(app, a):
 
 
 @op("match.players", "Players", "Who plays: both robots or one alone. Resets the sim to kickoff spots.", "match",
-    key="V", safety="match", when=_players_next, robots=P("robots", "robot ids that play", required=True, choices=_active))
+    safety="match", when=_players_next, robots=P("robots", "robot ids that play", required=True, choices=_active))
 def _players(app, a):
     return _play(app, "variant", playing=a["robots"])
 
@@ -526,7 +526,7 @@ def _when_autoplay(app):
 @op("autoplay.start", "Autoplay", "Hands-off solo demo loop: attack the ball wherever it is, score, bring the ball back "
     "to the centre spot slowly, back off, attack again (alternating goals); a ball left in a net shows \"please roll the "
     "ball out\" and waits. Ends after `minutes` (0 = until Stop) or on Stop / E-stop / IMU / motion-link loss.", "test",
-    key="A", safety="motion", when=_when_autoplay,
+    safety="motion", when=_when_autoplay,
     robot=P("robot", choices=_robots), minutes=P("num", "0 = until Stop", lo=0, hi=240, default=10),
     alternate=P("bool", "attack the other goal each cycle", default=True),
     reset=P("str", "after a goal: centre = dribble the ball to the centre spot, none = attack from where it is",

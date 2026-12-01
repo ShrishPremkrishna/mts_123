@@ -437,7 +437,7 @@ const prompts = [ops.prompt("Space"), ops.prompt("Esc"), h("i", { class: "sep" }
   h("i", { class: "grow" }), ops.prompt("C"), ops.prompt("1"), ops.prompt("2"), h("i", { class: "sep" }), ops.prompt("Tab")];
 $("bar").replaceChildren(...prompts);
 // A (autoplay with the robot carrying the ball back) and V (cycle players) live in the modes strip now
-ops.bindKeys({ shift: { "match.touch": { delta: -1 } }, skip: ["A", "V"], opts: { stop: { done: "Stopped" }, estop: { done: "E-stop sent", level: "bad" } } });
+ops.bindKeys({ shift: { "match.touch": { delta: -1 } }, opts: { stop: { done: "Stopped" }, estop: { done: "E-stop sent", level: "bad" } } });
 
 // ---- robots drawer: the operator's menu (cards shared with the home screen) ----
 function renderDrawer(s) {

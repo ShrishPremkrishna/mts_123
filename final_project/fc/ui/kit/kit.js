@@ -174,7 +174,7 @@ export async function createOps(store, toast) {
       return r;
     },
     // keyboard: capture phase, so Space and Esc win over every focused control and any open dialog.
-    // extra: {shift: {op: args}, opts: {op: run opts}, skip: [keys this screen leaves unbound]}
+    // extra: {shift: {op: args}, opts: {op: run opts}}
     // A page whose inline safety block (FC_SAFETY_KEYS) ran first owns Space/Esc (fixed endpoints, no manifest needed); here they
     // only get their feedback toast.
     bindKeys(extra = {}) {
@@ -189,7 +189,6 @@ export async function createOps(store, toast) {
         const k = name(e); if (!k) return;
         const safety = k === "Space" || k === "Esc";
         if (safety && window.FC_SAFETY_KEYS) return;                       // already sent by the inline safety block
-        if (!safety && extra.skip && extra.skip.includes(k)) return;       // a key this screen does not offer
         if (!safety && (e.metaKey || e.ctrlKey || e.altKey || e.repeat || dlg.open)) return;   // a dialog owns its keys
         const op = api.forKey(k);
         // Enter confirms only inside a dialog (above): with no Enter op on this screen it must not re-press whatever
