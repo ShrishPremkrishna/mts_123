@@ -62,11 +62,16 @@ TUNE = {
     # sideways speed given up while turning (shape): no vy at |wz| >= vy_wz_full rad/s. Nov 30 floor: the keeper
     # rolled over 1 s after guard took over 40-75 deg off its heading (vy 0.3 + wz 0.65 + a vx reversal)
     "vy_wz_full": 1.0,
+    # Nov 30 floor: every fall / near-fall came in a fast yaw swing, often with a speed change (tilt > 20 deg 0.1 % ->
+    # 2.5 % of moving samples vs Nov 27). shape caps the centripetal |vx wz| at max_alat m/s^2: vx slows (at decel_vx)
+    # toward max_alat / |wz| for the turn wanted or still running, and wz waits for it. A pose older than pose_turn_s
+    # (tag hidden, camera gap) lets wz decay to 0 and never speeds up or reverses (_smooth); brain stops ramp too
+    "max_alat": 0.4, "pose_turn_s": 0.3,
     # the walker clips backward vx at its max_vx_backward 0.3 (Nov 27 keeper: -0.75 commanded walked ~0.21 m/s); a
     # bigger ramp state only delayed reversals. On a robot the app overrides max_vx_back with the stack's reported
     # back cap (fcctl status back_cap: --back-cap, else 0.3; app._with_back_cap). Keeper on its line (guard): vx accel (and braking) limit
-    # (2.5 -> 2.2 Nov 30: gentler shuffle reversals for ~0.5 pt of gallery saves; notes/brain.md)
-    "max_vx_back": 0.3, "gk_accel_vx": 2.2,
+    # (2.5 -> 2.2 Nov 30: gentler shuffle reversals; -> 1.2 Nov 30 evening, the falls: ~5 pt of gallery saves; notes/brain.md)
+    "max_vx_back": 0.3, "gk_accel_vx": 1.2,
     # steering gains (rad/s per rad, m/s per m) and the walker's gait switch: forward commands avoid (gait_lo, gait_hi)
     "k_turn": 1.0, "k_vy": 1.5, "gait_lo": 0.45, "gait_hi": 0.60, "gait_hold_s": 0.5,
     # near the ball: closing speed capped from max_vx at contact_slow_m (surface gap) down to contact_vx at touch
@@ -75,7 +80,8 @@ TUNE = {
     "k_curve": 1.2, "behind_cone_deg": 120, "clear_margin": 0.12, "orbit_hold_s": 2.0, "orbit_slack": 0.10,
     "push_ahead": 0.4, "push_turn_scale": 0.5, "push_lat_tol": 0.12, "aim_y_frac": 0.0, "push_max_heading_deg": 40,
     # keeper: guard line goalie_dist in front of the goal line; clear a slow ball inside the clear zone
-    "goalie_dist": 0.25, "goalie_margin": 0.05, "goalie_reach": 0.35, "k_goalie": 6.0, "goalie_vmax": 0.75,
+    "goalie_dist": 0.25, "goalie_margin": 0.05, "goalie_reach": 0.35, "k_goalie": 6.0,
+    "goalie_vmax": 0.45,   # guard stays in the slow gait (0.75 -> 0.45 Nov 30: no gait-band steps in goal, -1 pt saves)
     "return_vx": 0.75, "return_back_vx": 0.25,
     "clear_depth": 0.55, "clear_width_extra": 0.25, "clear_max_speed": 0.25,
     "gk_shuffle_m": 0.06, "gk_shuffle_hz": 0.4, "gk_edge_m": 0.15, "gk_far_m": 2.2, "gk_near_m": 1.0, "gk_tgoal_s": 2.5,
@@ -138,27 +144,38 @@ def to_body(pose: Pose, wx: float, wy: float) -> tuple[float, float]:
     return c * wx + s * wy, -s * wx + c * wy
 
 
-def shape(cmd: Cmd, prev: Cmd, dt: float, params: dict) -> Cmd:
+def shape(cmd: Cmd, prev: Cmd, dt: float, params: dict, ramp_stop: bool = False) -> Cmd:
     """The one output shaper: clamp to max_vx/vy/wz (backward vx also to max_vx_back), then rate-limit each axis from `prev` (accel_vx/vy/wz per
-    second; vx and wz toward zero at decel_vx / decel_wz if set). Sideways speed shrinks while turning: |vy| <=
-    max_vy * (1 - |wz| / vy_wz_full) (the shaped wz; vy gives way at once). An all-zero command is a stop and passes at once.
-    The caller keeps the returned Cmd as the next `prev`."""
-    if cmd.vx == 0.0 and cmd.vy == 0.0 and cmd.wz == 0.0:
+    second; vx and wz toward zero at decel_vx / decel_wz if set). Centripetal cap |vx wz| <= max_alat: the vx target
+    shrinks to max_alat / |wz| (the bigger of the wanted and the shaped wz) and ramps there; wz is held to max_alat / |vx|
+    meanwhile, so a turn at speed slows first and a speed change never jumps. Sideways speed shrinks while turning: |vy|
+    <= max_vy * (1 - |wz| / vy_wz_full) (the shaped wz; vy gives way at once). Every reversal passes zero at the decel
+    rate. An all-zero command is a stop and passes at once (ramp_stop=True: a brain-made zero ramps like any other
+    command). The caller keeps the returned Cmd as the next `prev`."""
+    if cmd.vx == 0.0 and cmd.vy == 0.0 and cmd.wz == 0.0 and not ramp_stop:
         return cmd
     q = lambda k: params[k] if k in params else DEFAULTS[k] if k in DEFAULTS else TUNE[k]  # noqa: E731
     dt = clamp(dt, 0.0, 0.25)
-    ax, ay, aw = q("accel_vx") * dt, q("accel_vy") * dt, q("accel_wz") * dt
-    if q("decel_vx") > 0 and prev.vx * (cmd.vx - prev.vx) < 0:
-        ax = q("decel_vx") * dt  # slowing down: the walker stops in ~0.4 s, so braking may be quicker
+    ay, aw = q("accel_vy") * dt, q("accel_wz") * dt
     if q("decel_wz") > 0 and prev.wz * (cmd.wz - prev.wz) < 0:
         aw = q("decel_wz") * dt
     vx = clamp(cmd.vx, -min(q("max_vx"), q("max_vx_back")), q("max_vx"))
-    wz = clamp(cmd.wz, -q("max_wz"), q("max_wz"))
-    wz = prev.wz + clamp(wz - prev.wz, -aw, aw)
+    wz_t = clamp(cmd.wz, -q("max_wz"), q("max_wz"))
+    wz = prev.wz + clamp(wz_t - prev.wz, -aw, aw)
+    ac = q("max_alat")
+    w = max(abs(wz_t), abs(wz))
+    if ac > 0 and abs(vx) * w > ac:  # turning: slow down for it first
+        vx = math.copysign(ac / w, vx)
+    ax = q("accel_vx") * dt
+    if q("decel_vx") > 0 and prev.vx * (vx - prev.vx) < 0:
+        ax = q("decel_vx") * dt  # slowing down: the walker stops in ~0.4 s, so braking may be quicker
+    vx = prev.vx + clamp(vx - prev.vx, -ax, ax)
+    if ac > 0 and abs(vx * wz) > ac:  # ... and the turn waits for the speed
+        wz = math.copysign(ac / abs(vx), wz)
     vym = q("max_vy") * clamp(1.0 - abs(wz) / max(1e-6, q("vy_wz_full")), 0.0, 1.0)  # turning: less sideways
     vy = clamp(cmd.vy, -q("max_vy"), q("max_vy"))
     vy = clamp(prev.vy + clamp(vy - prev.vy, -ay, ay), -vym, vym)
-    return Cmd(prev.vx + clamp(vx - prev.vx, -ax, ax), vy, wz, cmd.tag)
+    return Cmd(vx, vy, wz, cmd.tag)
 
 
 # ---- tilt throttle (laptop side, from the bridge acks' IMU tilt) ----------------------------------------------
@@ -235,6 +252,7 @@ class Brain:
         self.hist: list[tuple[float, float, float, float]] = []  # commands sent (t, vx, vy, wz), for _predict
         self.blind_m = 0.0        # distance _predict rolled the pose forward from the last fix (m)
         self.blind_t = -1e9       # capture time of the fix whose blind walk hit blind_max_m (stopped until a newer one)
+        self.pose_age = 0.0       # s since our pose's capture (this tick)
         self.behind = False
         self.orbit_side = 0.0
         self.side_until = -1e9
@@ -291,6 +309,7 @@ class Brain:
             if self.solo:
                 dbg["occluded"] = "pose"
             return self.out, dbg
+        self.pose_age = t - me.t
         # own tag hidden: under pressure (a human next to us) slow down from occl_slow_s; otherwise keep the
         # full-speed prediction up to pose_stale_s and slow only after that
         pose_hid = dr_s > 0 and t - me.t > p["occl_slow_s"] and p["role_mode"] != "goto"
@@ -1072,7 +1091,7 @@ class Brain:
         Ld = max(0.05, math.hypot(bx, by))
         alpha = math.atan2(by, bx)
         kap = 2.0 * math.sin(alpha) / Ld
-        alat = p["dribble_alat"]
+        alat = min(p["dribble_alat"], p["max_alat"]) if p["max_alat"] > 0 else p["dribble_alat"]  # plan within shape's cap
         vmax = p["max_vx"]
         v_des = min(vmax, math.sqrt(alat / max(1e-6, abs(kap))))
         # closing speed toward the ball: braking-limited far out, dribble_margin one step out, dribble_close at touch
@@ -1409,11 +1428,20 @@ class Brain:
         return want if v == want.vx else Cmd(v, want.vy, want.wz, want.tag)
 
     def _smooth(self, want: Cmd, dt: float, p: dict, t: float) -> Cmd:
+        o = self.out
+        if p["pose_turn_s"] > 0 and self.pose_age > p["pose_turn_s"]:  # stale pose: no new turn, no speed-up
+            want = Cmd(clamp(want.vx, min(0.0, o.vx), max(0.0, o.vx)), clamp(want.vy, min(0.0, o.vy), max(0.0, o.vy)),
+                       0.0, want.tag)
+        ac, w = p["max_alat"], max(abs(clamp(want.wz, -p["max_wz"], p["max_wz"])), abs(o.wz))
+        if ac > 0 and abs(want.vx) * w > ac:  # shape's turn cap, seen by the gait band too
+            want = Cmd(math.copysign(ac / w, want.vx), want.vy, want.wz, want.tag)
         want = self._gait(want, t, p)
-        self.out = shape(want, self.out, dt, p)
+        self.out = shape(want, o, dt, p, ramp_stop=True)
         lo, hi = p["gait_lo"], p["gait_hi"]
         if lo < self.out.vx < hi:  # step across the band instead of ramping through it
             v = hi if want.vx >= hi else lo if want.vx <= lo else self.out.vx
+            if ac > 0 and v * abs(self.out.wz) > ac:  # turning: the slow side of the band
+                v = lo
             self.out = Cmd(v, self.out.vy, self.out.wz, self.out.tag)
         self.hist.append((t, self.out.vx, self.out.vy, self.out.wz))
         return self.out

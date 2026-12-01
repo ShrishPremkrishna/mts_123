@@ -621,3 +621,46 @@ floor red 9.9 %); harsh guard reversals 6.7 -> 5.1 / 50 -> 33 per guard-minute. 
 (dribble chase, jockey). The sim has no tipping, so whether this stops the fall is a floor question. Floor check: red
 in goal, Coach jockey -> goalie switches (it should turn to sideways before sliding sideways), shuffle reads as alive
 at 0.4 Hz, keeper saves vs the Nov 27 78 %. Teleop strafe + turn is capped too (same shaper).
+
+### Softer shaping after the Nov 30 falls (2026-11-30 evening, sim only)
+
+Floor (Nov 30 session, same shaping as Nov 27: accel_vx 1.2, decel_vx 2.0, accel_wz 4, decel_wz 2, max_wz 2): tilt
+> 20 deg while moving 0.1 % (Nov 27) -> 2.5 % of samples. Every fall / near-fall came in a fast yaw swing near the
+4 rad/s^2 limit, often with a speed change (red keeper vx +0.39 -> -0.30 after wz +1.0 -> -0.65; blue after a kickoff
+sprint to 0.8 m/s while wz ramped -0.8 -> +1.63 on a 1-s-old pose; blue braking 0.72 -> 0 in 0.4 s at wz -1.46; other
+25-35 deg tilts at 0.6-1.5 rad/s and 0.6-0.97 m/s). Tilt > 20 deg in 5.3 % of samples at |dvx/dt| > 2.1 vs 1.7 % < 1.3.
+
+Changes: `play` max_wz 2 -> 1.2, accel_wz 4 -> 1.5, decel_wz 2 -> 1.5, accel_vx 1.2 -> 0.8, decel_vx 2 -> 1.2 (max_vx 0.8,
+the owner's). TUNE: **`max_alat` 0.4** (shape: |vx wz| <= 0.4 m/s^2; the vx target shrinks to 0.4 / |wz| and ramps at
+decel_vx while wz is held to 0.4 / |vx|, so a turn at speed slows first; the dribble plans its curve speed with
+min(dribble_alat, max_alat)), **`pose_turn_s` 0.3** (own pose older than 0.3 s: wz decays to 0 at decel_wz, vx and vy
+only hold or shrink), brain-made zeros ramp (`shape(ramp_stop=True)`; app stops still pass at once), `gk_accel_vx`
+2.2 -> 1.2, `goalie_vmax` 0.75 -> 0.45 (guard stays in the slow gait: keeper gait-band steps 18 -> 3 /min).
+
+Events per robot-minute of play (onsets): dwz = |dwz/dt| > 2 rad/s^2, alat = |vx wz| > 0.4 m/s^2, dvx = |dvx/dt| >
+1.3 m/s^2 (gait-band steps 0.45 <-> 0.6 counted apart: they are deliberate one-tick jumps). Show 1v1 = real App, show
+flow, 300 games x 90 s (app field / Nov 30 field 2.30 x 1.40); gallery = floor-like keeper shots (4000 / floor field
+2000); turn = attack, ball 0.9 m straight behind, time to face it within 10 deg; sim_eval `--floor25 --preset play
+--set max_vx=0.8`, 24 x 3 min.
+
+| | before | values only | + max_alat 0.4 (dribble 1.0) | **final** |
+|---|---|---|---|---|
+| show: goals / game, app; Nov 30 field | 1.26; 0.98 | 1.19; 1.19 | 0.92; 0.82 | **1.09; 1.02** |
+| show: dwz / alat / dvx events per min (app) | 108 / 9.2 / 133 | 0 / 4.2 / 0 | 0 / 0.03 / 0 | **0 / 0.27 / 0** |
+| show: ticks with vx wz > 0.4 | 4.8 % | 2.9 % | 0.0 % | **0.0 %** |
+| show: gait-band steps /min | 17.3 | 16.9 | 14.2 | 14.4 |
+| gallery saves (floor field) | 91.2 (96.7) % | 86.9 (93.5) | 85.8 (92.3) | **85.1 (91.0)** |
+| gallery: dvx events /min; harsh vx reversals /guard-min | 235; 24 | 0; 0 | 0; 0 | **0; 0** |
+| turn 180 to the ball | 2.22 s | 3.12 | 3.44 | **3.61** |
+| sim_eval solo: goals <= 40 s, median | 95 %, 8.3 s | | | 97 %, 12.8 s |
+| sim_eval 1v1 goals /3 min; human saves | 3.9; 60 % | | | 3.8; 57 % |
+| sim_eval vsH dribbler / dominant conceded /3 min | 6.5 / 14.4 | | | 9.8 / 15.5 |
+| sim_eval moving: goal <= 15 s | 57 | | | 50 |
+
+Also tried: `max_alat` 0.5 (+ dribble 0.5): show 1.21 goals but 1.6 % of ticks at 0.4-0.5; 0.6: 1.08 / 1.01. `gk_accel_vx`
+1.6: saves 88.2 % but 190 dvx events /min (each guard step above 1.3). `pose_turn_s` 0: saves +1 pt, goals within noise.
+`goalie_vmax` 0.75 is worse vs the dribbler (11.1 conceded). The softer values cost the vs-human keeper most (the
+dribbler row), and the cap is what costs goals unless the dribble plans for it. Not changed: the gait-band step (14 /min,
+a one-tick 0.15 m/s jump the walker needs to change gait) and the app's hard stops (goal, stale, flow stop). The sim has
+no tipping: whether this stops the falls is a floor question. **Floor check: 10 min of 1v1, 0 falls, tilt > 20 deg
+under 0.5 % of moving samples**; watch wide turns near fences, the keeper (slower to the corners), kickoff sprints.

@@ -202,7 +202,7 @@ def test_goto_mode_reaches_then_turns_then_stops():
     _, d = b.decide(world(0.1, (0.5, 0.2, 0.0), ball=None), q)
     assert d["phase"] == "goto_turn"
     cmd, d = b.decide(world(0.2, (0.5, 0.21, math.pi / 2), ball=None), q)
-    assert d["done"] and cmd == Cmd.stop("goto_done")
+    assert d["done"] and cmd.vx == 0.0 and cmd.vy == 0.0 and abs(cmd.wz) < 0.1  # a brain stop ramps (ramp_stop)
     _, d = b.decide(world(0.3, (0.5, 0.21, 0.0), ball=None), {**q, "goto_yaw": None})
     assert d["done"]  # no heading requested
 
@@ -256,11 +256,11 @@ def test_goalie_speed_cap():
 def test_goalie_ramps_faster_on_its_line():
     gx = -WF.length / 2 + FAST["goalie_dist"]
     w = lambda t: world(t, (gx, -0.15, math.pi / 2), (gx + 0.6, 0.5))  # noqa: E731
-    q = {**FAST, "role_mode": "defend"}
-    fast = run(Brain(BLUE, WF), w, 5, q)
-    slow = run(Brain(BLUE, WF), w, 5, {**q, "gk_accel_vx": 0.0})
+    q = {**FAST, "role_mode": "defend", "accel_vx": 0.6}
+    fast = run(Brain(BLUE, WF), w, 9, q)
+    slow = run(Brain(BLUE, WF), w, 9, {**q, "gk_accel_vx": 0.0})
     assert all(d["phase"] == "guard" for _, d in fast)
-    assert fast[-1][0].vx > slow[-1][0].vx + 0.1 and abs(slow[-1][0].vx - 5 * q["accel_vx"] / 30) < 1e-6
+    assert fast[-1][0].vx > slow[-1][0].vx + 0.1 and abs(slow[-1][0].vx - 9 * q["accel_vx"] / 30) < 1e-6
 
 
 def test_shape_gives_up_sideways_speed_while_turning():
@@ -786,3 +786,65 @@ def test_tilt_throttle_catches_a_robot_going_over_and_releases_when_upright():
     rec = _feed(thr, [10] * 20)
     assert rec[:14] == [True] * 14 and rec[-1] is False                                   # 0.5 s upright -> off
     assert thr.apply(Cmd(1.2, 0.0, 0.0, "carry")).vx == 1.2
+
+
+SOFT = {**P, "max_vx": 0.8, "max_wz": 1.2, "accel_vx": 0.8, "decel_vx": 1.2, "accel_wz": 1.5, "decel_wz": 1.5}
+
+
+def _shaped(q, start, cmds, dt=1 / 30):
+    out, prev = [], start
+    for c in cmds:
+        prev = shape(c, prev, dt, q)
+        out.append(prev)
+    return out
+
+
+def test_shape_caps_the_centripetal_acceleration_by_slowing_first():
+    """Nov 30 floor: the falls came in fast yaw swings at speed. A hard turn wanted at 0.8 m/s slows vx (at decel_vx)
+    while wz waits; |vx wz| never passes max_alat and no axis jumps."""
+    q, dt, ac = SOFT, 1 / 30, TUNE["max_alat"]
+    seq = _shaped(q, Cmd(0.8, 0, 0), [Cmd(0.8, 0, 1.2)] * 90)
+    prev = Cmd(0.8, 0, 0)
+    for c in seq:
+        assert abs(c.vx * c.wz) <= ac + 1e-9
+        assert abs(c.vx - prev.vx) <= q["decel_vx"] * dt + 1e-9 and abs(c.wz - prev.wz) <= q["accel_wz"] * dt + 1e-9
+        prev = c
+    assert abs(seq[-1].vx - ac / 1.2) < 1e-6 and abs(seq[-1].wz - 1.2) < 1e-6  # settles on the turn, slower
+    assert abs(seq[0].vx - (0.8 - q["decel_vx"] * dt)) < 1e-9  # braking starts on the first tick
+    # turning already: no speed-up past max_alat / |wz|, and the cap is off at max_alat 0
+    assert shape(Cmd(0.8, 0, 1.2), Cmd(0.3, 0, 1.2), dt, q).vx <= ac / 1.2 + 1e-9
+    assert abs(shape(Cmd(0.8, 0, 1.2), Cmd(0.8, 0, 1.2), dt, {**q, "max_alat": 0.0}).vx - 0.8) < 1e-9
+    # backward too
+    assert abs(shape(Cmd(-0.3, 0, 1.2), Cmd(-0.3, 0, 1.2), dt, q).vx * 1.2) <= ac + 1e-9
+
+
+def test_shape_reversals_pass_zero_at_the_decel_rate():
+    q, dt = SOFT, 1 / 30
+    seq = _shaped(q, Cmd(0.8, 0, 0), [Cmd(-0.3, 0, 0)] * 60)
+    first_back = next(i for i, c in enumerate(seq) if c.vx < 0)
+    assert (first_back + 1) * dt >= 0.8 / q["decel_vx"] - 1e-9  # 0.67 s to zero, not a jump
+    assert all(abs(b.vx - a.vx) <= q["decel_vx"] * dt + 1e-9 for a, b in zip(seq, seq[1:]))
+    seq = _shaped(q, Cmd(0, 0, 1.2), [Cmd(0, 0, -1.2)] * 60)
+    assert all(abs(b.wz - a.wz) <= q["decel_wz"] * dt + 1e-9 for a, b in zip(seq, seq[1:]))
+    assert sum(c.wz > 0 for c in seq) >= int(1.2 / q["decel_wz"] / dt) - 1
+    # a brain-made zero ramps (ramp_stop); the app's stop still passes at once
+    assert abs(shape(Cmd(0, 0, 0), Cmd(0.8, 0, 0.3), dt, q, ramp_stop=True).vx - (0.8 - q["decel_vx"] * dt)) < 1e-9
+    assert shape(Cmd.stop("stale"), Cmd(0.8, 0, 0.3), dt, q) == Cmd.stop("stale")
+
+
+def test_stale_pose_decays_the_turn_and_never_speeds_up():
+    """Nov 30 floor: the brain ramped wz -0.8 -> +1.63 on a 1-s-old pose (link gap). Past pose_turn_s the turn decays
+    toward 0 at decel_wz and vx holds or slows."""
+    q = {**SOFT, "role_mode": "attack"}
+    b = Brain(BLUE, F)
+    for i in range(45):  # fresh pose, ball off to the left: walking and turning
+        cmd, _ = b.decide(world(i / 30, (-0.8, -0.4, 0.0), ball=(0.3, 0.5)), q)
+    assert cmd.wz > 0.3
+    t0, prev = 44 / 30, cmd
+    for i in range(1, 24):  # the same old fix for 0.77 s; the ball swings to the other side
+        t = t0 + i / 30
+        cmd, _ = b.decide(world(t, (-0.8, -0.4, 0.0), ball=(0.3, -0.9), me_t=t0), q)
+        if t - t0 > TUNE["pose_turn_s"] + 1e-6:
+            assert 0.0 <= cmd.wz <= prev.wz + 1e-9 and abs(cmd.vx) <= abs(prev.vx) + 1e-9
+        prev = cmd
+    assert cmd.wz < 0.3
