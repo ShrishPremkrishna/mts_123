@@ -24,3 +24,12 @@ gemini_pupper/tricks/.backups/
 # Desktop lobby dependencies.
 /.venv-fc
 .gstack/
+
+# Claude Code machine-local state (agent worktrees, local settings, preview config).
+.claude/worktrees/
+.claude/settings.local.json
+.claude/launch.json
+
+# Private keys never belong in the repo (fc's link key is ignored in final_project/fc/.gitignore).
+*.pem
+*.key
