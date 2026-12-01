@@ -8,6 +8,7 @@ Pi bridge. Everything else in the repo is earlier coursework or historical ([REA
 
 | Need | Read |
 | --- | --- |
+| Start here: project, objectives, principles | [fc/HANDOFF.md](final_project/fc/HANDOFF.md) |
 | What works, how verified | [fc/STATUS.md](final_project/fc/STATUS.md) |
 | The plan and the one open-threads list | [fc/DEMO.md](final_project/fc/DEMO.md) |
 | Floor procedure and stops | [fc/RUNBOOK.md](final_project/fc/RUNBOOK.md) |
