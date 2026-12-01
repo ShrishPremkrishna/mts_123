@@ -93,7 +93,7 @@ ways = the mount: add the mean to that robot's `eye_yaw_offset_deg`; opposite si
 The app imports the real `fc.brain` and `fc.sim`; if either fails to import, the app does not start
 (no fallback controller).
 
-## Screens (`/` home, `/play` match, `/ops` test bench, `/play-old` the previous Play screen until the new one is floor-verified)
+## Screens (`/` home, `/play` match, `/ops` test bench)
 
 One look and one set of building blocks: [ui/kit/](ui/kit/) (`tokens.css` every colour/size/motion value,
 `ui.css` one class per component, `kit.js` DOM helpers + the /state poller + the operations client,

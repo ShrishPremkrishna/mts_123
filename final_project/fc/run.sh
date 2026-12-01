@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Pupper FC laptop app launcher: uses <repo>/.venv-fc (made from fc/requirements.txt if missing).
 #
-#   fc/run.sh                         # sim: home http://127.0.0.1:8800/, Play /play, old Play /play-old, ops /ops
+#   fc/run.sh                         # sim: home http://127.0.0.1:8800/, Play /play, ops /ops
 #   fc/run.sh camera --robots blue --udp-host blue=10.19.203.20
 #   fc/run.sh camera --venue coda     # asks each robot its address (config/venues.json); no IPs to type
 #   fc/run.sh net status coda         # robots' Wi-Fi over ssh (fc/tools/fcnet.py; RUNBOOK "Network on demo day")

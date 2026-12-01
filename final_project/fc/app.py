@@ -1697,7 +1697,7 @@ class App:
                 return {"ok": True}
             if a == "test":
                 return self._start_test(body)
-            if a in ("kickoff", "play", "play_here", "start_now", "pause", "resume", "reposition", "touch", "variant",
+            if a in ("kickoff", "play_here", "start_now", "pause", "resume", "reposition", "touch", "variant",
                      "job", "end"):
                 return self._play_action(a, body)
         return {"ok": False, "error": f"unknown action {a!r}"}
@@ -1734,7 +1734,7 @@ class App:
             f.touches = max(0, f.touches + d)
             self.say(f"referee touch {'+1' if d > 0 else '-1'} -> {f.touches}", touches=f.touches)
             return {"ok": True, "touches": f.touches}
-        if a in ("kickoff", "play_here") or (a == "play" and not f):
+        if a in ("kickoff", "play_here"):
             halted = [r for r in self.playing if self.halted(r)]
             if halted:
                 return {"ok": False, "error": self.halt_reason(halted)}
@@ -1749,9 +1749,6 @@ class App:
             return {"ok": True, "run": self.test["run_dir"]}
         if not f:
             return {"ok": False, "error": "no match running: press Kickoff"}
-        if a == "play":               # legacy one-key play: resume, else start now
-            ok = f.resume(now) or f.force_start(now)
-            return {"ok": True, "phase": f.phase} if ok else {"ok": False, "error": f"already {f.phase}"}
         if a == "start_now":
             ok = f.force_start(now)
             return {"ok": True, "phase": f.phase} if ok else {"ok": False, "error": f"not waiting (phase {f.phase})"}
@@ -2800,8 +2797,6 @@ def make_handler(app: App):
                 return self._send(200, (UI / "home.html").read_bytes(), "text/html; charset=utf-8")
             if path == "/play":
                 return self._send(200, (UI / "play.html").read_bytes(), "text/html; charset=utf-8")
-            if path == "/play-old":     # the fc-v1 Play screen (legacy routes), kept until the new one is floor-verified
-                return self._send(200, (UI / "play_old.html").read_bytes(), "text/html; charset=utf-8")
             if path in ("/ops", "/index.html"):
                 return self._send(200, (UI / "index.html").read_bytes(), "text/html; charset=utf-8")
             m = re.fullmatch(r"/kit/([\w\-]+)\.(css|js)", path)
