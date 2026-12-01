@@ -33,8 +33,11 @@ export function patch(el, key, render) {
 // handlers swapped. Replacing the nodes instead (Nov 30) dropped clicks: the cards re-rendered up to 10x a second
 // (camera fps, "last check N s ago", op progress), and a press whose mousedown and mouseup straddle a re-render hits
 // a removed button, so the browser sends no click.
+// data-k names WHAT a control does ("estop", "down-keep"...): two buttons with the same tag and class but different
+// data-k never share a node, so a press straddling a re-render can never land on a different action (review of
+// cba8d70: the card's bottom-row buttons, all class "btn", matched by position and "E-stop BLUE" became "Lie down").
 const sameKind = (o, n) => o.nodeType === n.nodeType && o.nodeName === n.nodeName
-  && (o.nodeType !== 1 || o.getAttribute("class") === n.getAttribute("class"));
+  && (o.nodeType !== 1 || (o.getAttribute("class") === n.getAttribute("class") && o.getAttribute("data-k") === n.getAttribute("data-k")));
 export function morph(el, kids) {
   const old = [...el.childNodes];
   let j = 0;
@@ -99,17 +102,22 @@ export function createToast() {
 const dlg = h("dialog", { class: "dialog" }); document.body.append(dlg);
 dlg.addEventListener("cancel", (e) => e.preventDefault());       // Esc is E-stop, never "close dialog"
 export function closeDialog() { if (dlg.open) dlg.close("no"); }
+// One question, one dialog: the primary (yes) button has the focus and Enter confirms; Cancel or Esc (which is also
+// E-STOP) says no. A held Enter (key repeat) never confirms: the press that opened it cannot answer it.
 export function ask({ title, lines, yes, team }) {
   return new Promise((res) => {
     if (team) dlg.dataset.team = team; else delete dlg.dataset.team;
-    const done = (v) => { dlg.close(); res(v); };
+    const done = (v) => { if (dlg.open) dlg.close(); res(v); };
     dlg.onclose = () => res(false);
+    const go = h("button", { class: "btn", type: "button", "data-tone": "go", "data-k": "yes", onclick: () => done(true) }, yes);
+    dlg.onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); if (!e.repeat) done(true); } };
     dlg.replaceChildren(h("h3", null, title), h("ul", null, lines.map((l) => h("li", null, l))),
-      h("div", { class: "acts" }, h("button", { class: "btn", autofocus: true, onclick: () => done(false) }, "Cancel"),
-        h("button", { class: "btn", "data-tone": "go", onclick: () => done(true) }, yes)));
+      h("div", { class: "acts" }, h("button", { class: "btn", type: "button", "data-k": "no", onclick: () => done(false) }, "Cancel"), go));
     dlg.showModal();
+    go.focus();
   });
 }
+export const dialogOpen = () => dlg.open;
 
 // ---- operations ----
 // Remote ops come from GET /api/ops. Local ops ({name, label, key, run, avail}) are view actions of one screen
@@ -168,7 +176,9 @@ export async function createOps(store, toast) {
         if (!safety && extra.skip && extra.skip.includes(k)) return;       // a key this screen does not offer
         if (!safety && (e.metaKey || e.ctrlKey || e.altKey || e.repeat || dlg.open)) return;   // a dialog owns its keys
         const op = api.forKey(k);
-        if (!op) return;
+        // Enter confirms only inside a dialog (above): with no Enter op on this screen it must not re-press whatever
+        // button kept the focus after a click (a second Home / Ready / Lie down)
+        if (!op) { if (k === "Enter") e.preventDefault(); return; }
         e.preventDefault(); e.stopPropagation();
         if (k === "Esc") closeDialog();
         api.run(op, e.shiftKey && extra.shift && extra.shift[op] ? extra.shift[op] : {}, extra.opts && extra.opts[op]);

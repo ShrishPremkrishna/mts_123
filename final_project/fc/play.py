@@ -1008,6 +1008,8 @@ READY_PHASES = ("homed", "standing", "ready")             # stack running: fcctl
 PHASE_FRESH_S = 15.0     # a robot.ready decision needs an fcctl phase at most this old (Pi reboot / battery swap)
 GETUP_ASK = ("Robot on its belly or feet (not on its side)? Get up stands it up WITHOUT homing, clears the E-stop "
              "and rejoins play. Area clear, R3 in reach?")
+STAND_ASK = "Is the robot ON THE FLOOR (off the stand)? Ready stands it up and starts the link. Area clear, R3 in reach?"
+LINK_ASK = "Starts the link so the laptop can drive it. Area clear, R3 in reach?"
 HOME_ASK = ("Is the robot ON THE STAND? The stack is off, so this HOMES the legs (they move to their zero pose). "
             "Then it stops, ready to stand.")
 
@@ -1042,7 +1044,7 @@ def setup_step(source: str, host: str, dry_run: bool, phase: str | None, op: dic
     Never trusts an old phase: a robot.ready step needs an fcctl phase younger than PHASE_FRESH_S (the UI runs
     robot.status first, then asks), and a "ready" phase with no link acks is shown as disconnected, never Ready."""
     out = _setup_next(source, host, dry_run, phase, op, estopped, detail, age, linked, estop_reason)
-    return {**out, **setup_card(out, phase, op, rid, estopped)}
+    return {**out, **setup_card(out, phase, op, rid, estopped), "fail": op_failure(op)}
 
 
 def _setup_next(source, host, dry_run, phase, op, estopped, detail, age, linked, estop_reason) -> dict:
@@ -1056,7 +1058,7 @@ def _setup_next(source, host, dry_run, phase, op, estopped, detail, age, linked,
     if op and op.get("running"):
         label = {"ready": {"homed": "Standing up…", "standing": "Starting link…"}.get(phase, "Homing…"),
                  "getup": "Getting up…",
-                 "down": "Lying down…", "status": "Checking…", "stop": "Stopping…"}.get(op.get("op"), f"{op.get('op')}…")
+                 "down": "Lying down…", "status": "Checking…", "stop": "Stopping…", "battery": "Battery…"}.get(op.get("op"), f"{op.get('op')}…")
         return {**out, "step": "busy", "label": label, "op": None, "busy": True}
     if op and op.get("op") == "status" and op.get("rc") not in (0, None):
         return {**out, "step": "unreachable", "label": "Retry", "op": "robot.status", "reason": "not reachable over ssh"}
@@ -1090,10 +1092,10 @@ def _setup_next(source, host, dry_run, phase, op, estopped, detail, age, linked,
                 "ask": GETUP_ASK}
     if phase == "homed":
         return {**out, "step": "stand", "label": "Stand up", "op": "robot.ready", "reason": "Put it on the floor",
-                "ask": "Is the robot ON THE FLOOR (off the stand)? Ready stands it up and starts the link. Area clear, R3 in reach?"}
+                "ask": STAND_ASK}
     if phase == "standing":
         return {**out, "step": "link", "label": "Start link", "op": "robot.ready", "reason": "Standing, link off",
-                "ask": "Starts the link so the laptop can drive it. Area clear, R3 in reach?"}
+                "ask": LINK_ASK}
     return {**out, "step": "check", "label": "Check", "op": "robot.status", "reason": f"phase {phase}"}
 
 
@@ -1103,9 +1105,11 @@ def setup_card(st: dict, phase: str | None, op: dict | None, rid: str = "robot",
     """The robot card's view of a setup step: two named buttons that can never be confused.
     Home = on the stand, homes the legs (only from phase off). Ready = on the floor: stands, links, re-arms (never
     homes; off until homed). alt = the one other action that applies (Get up, Check again, Stop stack). `say` is the
-    physical instruction in capitals, the biggest line on the card while it applies."""
+    physical instruction in capitals, the biggest line on the card while it applies. Each enabled button carries
+    its one question (ask) and the fresh setup steps that question covers (steps): the UI shows it at once on a press and runs the fcctl status that confirms the step
+    meanwhile (an old phase), so a press never waits for ssh before its question."""
     n, step = rid.upper(), st["step"]
-    home = {"on": False, "why": "", "label": "Home"}
+    home = {"on": False, "why": "", "label": "Home", "ask": None}
     ready = {"on": False, "why": "", "label": "Ready", "ask": None}
     alt, say, primary = None, "", None
     homed_why = "already homed (stack running)"
@@ -1120,6 +1124,7 @@ def setup_card(st: dict, phase: str | None, op: dict | None, rid: str = "robot",
         say = {"ready": f"HOMING: KEEP {n} ON THE STAND" if homing else
                {"homed": f"{n} STANDING UP", "standing": f"{n}: STARTING THE LINK"}.get(phase, f"{n}: GETTING READY"),
                "getup": f"{n} GETTING UP", "down": f"{n} LYING DOWN", "status": f"CHECKING {n}",
+               "battery": f"READING {n}'S BATTERY",
                "stop": f"{n}: STOPPING THE STACK"}.get(o, f"{n}: {str(o).upper()}")
         home["why"] = ready["why"] = f"{st['label']} wait"
         if o == "ready":
@@ -1144,34 +1149,34 @@ def setup_card(st: dict, phase: str | None, op: dict | None, rid: str = "robot",
     elif step == "fault":
         say = f"{n} FAULT: SUPPORT IT, THEN STOP STACK"
         home["why"] = ready["why"] = st["reason"] or "robot fault"
-        alt, primary = {"op": "robot.stop_stack", "label": "Stop stack", "ask": st["ask"]}, "alt"
+        alt, primary = {"op": "robot.stop_stack", "label": "Stop stack", "ask": st["ask"], "steps": ["fault"]}, "alt"
     elif step == "starting" or (step == "check" and phase == "starting"):
         say = f"HOMING: KEEP {n} ON THE STAND"
         home["why"] = ready["why"] = "still homing: Check again in a moment"
         alt = {"op": "robot.status", "label": "Check again", "ask": None}
     elif step == "home" or (step == "check" and phase in (None, "off")):
         say = f"PUT {n} ON THE STAND" if phase == "off" else f"{n}: NOT CHECKED YET"
-        home["on"] = True
+        home.update(on=True, ask=HOME_ASK, steps=["home"])
         ready["why"] = "not homed: Home it on the stand first" if phase == "off" else "not checked yet: Home checks first"
         primary = "home"
     elif step == "rearm":
         say = f"{n} IMU FAULT: CHECK THE IMU"
         home["why"] = homed_why
-        ready.update(on=True, label="Re-arm", ask=st["ask"])
+        ready.update(on=True, label="Re-arm", ask=st["ask"], steps=["rearm"])
         primary = "ready"
     elif step == "getup" or (step == "check" and estopped and phase in READY_PHASES):
         say = f"{n} IS DOWN: SET IT ON ITS BELLY OR FEET, THEN PRESS GET UP"
         home["why"], ready["why"] = homed_why, "e-stopped: Get up (no homing)"
-        alt, primary = {"op": "robot.getup", "label": "Get up", "ask": st["ask"] or GETUP_ASK}, "alt"
+        alt, primary = {"op": "robot.getup", "label": "Get up", "ask": st["ask"] or GETUP_ASK, "steps": ["getup"]}, "alt"
     elif step == "stand" or (step == "check" and phase == "homed"):
         say = f"MOVE {n} TO THE FLOOR"
         home["why"] = homed_why
-        ready.update(on=True, ask=st["ask"])
+        ready.update(on=True, ask=st["ask"] or STAND_ASK, steps=["stand", "link"])
         primary = "ready"
     elif step == "link" or (step == "check" and phase in ("standing", "ready")):
         say = f"{n} STANDING: PRESS READY TO LINK"
         home["why"] = homed_why
-        ready.update(on=True, ask=st["ask"])
+        ready.update(on=True, ask=st["ask"] or LINK_ASK, steps=["link"])
         primary = "ready"
     else:
         say = f"{n}: {st['reason'] or 'check'}".upper()
@@ -1223,6 +1228,35 @@ def rearm_failure(op: dict | None) -> str | None:
     word = "Get up" if op["op"] == "getup" else "Ready"
     verb = "refused" if prog.get("at") in REFUSED_AT else "failed"
     return f"{word} {verb}: {prog.get('error') or prog.get('msg') or 'rc ' + str(op.get('rc'))}"
+
+
+FAIL_WORDS = {"bridge": "link didn't start", "verify": "link check failed", "stand": "didn't stand up",
+              "waiting_operator": "software stand not accepted", "upright": "not upright", "imu": "IMU check failed",
+              "imu_fault": "IMU fault", "starting": "homing failed", "not_homed": "not homed", "stack": "not homed",
+              "rearm": "couldn't re-arm", "profile": "refused", "args": "refused"}
+FAIL_STRIP = ("bridge start failed: ", "start failed: ")   # fcctl's own prefix, already said by the word
+
+
+def op_failure(op: dict | None) -> str | None:
+    """Why the robot's last Home / Ready / Get up / Lie down did not finish, in one line for the card (None: it did, or
+    it is still running). From fcctl's last JSON line: "at" names the step that failed (bridge -> "link didn't start:
+    <bridge error>"), "msg"/"error" the reason; no JSON at all with rc 255 is ssh."""
+    if not op or op.get("running") or op.get("op") not in ("ready", "getup", "down"):
+        return None
+    prog = op.get("progress") or {}
+    if op.get("rc") in (0, None) and prog.get("ok") is not False and not prog.get("error"):
+        return None
+    word = {"getup": "Get up", "down": "Lie down"}.get(op["op"]) or ("Home" if op.get("home") else "Ready")
+    msg = str(prog.get("error") or prog.get("msg") or "").strip()
+    for p in FAIL_STRIP:
+        if msg.startswith(p):
+            msg = msg[len(p):]
+    at = prog.get("at")
+    if not msg and op.get("rc") == 255:
+        return f"{word}: not reachable over ssh (power, Wi-Fi)"
+    if at in FAIL_WORDS:
+        return f"{word}: {FAIL_WORDS[at]}" + (f": {msg}" if msg else "")
+    return f"{word} failed: {msg or 'exit ' + str(op.get('rc'))}"
 
 
 def health(source: str, active: bool, seen: bool, L: dict | None, has_link: bool, op: dict | None,

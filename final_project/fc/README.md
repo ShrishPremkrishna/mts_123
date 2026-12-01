@@ -108,8 +108,16 @@ One look and one set of building blocks: [ui/kit/](ui/kit/) (`tokens.css` every 
   Check again (unreachable), Stop stack (fault), Re-arm on Ready (IMU fault). **Lie down (stay homed)** =
   `down --keep-stack` (Ready stands it again, no stand needed); **Lie down + stack off** = full down, asks first
   (next time: Home on the stand). While e-stopped, a refused Get up / Ready says why on the card and tile (e.g.
-  not upright). Every button runs `fcctl status` first and acts only if the fresh phase is that button's
-  step; a page checks an unknown robot once by itself. FIELD CAM: **Fit field** = `eye.recalibrate` (field empty,
+  not upright). A press shows its one question at once (Enter = yes, the primary button has the focus); with a
+  phase older than 12 s the `fcctl status` that confirms the step runs while the question is open, and after yes
+  it acts only if the fresh step is one the question covered (else "changed: nothing moved"). A page checks an
+  unknown robot once by itself. **Home all / Ready all** (above the cards, atop the Play drawer) do every robot
+  whose card offers that button, in parallel, after one question for all. While an op runs the card shows its
+  step with elapsed seconds; a failed one says which step and why from fcctl's JSON (e.g. `Ready: link didn't
+  start: <bridge error>`). **Battery** = `robot.battery` (`fcctl battery`, the stock `check_batt_voltage.py`;
+  on demand only, the ADC shares I2C-1 with the IMU): `Battery 81 % · 16.3 V · 20 s ago` under the buttons.
+  Questions are kept only where a wrong press is unsafe or loses something (Home, Ready / Get up, End match,
+  stack off, the mode restart). FIELD CAM: **Fit field** = `eye.recalibrate` (field empty,
   4 corner tags visible; idle only; a failed fit keeps the old calibration and says so). **Simulation** shows the
   sim field; **Test bench** opens `/ops`. Choosing the mode that is not running asks, then restarts the app in
   place with the other `--source` and the loaded preset (refused mid-match; live param edits are lost).

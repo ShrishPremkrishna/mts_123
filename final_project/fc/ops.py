@@ -49,7 +49,9 @@ class Op:
     safety: str = "info"
     extra: bool = False                          # pass unknown args through (tests take per-test keys)
     when: Callable[[Any], dict] | None = None    # availability: {} = enabled; {"reason": ...} = disabled
-    ask: str | None = None                       # the question a UI asks before running it
+    ask: str | None = None                       # the question a UI asks before running it: only where a wrong
+    # press is unsafe or loses something (Home: on the stand?, Ready / Get up: on the floor?, End match, stack off,
+    # the app restart); Nov 30 owner: no question for harmless actions (Fit field, Autoplay start: Space stops it)
 
 
 REGISTRY: dict[str, Op] = {}
@@ -432,6 +434,13 @@ def _status(app, a):
     return _robot(app, "status", a)
 
 
+@op("robot.battery", "Battery", "fcctl battery: the robot's battery now (percent, volts) from the stock "
+    "check_batt_voltage.py. On demand only: it reads the ADC on the I2C bus the IMU shares.", "robot",
+    when=_real_robots, robot=P("robot", required=True, choices=_robots))
+def _battery(app, a):
+    return _robot(app, "battery", a)
+
+
 @op("robot.stop_stack", "Stop stack", "fcctl stop: stop the robot stack (legs off).", "robot", safety="stop",
     when=_real_robots, robot=P("robot", required=True, choices=_robots))
 def _stop_stack(app, a):
@@ -509,8 +518,6 @@ def _when_autoplay(app):
     "to the centre spot slowly, back off, attack again (alternating goals); a ball left in a net shows \"please roll the "
     "ball out\" and waits. Ends after `minutes` (0 = until Stop) or on Stop / E-stop / IMU / motion-link loss.", "test",
     key="A", safety="motion", when=_when_autoplay,
-    ask="Starts the hands-off loop: the robot keeps attacking, scoring and bringing the ball back by itself. Area clear, "
-        "Space / R3 in reach?",
     robot=P("robot", choices=_robots), minutes=P("num", "0 = until Stop", lo=0, hi=240, default=10),
     alternate=P("bool", "attack the other goal each cycle", default=True),
     reset=P("str", "after a goal: centre = dribble the ball to the centre spot, none = attack from where it is",
@@ -586,7 +593,6 @@ def _when_recalibrate(app):
 @op("eye.recalibrate", "Recalibrate", "Camera only, idle only: full re-fit of lens, field size and camera pose from the "
     "four corner tags (empty field, up to ~8 s); the field size follows. The old calibration stays if the fit fails.",
     "camera", safety="params", when=_when_recalibrate,
-    ask="Re-fits the camera from the four corner tags: clear the field (robots and ball off the corner tags) first.",
     confirm=P("bool", "set by the UI's question", choices=[True]))
 def _recalibrate(app, a):
     return app.recalibrate(timeout=8.0)

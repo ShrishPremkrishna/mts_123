@@ -282,3 +282,53 @@ def test_mode_start_refuses_a_real_robot_that_is_not_standing_and_linked(app):
     with app.lock:
         nr = {rid: v["not_ready"] for rid, v in app.play_state(0)["robots"].items()}
     assert nr == {"blue": None, "red": "RED not ready: press Ready on Home"}
+
+
+# ---- Nov 30 demo setup: battery on demand, why a Home / Ready failed, one question per button ---------------------
+def test_battery_op_reads_on_demand_and_lands_in_state(app):
+    """robot.battery runs fcctl battery (dry run: a pretend reading) and the card's Battery line reads s.battery."""
+    res = ops.call(app, "robot.battery", {"robot": "blue"})
+    assert res["ok"] and "fcctl.sh battery" in res["cmd"]
+    t0 = time.monotonic()
+    while app.ops["blue"]["running"] and time.monotonic() - t0 < 5:
+        time.sleep(0.02)
+    b = app.state()["battery"]["blue"]
+    assert b["ok"] and b["pct"] == 81 and b["volts"] == 16.31 and b["wall_power"] is False and b["error"] is None
+
+
+def test_battery_failure_says_why(app):
+    state = {"op": "battery", "rc": 1, "out": '[fcctl] no battery reading: Error accessing I2C bus\n'
+             '{"ok":false,"error":"no battery reading: Error accessing I2C bus"}\n'}
+    app._take_battery("blue", state)
+    assert not app.battery["blue"]["ok"] and "I2C" in app.battery["blue"]["error"]
+
+
+def test_failed_ready_names_the_step_and_reason():
+    from fc.play import op_failure
+    base = {"op": "ready", "running": False, "rc": 1, "home": False}
+    assert op_failure({**base, "progress": {"phase": "error", "ok": False, "at": "bridge", "error":
+                       "bridge start failed: bridge exited (missing/loose link.key?)"}}) == \
+        "Ready: link didn't start: bridge exited (missing/loose link.key?)"
+    assert op_failure({**base, "home": True, "progress": {"ok": False, "at": "starting", "error": "start failed: x"}}) \
+        == "Home: homing failed: x"
+    assert op_failure({**base, "op": "getup", "progress": {"ok": False, "at": "upright", "error": "tilt 76"}}) \
+        == "Get up: not upright: tilt 76"
+    assert op_failure({**base, "rc": 255, "progress": {}}) == "Ready: not reachable over ssh (power, Wi-Fi)"
+    assert op_failure({**base, "rc": 0, "progress": {"ok": True, "phase": "ready"}}) is None
+    assert op_failure({**base, "running": True, "rc": None}) is None
+
+
+def test_every_enabled_setup_button_carries_its_one_question():
+    """The card shows a button's question at once (no ssh first): each enabled named button has an ask and the fresh
+    steps that question covers, so a stale card can never run a different step than the one asked about."""
+    from fc.play import HOME_ASK, LINK_ASK, STAND_ASK, setup_step
+    old = 200.0
+    su = setup_step("camera", "pi", False, "homed", None, False, age=old)        # stale: card says MOVE TO THE FLOOR
+    assert su["step"] == "check" and su["ready"]["on"] and su["ready"]["ask"] == STAND_ASK
+    assert su["ready"]["steps"] == ["stand", "link"]
+    su = setup_step("camera", "pi", False, "standing", None, False, age=old)
+    assert su["ready"]["ask"] == LINK_ASK and su["ready"]["steps"] == ["link"]  # never a stand on a link question
+    su = setup_step("camera", "pi", False, "off", None, False, age=old)
+    assert su["home"]["on"] and su["home"]["ask"] == HOME_ASK and su["home"]["steps"] == ["home"]
+    su = setup_step("camera", "pi", False, "homed", None, True, age=old)          # e-stopped, stack running
+    assert su["alt"]["op"] == "robot.getup" and su["alt"]["steps"] == ["getup"]

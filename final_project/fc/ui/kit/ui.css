@@ -161,3 +161,6 @@ button { font:inherit; color:inherit; background:none; border:0; padding:0; curs
 .offline[data-on] { display:grid; }
 .offline b { font:700 var(--t-7)/1 var(--f-display); letter-spacing:.04em; padding-top:.12em; }
 .offline span { color:var(--c-ink-2); font-weight:600; }
+/* Home all / Ready all: above the robot cards (home screen) and atop the Play drawer */
+.acts.all { display:flex; gap:var(--s-2); margin-bottom:var(--s-3); }
+.acts.all .btn { flex:1; }

@@ -108,6 +108,7 @@
   .drawer-head { display:flex; align-items:center; gap:var(--s-3); grid-column:1 / -1; }
   .drawer-head .display { font-size:var(--t-5); }
   .drawer-head .grow { flex:1; }
+  .drawer-in > .acts.all { grid-column:1 / -1; margin:0; }
   .drawer .card-head .display { font-size:var(--t-6); }
 </style>
 </head>
@@ -160,7 +161,7 @@
 <script type="module">
 import { h, patch, pulse, keyOf, icon, NAME, cap, clock, ask, createStore, createOps, createToast } from "/kit/kit.js";
 import { createPitch } from "/kit/pitch.js";
-import { robotCard, setupPress } from "/kit/robots.js";
+import { robotCard, setupPress, setupAllBar } from "/kit/robots.js";
 import { createRobotFeed, hasFeed } from "/kit/feeds.js";
 const $ = (id) => document.getElementById(id);
 const store = createStore(), toast = createToast();
@@ -252,12 +253,12 @@ function renderModes(s) {
       return h("div", { class: "mode", "aria-disabled": String(off) },
         h("span", { class: "mt display" }, m.title),
         h("span", { class: "md", "data-level": block ? "bad" : null }, off ? "Needs two robots" : block || m.what),
-        m.solo && s.active.length > 1 ? h("div", { class: "seg" }, s.active.map((q) => h("button", { type: "button", "data-team": teamOf(s, q),
+        m.solo && s.active.length > 1 ? h("div", { class: "seg" }, s.active.map((q) => h("button", { type: "button", "data-k": q, "data-team": teamOf(s, q),
           "aria-pressed": String(q === rid), onclick: () => setRobot(m, q) }, NAME(q)))) : null,
-        h("div", { class: "stepper" }, h("button", { class: "btn", type: "button", title: "shorter", onclick: () => stepDur(m, -1) }, "−"),
+        h("div", { class: "stepper" }, h("button", { class: "btn", type: "button", "data-k": "shorter", title: "shorter", onclick: () => stepDur(m, -1) }, "−"),
           h("span", { class: "v num", title: m.id === "goalie" || m.id === "offense" ? "how long it runs" : "match length" }, clock(durOf(m))),
-          h("button", { class: "btn", type: "button", title: "longer", onclick: () => stepDur(m, 1) }, "+"),
-          h("button", { class: "btn go", type: "button", "data-tone": "go", "aria-disabled": String(off || !!block), title: block || null,
+          h("button", { class: "btn", type: "button", "data-k": "longer", title: "longer", onclick: () => stepDur(m, 1) }, "+"),
+          h("button", { class: "btn go", type: "button", "data-k": "start", "data-tone": "go", "aria-disabled": String(off || !!block), title: block || null,
             "data-team": m.solo ? teamOf(s, rid) : null, onclick: () => startMode(m) }, "Start")));
     }))];
   patch(el, keyOf(nodes), () => nodes);
@@ -395,10 +396,10 @@ function pausePanel(s, f) {
     h("div", { class: "plate title display" }, h("span", null, "PAUSED")),
     h("div", { class: "why" }, why),
     h("div", { class: "choices" },
-      h("button", { class: "btn choice", type: "button", "data-tone": "go", onclick: () => ops.run(down.length ? "robot.getup_next" : "match.resume") },
+      h("button", { class: "btn choice", type: "button", "data-k": "resume", "data-tone": "go", onclick: () => ops.run(down.length ? "robot.getup_next" : "match.resume") },
         h("span", { class: "ct display" }, "RESUME"),
         h("span", { class: "cd" }, down.length ? [`Get up ${down.map(NAME).join(", ")} `, k("G"), " then ", k("P")] : ["Robots up: press ", k("P")])),
-      h("button", { class: "btn choice", type: "button", "data-tone": "stop", onclick: () => ops.run("match.end") },
+      h("button", { class: "btn choice", type: "button", "data-k": "end", "data-tone": "stop", onclick: () => ops.run("match.end") },
         h("span", { class: "ct display" }, "END MATCH"),
         h("span", { class: "cd" }, [`Final ${f.score.blue}–${f.score.red}, summary + video saved `, k("E")]))),
     f.pause_end_left == null ? null : h("div", { class: "auto num" }, f.pause_held
@@ -440,9 +441,9 @@ ops.bindKeys({ shift: { "match.touch": { delta: -1 } }, skip: ["A", "V"], opts: 
 
 // ---- robots drawer: the operator's menu (cards shared with the home screen) ----
 function renderDrawer(s) {
-  const cards = s.robots.map((r) => robotCard(s, r, ops, { jobs: true }));
+  const cards = [setupAllBar(s, ops), ...s.robots.map((r) => robotCard(s, r, ops, { jobs: true }))];
   patch($("drawer"), keyOf(cards), () => h("div", { class: "drawer-in" },
-    h("div", { class: "drawer-head" }, h("span", { class: "display" }, "ROBOTS"), h("i", { class: "grow" }), h("a", { class: "btn", href: "/ops" }, "Test bench"), h("span", { class: "key" }, "Tab")),
+    h("div", { class: "drawer-head" }, h("span", { class: "display" }, "ROBOTS"), h("i", { class: "grow" }), h("a", { class: "btn", href: "/ops", "data-k": "bench" }, "Test bench"), h("span", { class: "key" }, "Tab")),
     cards));
 }
 

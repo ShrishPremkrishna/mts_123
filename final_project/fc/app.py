@@ -95,7 +95,8 @@ BRAIN_MODES = {"play", "goto", "push_ball", "goalie", "match", "autoplay", "warm
 # Sim scenario each test starts from (sim source only; the UI can override).
 SIM_SCENARIO = {"push_ball": "attack_solo", "goalie": "shot_on_goal", "match": "kickoff", "autoplay": "attack_solo"}
 SIM_HUMAN_S = 3.0      # sim autoplay: the "please roll the ball out" banner is up this long before the sim person does it
-ROBOT_OPS = ["status", "ready", "getup", "down", "start", "stop", "bridge_start", "bridge_stop", "imu_test", "stage"]
+ROBOT_OPS = ["status", "ready", "getup", "down", "start", "stop", "bridge_start", "bridge_stop", "imu_test", "stage",
+             "battery"]
 CONFIRM_OPS = {"start", "ready", "getup"}          # may home the legs / stand the robot up
 REARM_OPS = {"ready", "getup"}                     # stand the robot and clear an e-stop latch (fcctl ready path)
 STREAM_PHASES = ("starting", "homed", "standing", "ready")   # fcctl ready progress lines that are also status phases
@@ -674,6 +675,7 @@ class App:
         self.warm: Warmup | None = None            # show warm-up (play.Warmup), op show.warmup
         self.ticker = Ticker()
         self.robot_phase: dict[str, str] = {}
+        self.battery: dict[str, dict] = {}       # last fcctl battery per robot: {ok, pct, volts, wall_power, error, t}
         self._dry_phase: dict[str, str] = {}     # --dry-run-ops: the pretend robots' fcctl phase
         self._op_seq = 0                            # robot op counter (ops[rid].seq)
         self.robot_phase_t: dict[str, float] = {}   # monotonic time each phase was reported (setup needs a fresh one)
@@ -2161,7 +2163,7 @@ class App:
         else:
             # down/stop never get --force here: a robot not confirmed lying stays up (use R3).
             # down keep_stack=true: lie down, keep the stack homed (next Ready needs no stand).
-            args = {"status": ["status"], "stop": ["stop"], "getup": ["getup"],
+            args = {"status": ["status"], "battery": ["battery"], "stop": ["stop"], "getup": ["getup"],
                     "down": ["down", "--keep-stack"] if body.get("keep_stack") is True else ["down"],
                     "bridge_start": ["bridge", "start", "--robot-id", rid],
                     "bridge_stop": ["bridge", "stop"], "stage": []}[op]
@@ -2199,6 +2201,8 @@ class App:
         lines: list = []
         if op == "status":
             lines = [[0.2, {"phase": ph, "light": "dry run", "phase_detail": "pretend robot (--dry-run-ops)"}]]
+        elif op == "battery":
+            lines = [[0.3, {"ok": True, "battery": {"pct": 81, "volts": 16.31}, "wall_power": False, "pretend": True}]]
         elif op == "ready" and ph == "off" and home is not True:   # --no-home, like fcctl: never homes
             lines = [[0.3, {"phase": "error", "ok": False, "action": "refused", "at": "not_homed",
                             "msg": "not homed (stack not running): put it on the stand and press Home (pretend)",
@@ -2441,12 +2445,33 @@ class App:
                      if off else "standing, not latched"), robot=rid, estop=e, phase=ph)
             self._rejoin_hold(rid)
 
+    def _take_battery(self, rid: str, state: dict) -> None:
+        """fcctl battery's JSON line -> self.battery[rid] (the card's Battery line; read on demand only: the ADC
+        sits on the I2C bus the IMU uses)."""
+        res = None
+        for line in reversed(state["out"].strip().splitlines()):
+            try:
+                res = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(res, dict):
+                break
+            res = None
+        b = (res or {}).get("battery") if isinstance((res or {}).get("battery"), dict) else {}
+        ok = state["rc"] == 0 and bool(res and res.get("ok")) and b.get("volts") is not None
+        err = None if ok else str((res or {}).get("error") or (state["out"].strip().splitlines() or ["no output"])[-1])[:160]
+        self.battery[rid] = {"ok": ok, "pct": b.get("pct"), "volts": b.get("volts"),
+                             "wall_power": (res or {}).get("wall_power"), "error": err, "t": time.monotonic()}
+
     def _take_status(self, rid: str, st: dict, t_asked: float, own: dict | None = None) -> None:
         """A fcctl status result asked at t_asked. Its phase is evidence only if nothing newer set the phase since
         it was asked (an op's own progress / result, a newer status): an older answer landing late (e.g. "ready"
         asked before Lie down (stay homed) finished) would rewrite the phase and make the next status look like
         "legs off". The reply's other fields (Pi health, stack options) are still kept."""
         self.robot_status[rid] = st
+        if isinstance(st.get("battery"), dict) and st["battery"].get("volts") is not None:   # FC_STATUS_BATTERY=1
+            self.battery[rid] = {"ok": True, **{k: st["battery"].get(k) for k in ("pct", "volts")},
+                                 "wall_power": st["battery"]["volts"] < 5, "error": None, "t": time.monotonic()}
         prev, prev_t = self.robot_phase.get(rid), self.robot_phase_t.get(rid)
         if prev_t is not None and prev_t > t_asked:
             return
@@ -2482,10 +2507,12 @@ class App:
             state["out"], state["rc"] = f"timeout after {timeout}s\n{(e.stdout or '')}"[-4000:], -1
         except OSError as e:
             state["out"], state["rc"] = str(e), -1
-        if state["op"] != "status":
+        if state["op"] not in ("status", "battery"):
             state["running"] = False
         if state["op"] in ("stop", "bridge_start", "bridge_stop") and not self.dry_run_ops:
             self._set_phase(rid, None)        # changed on the Pi: unknown until the next status
+        if state["op"] == "battery":
+            self._take_battery(rid, state)
         try:
             if state["op"] == "status" and state["rc"] == 0:
                 for line in reversed(state["out"].strip().splitlines()):
@@ -2541,7 +2568,7 @@ class App:
                           for rid, e in self.estops.items()},
                 "stack": {r.id: self.stack_info(r.id) for r in self.active},
                 "profiles": self.profiles(), "udp_hosts": self.udp_hosts,
-                "ops": self.ops, "robot_status": self.robot_status, "dry_run_ops": self.dry_run_ops,
+                "ops": self.ops, "robot_status": self.robot_status, "dry_run_ops": self.dry_run_ops, "battery": self.battery,
                 "events": list(self.events)[-30:], "score": self.score, "loop": self.loop_stats,
                 "play": self.play_state(now),
             })
