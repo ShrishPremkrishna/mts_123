@@ -165,6 +165,22 @@ def test_defend_does_not_clear_a_crossing_ball_or_one_on_the_goal_line():
     assert not phase((-L + 0.05, 0.5)).startswith("clear_")             # on the line by the post (Nov 29): guard
 
 
+def test_ball_stuck_in_a_corner_waits_for_the_referee_then_plays_it():
+    q = {**P, **TASK, "role_mode": "attack", "max_vx": 0.8}
+    L, W = WF.length / 2, WF.width / 2
+    B = (L - 0.1, W - 0.1)                       # pinned in the attacked corner
+    me = (L - 0.3, W - 0.3, math.pi / 4)         # at it (surface gap 0.01 m): every touch pushes it deeper
+    b = Brain(BLUE, WF)
+    phases = [b.decide(world(i / 30, me, B), q)[1] for i in range(75)]   # (the test pose never moves: unstick later)
+    assert all(d["phase"] != "wall_wait" for d in phases[:55]) and phases[-1]["phase"] == "wall_wait"
+    tx, ty = phases[-1]["target"]
+    assert math.hypot(tx - B[0], ty - B[1]) > 0.6 and abs(tx) <= L - q["wall_margin_m"] + 1e-6   # room for the push-off
+    _, d = b.decide(world(2.6, me, (B[0] - 0.35, B[1] - 0.35)), q)   # pushed off: play it at once
+    assert d["phase"] != "wall_wait"
+    b = Brain(BLUE, WF)                           # far from it: no giving up
+    assert all(b.decide(world(i / 30, (0.0, 0.0, 0.0), B), q)[1]["phase"] != "wall_wait" for i in range(90))
+
+
 def test_opponent_repulsion_steers_away():
     b = Brain(BLUE, F)
     rx, ry = b._repel(Pose(0, 0, 0), [Pose(0.3, 0.0, 0.0)], P)

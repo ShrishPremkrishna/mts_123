@@ -114,6 +114,7 @@ TUNE = {
     "opp_stop_m": 0.45, "opp_brake": 0.8, "opp_keep_s": 4.0,
     # fences: end limit in a goal mouth, push-away speed inside the margin, banking a ball this close to a fence
     "wall_mouth_m": 0.05, "wall_rep_v": 0.2, "wall_ball_m": 0.32,
+    "wall_giveup_s": 2.0,   # 1v1: stuck fence/corner ball, wait for the referee's push-off after this (_wall_wait)
 }
 
 
@@ -291,6 +292,7 @@ class Brain:
         self.guard_yaw = 0.0         # wide-mouth goalie: the sideways heading chosen (+-pi/2)
         self.clear_sw_t = -1e9       # wide-mouth goalie: last clear <-> guard switch
         self.jk: tuple | None = None  # coach: low-passed shadow point J (x, y, t)
+        self.ws: tuple | None = None  # wall ball: (since, x, y) we have been at it without it moving
         self.ot: dict = {}           # other robots: id -> (t, x, y, vx, vy) last fix and low-passed velocity
 
     # ------------------------------------------------------------------ entry
@@ -357,7 +359,7 @@ class Brain:
         self.hold_goal = role == "defend" and self.b_state == "occluded"
         if role == "attack":
             self.returning = self.clearing = False
-            want, dbg = self._attack_dribble(pose, B, bv, others, p, t, dt)
+            want, dbg = self._wall_wait(pose, B, others, p, t) or self._attack_dribble(pose, B, bv, others, p, t, dt)
         else:
             Bd, bvd = self.b_raw or (B, bv)
             want, dbg = self._defend(pose, Bd, bvd, others, p, t)
@@ -772,6 +774,33 @@ class Brain:
             yw = math.copysign(hw, B[1])
             return unit(aim[0] - B[0], 2 * yw - aim[1] - B[1])
         return None  # end fence beside a goal: the goal is in that fence, aim straight (it slides along into the mouth)
+
+    def _wall_wait(self, pose: Pose, B, others, p: dict, t: float):
+        """1v1: a fence/corner ball we have been at (surface gap < 0.2 m) for wall_giveup_s without it moving 0.1 m
+        cannot be freed inside the fence margin (Fences, notes). Wait 3 s at the stage point behind where the
+        referee's ~3 s push-off (0.35 m off the fence) puts it, then play on. Alone vs a human: never."""
+        f = self.f
+        side, end = f.width / 2 - abs(B[1]) < 0.25, f.length / 2 - abs(B[0]) < 0.25 and abs(B[1]) > f.goal_width / 2
+        c = f.ball_radius + f.robot_radius
+        ws, g = self.ws, p["wall_giveup_s"]
+        wall, far = (side or end) and not self.solo, math.hypot(pose.x - B[0], pose.y - B[1]) - c > 0.2
+        waiting = ws is not None and ws[0] + g <= t < ws[0] + g + 3.0
+        if not wall or ws is None or math.hypot(B[0] - ws[1], B[1] - ws[2]) > 0.1 or t >= ws[0] + g + 3.0 or \
+                (far and not waiting):
+            self.ws = (t, B[0], B[1]) if wall and not far else None
+            return None
+        if not waiting:
+            return None
+        Q = (B[0] - math.copysign(0.35, B[0]) * end, B[1] - math.copysign(0.35, B[1]) * side)
+        u = unit(self.att_x - Q[0], -Q[1])
+        S = self._clamp_field((Q[0] - u[0] * (c + 0.25), Q[1] - u[1] * (c + 0.25)), p)
+        if math.hypot(S[0] - pose.x, S[1] - pose.y) < 0.15:  # there: face the ball
+            cmd = Cmd(0.0, 0.0, p["k_turn"] * wrap(math.atan2(B[1] - pose.y, B[0] - pose.x) - pose.yaw), "wall_wait")
+        else:
+            cmd = self._goto(pose, S, p, min(p["max_vx"], p["gait_lo"]), others, slow_r=0.3, allow_back=True,
+                             tag="wall_wait", back_blend=p["return_back_vx"])
+        self.pushing = False
+        return cmd, {"phase": "wall_wait", "target": [round(S[0], 3), round(S[1], 3)]}
 
     # ------------------------------------------------------------------ other robots
     def _opp_guard(self, pose: Pose, want: Cmd, others, p: dict, vel=None) -> Cmd:

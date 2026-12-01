@@ -56,7 +56,7 @@ ACTION = {
     "route": "circling the ball", "chase": "chasing the ball", "carry": "pushing to goal", "shot": "shooting",
     "follow": "following through", "backoff": "backing off", "jockey": "shadowing", "hold_goal": "guarding the goal",
     "guard": "blocking", "block": "blocking", "return": "back to goal", "clear": "clearing", "unstick": "unsticking",
-    "ball_lost": "looking for ball", "pose_stale": "can't see itself",
+    "ball_lost": "looking for ball", "pose_stale": "can't see itself", "wall_wait": "waiting for push-off",
     "goto": "to kickoff spot", "goto_turn": "facing the field", "goto_done": "in position",
 }
 # app-made stop tags -> action label
@@ -74,7 +74,7 @@ TICKER = {
     "guard": "guarding the goal mouth", "block": "stepping out to block", "return": "running back to its goal",
     "clear": "clearing the ball away from its goal", "unstick": "stuck: backing out",
     "ball_lost": "lost the ball: holding still", "hold_goal": "lost the ball: guarding the goal centre",
-    "pose_stale": "can't see its own tag: stopped",
+    "pose_stale": "can't see its own tag: stopped", "wall_wait": "ball stuck at the fence: waiting for the push-off",
     "goto": "walking to its kickoff spot", "goto_done": "in position",
 }
 
