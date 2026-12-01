@@ -974,29 +974,24 @@ def _w(t, ball, keeper=None):
     return World(t, Ball(*ball, t), robots)
 
 
-def _shoot(sc, v=1.0, y_end=0.0, keeper=None, stop_at=None, t0=0.0, goal_team="red", decel=0.3):
-    """Ball rolled from x = 0 at the west (blue) goal: straight at (-L/2, y_end), slowing at decel.
-    stop_at: x where the keeper stops it dead. Returns (results, t_end)."""
+def _shoot(sc, v=1.0, y_end=0.0, keeper=None, stop_at=None, t0=0.0, decel=0.3):
+    """Ball rolled from x = 0 at the west (blue) goal: straight at (-L/2, y_end), slowing at decel,
+    until 0.1 m past the line. stop_at: x where the keeper stops it dead. Returns (results, t_end)."""
     f, out, t = sc.f, [], t0
     L = f.length / 2
     ux, uy = -L, y_end
     n = math.hypot(ux, uy)
     ux, uy = ux / n, uy / n
     x, y, sp = 0.0, 0.0, v
-    while t < t0 + 8:
-        goals = []
-        if x <= -L and abs(y) < f.goal_width / 2:
-            goals = [goal_team]
-        elif stop_at is not None and x <= stop_at:
+    while t < t0 + 8 and x > -L - 0.1:
+        if stop_at is not None and x <= stop_at:
             sp = 0.0
-        out += sc.update(t, _w(t, (x, y, ux * sp, uy * sp), keeper), goals, "blue")
-        if goals:
-            break
+        out += sc.update(t, _w(t, (x, y, ux * sp, uy * sp), keeper), "blue")
         x, y = x + ux * sp / 30, y + uy * sp / 30
         sp = max(0.0, sp - decel / 30)
         t += 1 / 30
     for k in range(60):   # ball lies still afterwards
-        out += sc.update(t + k / 30, _w(t + k / 30, (x, y, 0.0, 0.0), keeper), [], "blue")
+        out += sc.update(t + k / 30, _w(t + k / 30, (x, y, 0.0, 0.0), keeper), "blue")
     return out, t + 2
 
 
@@ -1023,16 +1018,48 @@ def test_shot_counter_classifies_conceded_saved_missed():
     res, t = _shoot(sc, v=0.2, t0=t + 1)                                 # too slow to be a shot
     assert res == []
     assert sc.counts() == {"conceded": 1, "saved": 1, "missed": 1, "unclear": 0, "shots": 3}
-    # a goal nobody saw coming still counts, and a "saved" ball that rolls in late becomes conceded
-    sc2 = ShotCounter("blue", f, p)
-    assert sc2.update(0.0, _w(0.0, (-f.length / 2, 0.0, 0.0, 0.0)), ["red"], "blue")[0]["unseen"]
+    # a "saved" ball that rolls in late becomes conceded; red keeps the east goal
+    L = f.length / 2
     sc3 = ShotCounter("blue", f, p)
     sc3.log.append({"t0": 0, "t1": 1.0, "result": "saved", "v": 1, "y": 0, "near": True})
-    assert sc3.update(1.5, _w(1.5, (-f.length / 2, 0.0, 0.0, 0.0)), ["red"], "blue")[0]["late"]
-    assert sc3.counts()["conceded"] == 1 and sc3.counts()["saved"] == 0
-    # own team's goal at the other end does not count against the keeper; red keeps the east goal
-    assert ShotCounter("blue", f, p).update(0.0, None, ["blue"], "blue") == []
+    res = []
+    for k, x in enumerate((-L + 0.3, -L + 0.2, -L + 0.1, -L + 0.0, -L - 0.05)):   # 0.2 m/s: below shot_vmin
+        res += sc3.update(1.1 + k / 15, _w(1.1 + k / 15, (x, 0.0, -0.2, 0.0)), "blue")
+    assert res[0]["late"] and sc3.counts()["conceded"] == 1 and sc3.counts()["saved"] == 0
+    assert ShotCounter("blue", f, p).update(0.0, None, "blue") == []
     assert ShotCounter("red", f, p).on_target(Ball(0.0, 0.0, 1.5, 0.0))[0]
+
+
+def test_shot_counter_goal_needs_a_tracked_crossing():
+    """Nov 29 floor, video-checked: a ball resting against a post that creeps over the line in camera jitter,
+    and a ball seen again inside the goal while people retrieve it, are not goals; a chip whose fixes jump
+    from in front of the mouth to beside the net is (the crossing is interpolated between fixes)."""
+    f = load_field()
+    p = {"ball_decel": 0.3, "shot_vmin": 0.3, "shot_horizon_s": 4.0, "shot_mouth_margin": 0.1, "shot_end_s": 0.3}
+    L, gw = f.length / 2, f.goal_width / 2
+
+    def feed(sc, fixes, t0=0.0, dt=1 / 15):
+        out = []
+        for k, fx in enumerate(fixes):
+            t = t0 + k * dt
+            out += sc.update(t, _w(t, fx) if fx else World(t, None, {}), "blue")
+        return out
+
+    post = [(-L + 0.03, gw - 0.1, 0.0, 0.0)] * 30 + [(-L - 0.01 * k, gw - 0.1, 0.0, 0.0) for k in range(1, 8)]
+    sc = ShotCounter("blue", f, p)
+    assert feed(sc, post) == [] and sc.counts()["conceded"] == 0
+    sc = ShotCounter("blue", f, p)
+    gone = [(-L + 0.5, 0.0, 0.0, 0.0)] + [None] * 30 + [(-L - 0.03, -0.3, 0.4, 0.0), (-L + 0.02, -0.3, 0.6, 0.0)]
+    assert feed(sc, gone) == [] and sc.counts()["conceded"] == 0
+    sc = ShotCounter("blue", f, p)
+    chip = [(-L + 0.4, 0.4, -3.0, 2.0), (-L + 0.17, 0.38, -3.0, 2.0), (-L - 0.25, 0.82, -3.0, 2.0), (-L - 0.48, 0.94, 0.0, 0.0)]
+    res = feed(sc, chip)
+    assert [r["result"] for r in res] == ["conceded"] and sc.counts()["shots"] == 1
+    # wide of the post (beyond the camera margin) is not a goal; a ball rolled back out of the net is not a shot
+    sc = ShotCounter("blue", f, p)
+    wide = [(-L + 0.3 - 0.1 * k, -(gw + 0.2), -1.5, 0.0) for k in range(6)]
+    assert feed(sc, wide) == [] and sc.counts()["conceded"] == 0
+    assert not ShotCounter("blue", f, p).on_target(Ball(-L - 0.1, 0.0, 0.6, 0.0))[0]
 
 
 def test_shot_counter_agrees_with_sim_physics():
@@ -1051,13 +1078,11 @@ def test_shot_counter_agrees_with_sim_physics():
     for seed in range(n):
         sim = Sim(field, [blue], params, seed=seed)
         sim.reset("shot_on_goal")
-        sc, t, k = ShotCounter("blue", field, params), 0.0, len(sim.events)
+        sc, t = ShotCounter("blue", field, params), 0.0
         while t < 6.0:
             sim.step({"blue": Cmd()}, 1 / 30)
             t += 1 / 30
-            goals = [e["team"] for e in sim.events[k:] if e.get("type") == "goal"]
-            k = len(sim.events)
-            sc.update(t, sim.observe(t), goals, "blue")
+            sc.update(t, sim.observe(t), "blue")
         scored = any(e.get("type") == "goal" for e in sim.events)
         c = sc.counts()
         assert c["shots"] == 1, (seed, sc.log)
@@ -1066,8 +1091,8 @@ def test_shot_counter_agrees_with_sim_physics():
 
 
 def test_camera_goalie_counts_shots_in_summary(server):
-    """The camera branch of the goalie test (sim swapped out after the start): referee goals from
-    the ball position, shots from the ball track, counts in the summary."""
+    """The camera branch of the goalie test (sim swapped out after the start): shots and goals from
+    the ball track, counts in the summary."""
     app, base = server
     with app.lock:
         assert app.action({"action": "test", "test": "goalie", "robot": "blue"})["ok"]

@@ -491,15 +491,25 @@ class ShotCounter:
     A shot starts when the ball rolls toward our goal line at >= shot_vmin and the rolling model
     (ball_decel) has it cross the line inside the mouth (+ shot_mouth_margin) within
     shot_horizon_s. It ends as
-      conceded  a goal for the other team while it is on (or within GRACE_S after it ended),
+      conceded  a goal against us while it is on (or within GRACE_S after it ended),
       saved     no longer on target (stopped, reversed or deflected) for shot_end_s and our robot
                 came within reach of the ball (robot + ball radius + 0.12 m) during the shot,
       missed    the same without our robot near the ball (stopped short, wide),
       unclear   ball not seen for 1 s.
-    A goal with no shot seen first counts as a conceded shot. Known gap: a ball carried through
-    the air toward the goal looks like a shot."""
+    Goals are judged here from the track, not by the app's referee: a goal is a tracked crossing,
+    two consecutive ball fixes (<= LOST_S apart) either side of our goal line whose interpolated
+    crossing is inside the mouth (+ MOUTH_M), by a ball that was >= APPROACH_M in front of the line within the
+    last APPROACH_S. Not goals: a ball seen again inside the goal after > LOST_S unseen (people
+    retrieving it), a ball resting on the line / against a post that creeps over in camera jitter.
+    Nov 29 floor (video-checked): the referee counted both of those and missed a chip whose fixes
+    jumped from in front of the mouth to beside the net. A goal with no shot seen first counts as
+    a conceded shot. Known gaps: a ball carried through the air toward the goal looks like a shot;
+    a ball nudged in from < APPROACH_M on the line does not count."""
     GRACE_S = 1.5
     LOST_S = 1.0
+    APPROACH_M = 0.15
+    APPROACH_S = 1.5
+    MOUTH_M = 0.1   # the camera puts a ball beside the posts ~5-8 cm wide (Nov 27: a corner goal crossed at |y| 0.68)
 
     def __init__(self, team: str, field, params: dict):
         self.team, self.f, self.p = team, field, params
@@ -507,6 +517,7 @@ class ShotCounter:
         self.shot: dict | None = None
         self.log: list[dict] = []
         self.quiet_until = -math.inf
+        self.trk: deque = deque()   # recent ball fixes (t, depth in front of our goal line, y)
 
     def counts(self) -> dict:
         c = {k: sum(1 for s in self.log if s["result"] == k) for k in ("conceded", "saved", "missed", "unclear")}
@@ -515,17 +526,36 @@ class ShotCounter:
     def on_target(self, b) -> tuple[bool, float, float | None]:
         p, f = self.p, self.f
         sp = math.hypot(b.vx, b.vy)
-        if sp < float(p.get("shot_vmin", 0.3)):
-            return False, math.inf, None
+        if sp < float(p.get("shot_vmin", 0.3)) or self.side * b.x >= f.length / 2:
+            return False, math.inf, None   # slow, or already past the line (a ball carried out of the net)
         t, y = ball_crossing(b, self.side * f.length / 2, float(p.get("ball_decel", 0.45)))
         ok = (t <= float(p.get("shot_horizon_s", 4.0))
               and abs(y) <= f.goal_width / 2 + float(p.get("shot_mouth_margin", 0.1)))
         return ok, t, y
 
-    def update(self, now: float, world, goals: list[str], robot_id: str | None) -> list[dict]:
+    def goal_seen(self, now: float, world) -> bool:
+        """This tick's ball fix completes a tracked crossing of our goal line inside the mouth."""
+        b = world.ball if world else None
+        if b is None or now - b.t > 0.3 or (self.trk and b.t <= self.trk[-1][0]):
+            return False   # no new fix (the world repeats a ball it has not seen again)
+        f = self.f
+        depth = f.length / 2 - self.side * b.x
+        if self.trk and b.t - self.trk[-1][0] > self.LOST_S:
+            self.trk.clear()   # seen again after a gap: a new track, no crossing across the gap
+        prev = self.trk[-1] if self.trk else None
+        self.trk.append((b.t, depth, b.y))
+        while self.trk[0][0] < b.t - self.APPROACH_S:
+            self.trk.popleft()
+        if prev is None or prev[1] <= 0.0 or depth > 0.0 or now < self.quiet_until:
+            return False
+        k = prev[1] / (prev[1] - depth)
+        y = prev[2] + k * (b.y - prev[2])
+        return abs(y) < f.goal_width / 2 + self.MOUTH_M and max(d for _, d, _ in self.trk) >= self.APPROACH_M
+
+    def update(self, now: float, world, robot_id: str | None) -> list[dict]:
         """One tick. Returns the shots that ended this tick (each also kept in self.log)."""
         ended = []
-        conceded = any(g != self.team for g in goals)
+        conceded = self.goal_seen(now, world)
         b = world.ball if world else None
         fresh = b is not None and now - b.t <= 0.3
         me = world.robots.get(robot_id) if (world and robot_id) else None
@@ -1353,11 +1383,11 @@ class App:
                     t["shot_t0"] = now
                     self._reset_sim("shot_on_goal", [t["robot"]])
             else:
-                # camera: shots seen in the ball track (ShotCounter); goals come from the same referee
+                # camera: shots and goals judged from the ball track (ShotCounter), not the referee
                 sc = self._shots if self._shots is not None and self._shots.team == team else None
                 if sc is None:
                     sc = self._shots = ShotCounter(team, self.field, self.params)
-                for shot in sc.update(now, world, goals, t["robot"]):
+                for shot in sc.update(now, world, t["robot"]):
                     self.say(f"shot on {team}'s goal: {shot['result'].upper()}"
                              + (f" ({shot['v']} m/s at y {shot['y']})" if shot.get("v") is not None else " (not seen coming)")
                              + (" - rolled in late" if shot.get("late") else ""), shot=shot)
