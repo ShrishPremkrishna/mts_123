@@ -506,12 +506,12 @@ class ShotCounter:
                 came within reach of the ball (robot + ball radius + 0.12 m) during the shot,
       missed    the same without our robot near the ball (stopped short, wide),
       unclear   ball not seen for 1 s.
-    Goals are judged here from the track, not by the app's referee: a goal is a tracked crossing,
+    Goals are judged from the track (the camera match referee, App._goal_events, uses goal_seen too): a goal is a tracked crossing,
     two consecutive ball fixes (<= LOST_S apart) either side of our goal line whose interpolated
     crossing is inside the mouth (+ MOUTH_M), by a ball that was >= APPROACH_M in front of the line within the
     last APPROACH_S. Not goals: a ball seen again inside the goal after > LOST_S unseen (people
     retrieving it), a ball resting on the line / against a post that creeps over in camera jitter.
-    Nov 29 floor (video-checked): the referee counted both of those and missed a chip whose fixes
+    Nov 29 floor (video-checked): the old referee rule counted both of those and missed a chip whose fixes
     jumped from in front of the mouth to beside the net. A goal with no shot seen first counts as
     a conceded shot. Known gaps: a ball carried through the air toward the goal looks like a shot;
     a ball nudged in from < APPROACH_M on the line does not count."""
@@ -696,8 +696,8 @@ class App:
         self.tilt: dict[str, TiltThrottle] = {}   # ack IMU tilt held high -> zero translation (brain.TiltThrottle)
         self._lstat: dict[str, dict] = {}
         self._sim_ev_n = 0
-        self._goal_cooldown = 0.0
-        self._goal_armed = True    # camera referee: False after a goal until the ball is back in the field
+        # camera referee: one goal-line watcher per goal (ShotCounter.goal_seen), keyed by the team that defends it
+        self._goal_refs = {t: ShotCounter(t, self.field, self.params) for t in ("blue", "red")}
         self._shots: ShotCounter | None = None    # camera goalie test: shots on the robot's goal
         self._paused = False                       # eye reported CAMERA PAUSED last tick
         self._ball_track: deque = deque(maxlen=2400)   # sim: ball sightings for /ball_track (the eye keeps its own)
@@ -1341,22 +1341,14 @@ class App:
             new = self.sim.events[self._sim_ev_n:]
             self._sim_ev_n = len(self.sim.events)
             return [ev["team"] for ev in new if ev.get("type") == "goal" and ev.get("team") in ("blue", "red")]
-        b = world.ball if world else None
-        if b is None:
-            return []
-        f = self.field
-        # Goal when the ball centre reaches the goal line (minus an optional margin) inside the mouth.
-        # Re-armed once the ball is back in the field: a ball left lying in the goal scores once.
-        line = f.length / 2 - float(self.params.get("goal_line_margin_m", 0.0))
-        if abs(b.x) < line - 0.15:
-            self._goal_armed = True
-        if now < self._goal_cooldown or not self._goal_armed:
-            return []
-        if abs(b.x) >= line and abs(b.y) < f.goal_width / 2:
-            self._goal_cooldown = now + 3.0
-            self._goal_armed = False
-            return ["blue" if b.x > 0 else "red"]
-        return []
+        # Camera: the goalie test's rule (ShotCounter.goal_seen): a tracked crossing of a goal line inside the mouth
+        # (+ MOUTH_M) by a ball that approached it; a ball seen again in the goal after > 1 s unseen does not count.
+        out = []
+        for defender, sc in self._goal_refs.items():
+            if sc.goal_seen(now, world):
+                sc.quiet_until = now + 3.0   # the ball sits in the goal / is carried back
+                out.append("red" if defender == "blue" else "blue")
+        return out
 
     def _check_test(self, world: World | None, now: float) -> None:
         goals = self._goal_events(world, now)

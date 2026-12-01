@@ -28,11 +28,14 @@ def test_camera_field_size_reaches_brain_referee_flow_and_run_log(tmp_path):
             assert b.f is f and abs(b.own_x) == 1.75 and b.att_x == -b.own_x
             assert b._clamp_field((9, 9), merged({})) == pytest.approx((1.75 - 0.28, 1.40 - 0.28))   # fence margin
         # referee: goal line at the calibrated x, mouth from field.json
-        w = lambda x, y: World(t=0.0, ball=Ball(x, y, 0, 0, 0.0))   # noqa: E731
-        assert app._goal_events(w(1.60, 0.0), 0.0) == []           # old line (1.34) no longer scores
-        assert app._goal_events(w(1.76, 0.55), 0.0) == ["blue"]    # inside a 1.22 m mouth
-        app._goal_cooldown = 0.0
-        assert app._goal_events(w(-1.76, 0.65), 0.0) == []         # outside the mouth
+        def fix(x, y, t):
+            return app._goal_events(World(t=t, ball=Ball(x, y, 0, 0, t)), t)
+        assert fix(1.30, 0.0, 0.0) == [] and fix(1.60, 0.0, 0.1) == []   # past the old line (1.34): no goal
+        assert fix(1.76, 0.55, 0.2) == ["blue"]                    # tracked crossing inside a 1.22 m mouth
+        assert fix(1.80, 0.55, 0.3) == []                          # lying in the goal scores once
+        assert fix(-1.55, 0.75, 1.0) == [] and fix(-1.76, 0.75, 1.1) == []   # outside the mouth (+0.1 m)
+        assert fix(-1.55, 0.68, 2.0) == [] and fix(-1.76, 0.68, 2.1) == ["red"]   # inside mouth + 0.1 m
+        assert fix(1.55, 0.0, 10.0) == [] and fix(1.80, 0.0, 11.5) == []    # seen again in the goal after > 1 s
         app.params["record"] = False
         with app.lock:
             app._begin("unit", None)
