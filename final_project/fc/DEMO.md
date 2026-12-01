@@ -29,11 +29,24 @@ Stanford Visitor (automatic sign-in) → owner's TP-Link → Tailscale, as autom
 after using it at CODA. Deferred until after Dec 3: one command surface instead of two, status/latch consolidation,
 retiring `/ops`, jersey plate, kick, self-righting.
 
+**Decided Dec 1 (owner):**
+- **Slot: 5 min.** ~30 s of introduction/walk-on music, then the game. Everything is set up (robots READY, field
+  fitted) before the spotlight shifts; Shrish starts the game from the UI, projected, and talks about the project while
+  the robots play. Match length: ~3 min (`match_s` 180) fits with goal resets — confirm in rehearsal.
+- **Fallback:** if a robot doesn't work, switch to a film of a good 1v1 (a video file opened full screen), then a
+  one-Pupper game (Human vs Pupper tile, a referee playing the ball). The film must be recorded in rehearsal.
+- **Roles:** Shrish presents and runs the laptop; friends referee (ball, stick, push-offs after ~3 s, gamepad R3s).
+- **Keeper speed:** `goalie_vmax` 0.45 kept.
+- **BCI:** Shrish brings the headset and works to get it to demo condition Dec 2 (exploration, below).
+- **Network watchdog:** decide after the CODA rehearsal.
+- **Freeze is a principle, not a lock:** any change after the last good rehearsal gets rehearsed again before it is
+  trusted on stage; code can still be pushed.
+
 ## Calendar
 
 - **Tue Dec 1 (today)**: restage both robots, floor tests below (stability first), film one clean 1v1 for the fallback.
-- **Wed Dec 2**: video due. Rehearse the full show ×5. Fallback call at the agreed time (proposed 8 pm). Tag the
-  release after the last good rehearsal; after that, no code or param changes. Charge every battery overnight.
+- **Wed Dec 2**: video due. Rehearse the full show ×5. Record the fallback 1v1 film. Tag the release after the last good
+  rehearsal; later changes are allowed but get re-rehearsed. Charge every battery overnight.
 - **Thu Dec 3**: two warm-up goals at CODA, then the demo. Never upgrade on the day.
 
 ## Open threads to Dec 3
@@ -72,16 +85,14 @@ The one authoritative list. Close an item by deleting it here (and updating STAT
 
 ### (c) Decisions (owner)
 
-1. **Slot length**: 2 min (said Nov 23) vs the ~3 min the show takes (warm-up + 90 s + goal resets): shorten `match_s` or confirm the slot with staff.
-2. **Fallback and its decision time**: one-robot show vs Shrish/referee + 1v1 film, or film only; when to call it (proposed Wed 8 pm).
-3. **Keeper speed**: `goalie_vmax` 0.45 (agent's choice, slow gait) vs faster (0.75); decide after test 5.
-4. **BCI**: demo surprise or after Dec 3.
-5. **Roles**: operator (laptop: Space, Esc), referee (ball, stick, gamepads/R3), teammates.
-6. **Network watchdog** on the robots ("network works but unusable" → switch): yes/no after the CODA rehearsal.
+Settled Dec 1 (see "Decided Dec 1" above). Still open:
+1. **Network watchdog** on the robots ("network works but unusable" → switch): yes/no after the CODA rehearsal.
+2. **Match length** for the 5-min slot: ~3 min suggested; confirm in rehearsal.
 
 ### (d) Explorations
 
-1. **BCI**: preserved at tag `archive/codex/pupper-bci`; scope depends on decision 4.
+1. **BCI**: Shrish has the headset and aims for demo condition on Dec 2; earlier code preserved at tag
+   `archive/codex/pupper-bci`. It must not touch the robots' control path during the match unless rehearsed.
 
 ## Failures on stage
 
