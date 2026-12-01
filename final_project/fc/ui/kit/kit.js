@@ -133,7 +133,6 @@ export function ask({ title, lines, yes, team }) {
     go.focus();
   });
 }
-export const dialogOpen = () => dlg.open;
 
 // ---- operations ----
 // Remote ops come from GET /api/ops. Local ops ({name, label, key, run, avail}) are view actions of one screen

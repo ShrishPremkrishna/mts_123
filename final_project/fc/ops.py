@@ -184,10 +184,6 @@ def _flow_phase(app):
     return app.flow.phase if app.flow else None
 
 
-def _no_match(app):
-    return {} if app.flow is None else {"reason": "a match is running"}
-
-
 def _need_match(app):
     return {} if app.flow else {"reason": "no match running"}
 

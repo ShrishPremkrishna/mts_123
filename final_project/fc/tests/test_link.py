@@ -269,14 +269,6 @@ def test_loss_counts_unacked_packets(key_file):
         link.close()
 
 
-def test_load_udp_hosts(tmp_path):
-    from fc.link import load_udp_hosts
-    p = tmp_path / "robots.json"
-    p.write_text(json.dumps([{"id": "blue", "udp_host": "192.168.1.5"}, {"id": "red"}]))
-    assert load_udp_hosts(p) == {"blue": "192.168.1.5", "red": ""}
-    assert load_udp_hosts(tmp_path / "nope.json") == {}
-
-
 # ---- v1.1: e-stop over the link, fast-play ceiling (2026-11-23) --------------------------
 def test_ceiling_allows_fast_play_but_stays_a_hard_cap():
     assert CEIL == {"vx": 1.5, "vy": 0.3, "wz": 2.0}

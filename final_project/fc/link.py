@@ -344,11 +344,3 @@ class Link:
             self.sock.close()
         except OSError:
             pass
-
-
-def load_udp_hosts(path=CONFIG / "robots.json") -> dict[str, str]:
-    """Optional per-robot "udp_host" from robots.json (LAN address for control packets)."""
-    try:
-        return {str(r["id"]): str(r.get("udp_host") or "") for r in json.loads(path.read_text())}
-    except (OSError, ValueError, KeyError, TypeError):
-        return {}
