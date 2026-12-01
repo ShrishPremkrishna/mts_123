@@ -195,3 +195,58 @@ def test_status_watch_rechecks_a_stale_down_robot_and_a_tipped_one(app, monkeypa
         assert len(seen) == 3                                # pretend robots: no ssh
     finally:
         app.source = "sim"
+
+
+# ---- review of cba8d70 (Nov 30) ----------------------------------------------------------------------------------
+def test_operator_press_on_top_of_a_robot_latch_is_not_cleared_by_robot_evidence(app):
+    """Esc after the fallen cutoff latched: the press is a fresh operator latch, which no status clears."""
+    old_phase(app, "blue", "ready")
+    app._latch("blue", "robot", confirmed=True, reason="fallen")
+    time.sleep(0.01)
+    app.estop("blue")
+    e = app.estops["blue"]
+    assert e["by"] == "operator" and "fallen" in e["reason"]
+    status(app, "blue", {"phase": "off", "estopped": True})
+    assert "blue" in app.estops
+
+
+def test_operator_press_on_legs_off_latch_survives_a_status_asked_before_it(app):
+    app._set_phase("blue", "ready")
+    time.sleep(0.01)
+    status(app, "blue", {"phase": "homed", "estopped": False})
+    assert app.estops["blue"]["reason"] == "legs off"
+    time.sleep(0.01)
+    t_asked = time.monotonic()
+    time.sleep(0.01)
+    app.estop("blue")
+    status(app, "blue", {"phase": "ready", "estopped": False}, t0=t_asked)
+    assert app.estops["blue"]["by"] == "operator"
+
+
+def test_late_status_after_lie_down_does_not_fake_legs_off(app):
+    app._set_phase("blue", "ready")
+    time.sleep(0.01)
+    t_asked = time.monotonic()
+    time.sleep(0.01)
+    app._set_phase("blue", "homed")                   # Lie down (stay homed) finished ok
+    status(app, "blue", {"phase": "ready", "estopped": False, "temp_c": 51.0}, t0=t_asked)   # older answer lands late
+    assert app.robot_phase["blue"] == "homed" and app.robot_status["blue"]["temp_c"] == 51.0
+    time.sleep(0.01)
+    status(app, "blue", {"phase": "homed", "estopped": False})
+    assert "blue" not in app.estops
+
+
+def test_legs_off_latch_needs_get_up_while_a_match_runs(app):
+    """Standing unlatched again (R3 toggled) mid-match must not put it back into play by itself; idle it clears."""
+    app._set_phase("blue", "ready")
+    time.sleep(0.01)
+    status(app, "blue", {"phase": "homed", "estopped": False})
+    assert app.estops["blue"]["reason"] == "legs off"
+    app.mode = "match"
+    time.sleep(0.01)
+    status(app, "blue", {"phase": "ready", "estopped": False})
+    assert "blue" in app.estops
+    app.mode = "idle"
+    time.sleep(0.01)
+    status(app, "blue", {"phase": "ready", "estopped": False})
+    assert "blue" not in app.estops

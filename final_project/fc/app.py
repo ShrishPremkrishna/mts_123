@@ -1986,13 +1986,15 @@ class App:
                 self.prev.pop(rid, None)
                 self.rejoin.pop(rid, None)
                 reason = "sim: emulated latch" if self.sim is not None else "" if self.link else "link off: nothing sent"
-                if rid in self.estops and self._rearming(rid, t_press):
-                    # a Get up / Ready is clearing this robot's latch right now: an old (robot) latch must not
-                    # absorb the press, or the op's success would clear it. Fresh operator latch: resent until
-                    # the restarted bridge confirms it, and kept after the op.
-                    self.estops.pop(rid)
-                    reason = "pressed during " + str(self.ops[rid].get("op"))
-                self._latch(rid, "operator", confirmed=self.sim is not None, reason=reason, t=t_press)   # no-op if latched
+                if rid in self.estops:
+                    # an older latch never absorbs the press: a robot latch is cleared by robot evidence (a status
+                    # saying stack off / standing unlatched), and a Get up / Ready running now would clear it on
+                    # success. The press becomes a fresh operator latch at t_press (resent until the robot confirms
+                    # it); only a Home / Ready / Get up started after it ends it (review of cba8d70, Nov 30).
+                    old = self.estops.pop(rid)
+                    reason = ("pressed during " + str(self.ops[rid].get("op")) if self._rearming(rid, t_press)
+                              else f"pressed (was {old.get('by')}: {old.get('reason') or 'latched'})")
+                self._latch(rid, "operator", confirmed=self.sim is not None, reason=reason, t=t_press)
         return {"ok": True, "robots": targets, "sent": sent}
 
     def _estop_clear_sim(self, robot) -> dict:
@@ -2176,6 +2178,8 @@ class App:
         self._op_seq += 1     # lets a client tell this op's result from an older one
         state = {"op": op, "cmd": shown, "running": True, "rc": None, "out": "", "t": time.strftime("%H:%M:%S"),
                  "timeout_s": timeout, "t0": time.monotonic(), "seq": self._op_seq, "keep_stack": body.get("keep_stack") is True}
+        if op in ("ready", "start"):
+            state["home"] = home       # Home (homes on the stand) or Ready: the card names the failed step by it
         if op == "ready":   # POV feed after a successful Ready: default on when robots.json has a cam_url
             pov = body.get("pov")
             state["pov"] = bool(r.cam_url) if pov is None else pov
@@ -2427,11 +2431,28 @@ class App:
             off = ph == "off"
             if not off and not (st.get("estopped") is False and ph in self.LEGS_UP_PHASES):
                 return
+            if not off and self.mode != "idle":
+                # standing unlatched again (R3 toggled, another laptop) while the brain may drive it: it would rejoin
+                # play with no laptop action. Only Get up / Ready clears it then (stack off still clears: no legs).
+                return
             self.estops.pop(rid)
             self.estop_cleared[rid] = time.monotonic()
             self.say(f"E-STOP on {rid} cleared: fcctl status says " + ("stack off (rebooted or stopped): Home it on the stand"
                      if off else "standing, not latched"), robot=rid, estop=e, phase=ph)
             self._rejoin_hold(rid)
+
+    def _take_status(self, rid: str, st: dict, t_asked: float, own: dict | None = None) -> None:
+        """A fcctl status result asked at t_asked. Its phase is evidence only if nothing newer set the phase since
+        it was asked (an op's own progress / result, a newer status): an older answer landing late (e.g. "ready"
+        asked before Lie down (stay homed) finished) would rewrite the phase and make the next status look like
+        "legs off". The reply's other fields (Pi health, stack options) are still kept."""
+        self.robot_status[rid] = st
+        prev, prev_t = self.robot_phase.get(rid), self.robot_phase_t.get(rid)
+        if prev_t is not None and prev_t > t_asked:
+            return
+        if isinstance(st.get("phase"), str):
+            self._set_phase(rid, st["phase"])
+        self._status_truth(rid, st, t_asked, prev, prev_t, own=own)
 
     def _refresh_status(self, rid: str) -> None:
         """fcctl status into robot_status without touching the op shown on the cards."""
@@ -2450,11 +2471,7 @@ class App:
             except ValueError:
                 continue
             if isinstance(st, dict):
-                prev, prev_t = self.robot_phase.get(rid), self.robot_phase_t.get(rid)
-                self.robot_status[rid] = st
-                if isinstance(st.get("phase"), str):
-                    self._set_phase(rid, st["phase"])
-                self._status_truth(rid, st, t_asked, prev, prev_t)
+                self._take_status(rid, st, t_asked)
             break
 
     def _run_op(self, rid: str, state: dict, cmd: list[str], timeout: float) -> None:
@@ -2477,11 +2494,7 @@ class App:
                     except ValueError:
                         continue
                     if isinstance(st, dict):
-                        prev, prev_t = self.robot_phase.get(rid), self.robot_phase_t.get(rid)
-                        self.robot_status[rid] = st
-                        if isinstance(st.get("phase"), str):
-                            self._set_phase(rid, st["phase"])
-                        self._status_truth(rid, st, state["t0"], prev, prev_t, own=state)
+                        self._take_status(rid, st, state["t0"], own=state)
                     break
         finally:
             state["running"] = False   # after the phase and latch: a client waiting for this status reads both at once
