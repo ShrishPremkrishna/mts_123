@@ -4,7 +4,7 @@
   "worktree": "/Users/shrish/workspace/cs123",
   "branch": "fc-v1",
   "mode": "fc_v1_floor_testing",
-  "updated_utc": "2026-12-01T02:00:00+00:00",
+  "updated_utc": "2026-12-01T05:30:00+00:00",
   "current_report": "final_project/fc/STATUS.md",
   "historical_recovery": {
     "path": "foundation/results/history/interruption-recovery-20261116-before-movement-release.json",
@@ -48,7 +48,46 @@
     },
     "goal_status": "Nov 30 floor (robot): first two-robot matches from the Play screen (Home -> Ready -> Pupper vs Pupper); one reached full time 1-0 (20261201T005034Z); red rolled over in goal while turning, blue fell at a raised max_vx. Fixes since (sim/device-free): keeper/turning shaper 3d5917a, PAUSED prompt + auto-end, cards follow fcctl status, durable bridge state. IMU v5 on both robots; Stanford Visitor headless accept works. Detail: final_project/fc/STATUS.md; open threads: final_project/fc/DEMO.md.",
     "pending_archives": [],
-    "processes": "none"
+    "processes": "none",
+    "resume_here": {
+      "note": "If a session drops (Wi-Fi), resume from this list; git fc-v1 is the source of truth (origin pushed after every agent).",
+      "landed_on_fc_v1": [
+        "70a0d18 bridge durable replay state (needs restage)",
+        "cba8d70+15aa097+8d405f3+6bbd403 UI: no lost clicks, robot-truth latches, one question at a time, Home all/Ready all, Battery (idle only), failure reasons",
+        "0d9f0ad recordings survive app crash (fragmented MP4)",
+        "8f92a1b network venues: fc/run.sh net \u2026, camera --venue; CODA SSID placeholder CODA-TBD",
+        "d3ce1c3 softer shaping (play max_vx 0.8, max_wz 1.2, accel/decel_wz 1.5, accel_vx 0.8, decel_vx 1.2, |vx*wz|<=0.4, goalie_vmax 0.45)",
+        "34b8e95 fcctl battery + faster ready check (needs restage)",
+        "7df7af9 goalie test scoring from the ball track",
+        "6cdbaaa/12adaf0/2241ddf docs + repo cleanup; BCI preserved at tag archive/codex/pupper-bci"
+      ],
+      "in_progress": [
+        "keeper position on ball-goal line + clear-mode limit + fence/corner recovery (sim, brain.py)"
+      ],
+      "next_floor_session": [
+        "stage.sh mts + pupper-red; sha_check",
+        "re-run dispatcher/install.sh on both (updated hook)",
+        "fcctl battery on both",
+        "Home all / Ready all timed",
+        "10 min Pupper vs Pupper: 0 falls, tilt>20 deg <0.5%",
+        "Get up after a fall (G)",
+        "net status / camera --venue at home"
+      ],
+      "owner_todo": [
+        "tags fixed to floor + angled corners",
+        "rigid robot tag mounts (red flexes)",
+        "real fence/goals/bigger field",
+        "red touch cable",
+        "charge batteries before sessions",
+        "rigid wired camera mount",
+        "CODA router SSID/password -> config/venues.json + net add"
+      ],
+      "open_software": [
+        "robot POV cam_url hardcoded to home IP (app.py)",
+        "walker 0.45<->0.60 gait step and instant app stops if falls continue",
+        "BCI exploration (owner, later)"
+      ]
+    }
   },
   "hardware_session": {
     "status": "Nov 30: both robots (mts = blue, pupper-red = red) ran stacks with IMU driver v5, walker cap 1.5, back_cap 0.3; two-robot matches played; mts bridge_state.json was zeroed by a power cut (fix 70a0d18 needs restaging); red's Wi-Fi radio had been off in software. Not a live check: run sha_check and fcctl status before the next session.",
