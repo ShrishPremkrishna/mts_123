@@ -6,7 +6,7 @@ import pytest
 from pathlib import Path
 
 from fc.core import Ball, Cmd, RobotCfg, World, load_field
-from fc.play import FLOW_DEFAULTS, MatchFlow, Ticker, action_label, banners, health
+from fc.play import FLOW_DEFAULTS, WALK_VX, MatchFlow, Ticker, action_label, banners, health
 
 F = load_field()
 BLUE = RobotCfg("blue", "blue", 10, "mts", "stock")
@@ -31,6 +31,7 @@ def run(flow, t0, t1, ball=None, debug=None, goals_at=None, p=P):
 def test_kickoff_waits_for_spots_and_centred_still_ball():
     f = MatchFlow([BLUE, RED], F, 0.0)
     assert f.phase == "kickoff" and f.command("blue")[0] == "goto" and f.command("blue")[1][0] < 0
+    assert f.command("blue")[1][3] == WALK_VX < 0.45   # a calm walk to the spot (slow gait), not the play max_vx
     assert f.command("red")[1][0] > 0 and f.command("red")[1][2] == pytest.approx(3.14159, abs=1e-4)
     done = {"blue": {"done": True}, "red": {"done": True}}
     run(f, 0, 2, ball=(0.5, 0.0), debug=done)                 # ball off centre: wait
@@ -500,8 +501,8 @@ def test_celebrate_steps_inside_the_margin_spins_then_kickoff_spots():
     assert f.phase == "celebrate" and f.scorer == "blue" and f.score["blue"] == 1
     f.update(t, 1 / 30, robots_world(t, poses), {}, [], SHOW)
     kind, arg = f.command("blue")
-    assert kind == "goto" and arg[0] <= hl - 0.28 - 0.15 + 1e-9 and arg[3] == 0.3    # step back inside first
-    assert f.command("red") == ("goto", (0.25 * F.length, 0.0, math.pi, 0.15))      # slow walk to its spot
+    assert kind == "goto" and arg[0] <= hl - 0.28 - 0.15 + 1e-9 and arg[3] == WALK_VX   # step back inside first
+    assert f.command("red") == ("goto", (0.25 * F.length, 0.0, math.pi, WALK_VX))   # calm walk to its spot
     poses["blue"] = (hl - 0.5, 0.1, 0.0)                                            # now inside
     t += 0.5
     f.update(t, 1 / 30, robots_world(t, poses), {}, [], SHOW)
@@ -602,6 +603,7 @@ def test_warmup_contains_moves_and_finish_goes_home():
     poses["blue"] = (sx + 0.48, 0.0, 0.0)                              # drifted to the end of its leash
     evs = w.update(0.8, robots_world(0.8, poses), {}, p)
     assert "recentre:blue" in evs and w.st["blue"]["step"] == "home" and w.want["blue"][0] == "goto"
+    assert w.want["blue"][1][3] == WALK_VX                              # the one show-walk speed
     poses["red"] = (sx + 0.6, 0.3, math.pi)                            # red wanders next to blue's spot
     poses["blue"] = (sx, 0.0, 0.0)
     for t in (0.9, 1.6, 1.7, 2.4, 2.5):

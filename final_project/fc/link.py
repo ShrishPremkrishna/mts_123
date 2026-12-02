@@ -24,6 +24,10 @@ PORT = 9870
 CEIL = {"vx": 1.5, "vy": 0.3, "wz": 2.0}  # never exceeded, whatever params say (vx 1.5 = top walker speed cap)
 TTL_RANGE = (0.05, 0.5)   # drive_bridge MAX_TTL is 0.5 s (mux timeout)
 CONNECTED_AGE_S = 1.0                     # ack younger than this counts as connected
+# An ack older than the packet ttl + ZERO_MARGIN_S: the bridge's ttl ran out, so it publishes zero and the walker
+# stops (status "zeroed"; App._link_watch then ramps the next command from zero instead of stepping back to speed).
+# The margin covers the ack's trip back and its jitter; a walker zeroed for < 0.1 s has barely slowed.
+ZERO_MARGIN_S = 0.1
 KEY_FILE = CONFIG / "link.key"
 TAILSCALE_NET = ipaddress.ip_network("100.64.0.0/10")   # CGNAT range Tailscale uses
 LOSS_AFTER_S = 0.5                        # a packet not acked this long after sending counts as lost
@@ -76,6 +80,11 @@ def clamp_cmd(cmd: Cmd, params: dict) -> tuple[float, float, float]:
     return out[0], out[1], out[2]
 
 
+def packet_ttl(params: dict) -> float:
+    """The ttl every packet carries: params ttl_s within TTL_RANGE (0.25 s default)."""
+    return max(TTL_RANGE[0], min(TTL_RANGE[1], _num(params.get("ttl_s", 0.25)) or 0.25))
+
+
 def packet(key: bytes, robot: str, sid: str, seq: int, cmd: Cmd, params: dict, t: float | None = None,
            estop: bool = False) -> bytes:
     """Signed datagram. `t` is laptop wall-clock time: the Pi only compares it with earlier
@@ -83,7 +92,7 @@ def packet(key: bytes, robot: str, sid: str, seq: int, cmd: Cmd, params: dict, t
     `estop` (SPEC v1.1): all motion fields zero plus "estop": true; the bridge does the R3
     action (leg controllers off, damped drop) and latches until `fcctl.sh ready ... --confirm`."""
     vx, vy, wz = (0.0, 0.0, 0.0) if estop else clamp_cmd(cmd, params)
-    ttl = max(TTL_RANGE[0], min(TTL_RANGE[1], _num(params.get("ttl_s", 0.25)) or 0.25))
+    ttl = packet_ttl(params)
     msg = {"v": VERSION, "robot": robot, "sid": sid, "seq": seq, "t": round(time.time() if t is None else t, 4),
            "vx": round(vx, 4), "vy": round(vy, 4), "wz": round(wz, 4), "ttl": ttl}
     if estop:
@@ -309,6 +318,7 @@ class Link:
     def status(self) -> dict[str, dict]:
         now = time.monotonic()
         out = {}
+        zero_age = packet_ttl(self.params) + ZERO_MARGIN_S
         with self._lock:
             for rid, st in self._st.items():
                 age = None if st["last_ack_t"] is None else round(now - st["last_ack_t"], 3)
@@ -322,16 +332,19 @@ class Link:
                 window = [a for t, a in self._sent_t[rid].values() if now - t > LOSS_AFTER_S]
                 bridge = st["bridge"] if isinstance(st["bridge"], dict) else {}
                 extra = st["extra"]
+                hold = extra.get("hold", bridge.get("hold"))
                 out[rid] = {"host": st["host"], "via": st["via"], "addr": st["addr"], "error": st["error"],
                             "tailscale": is_tailscale(st["addr"]),
                             "rtt_p95_ms": rtts[min(len(rtts) - 1, int(0.95 * len(rtts)))] if rtts else None,
                             "loss": round(1 - sum(window) / len(window), 3) if len(window) >= 10 else None,
-                            "hold": extra.get("hold", bridge.get("hold")),           # why the bridge sends zero
+                            "hold": hold,                                            # why the bridge sends zero
                             "imu_hold": extra.get("imu_hold", bridge.get("imu_hold")),
                             "mux_ok": extra.get("mux_ok"), "extra": extra,
                             "estopped": st["estopped"], "estop_sent": st["estop_sent"],
                             "auth": auth, "auth_error": self.key_error, "bad_acks": st["bad_acks"],
                             "connected": age is not None and age < CONNECTED_AGE_S,
+                            # the walker is getting zero, not our command: its ttl ran out or the bridge holds
+                            "zeroed": age is None or age > zero_age or bool(hold),
                             "ack_age": age, "rtt_ms": st["rtt_ms"], "imu": st["imu"],
                             "profile": st["profile"], "bridge_ok": st["bridge_ok"], "bridge": st["bridge"], "seq": st["seq"], "sent": st["sent"],
                             "acks": st["acks"], "last_cmd": st["last_cmd"],

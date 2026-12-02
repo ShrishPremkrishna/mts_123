@@ -758,7 +758,7 @@ class ShotCounter:
             return ended
         if fresh:
             s["seen_t"] = now
-            if me is not None:
+            if me is not None and now - me.t <= 0.3:   # (the World keeps a lost robot's last fix for seconds)
                 reach = self.f.robot_radius + self.f.ball_radius + 0.12
                 s["near"] = s["near"] or math.hypot(me.pose.x - b.x, me.pose.y - b.y) <= reach
             ok = self.on_target(b)[0]
@@ -1000,9 +1000,9 @@ class App:
                 want, dbg, src = self._decide(r, world, now)
                 if src == "brain":
                     cmd = want
-                elif src == "hard":
+                elif src == "hard":   # emergency (_decide): zero at once
                     cmd = Cmd.stop(want.tag)
-                else:   # every app-made command gets the brain's clamp + rate limit
+                else:   # every app-made command, ordinary stops included, gets the brain's clamp + rate limit
                     cmd = shape(want, self.prev.get(r.id, Cmd()), dt, self._with_back_cap(r.id, self.params))
                 thr = self._tilt_throttle(r.id, lstat, now)
                 if thr.active and (cmd.vx or cmd.vy):
@@ -1097,14 +1097,20 @@ class App:
 
     def _link_watch(self, lstat: dict, now: float) -> None:
         """Link on: a robot without a recent ack is "no link" (hard zero). On the drop and on the return its brain
-        and ramp restart from zero; the return holds zero LINK_BACK_HOLD_S. Healthy links: no effect."""
+        and ramp restart from zero; the return holds zero LINK_BACK_HOLD_S. Shorter gaps: once the robot's bridge
+        must be publishing zero (link status "zeroed": no ack for longer than the packet ttl, or a bridge hold), the
+        ramp memory follows it to zero, so the next command ramps up from standstill instead of stepping back to the
+        old speed (bridge ttl 0.25 s < CONNECTED_AGE_S 1 s). Healthy links: no effect."""
         if self.link is None:
             if self.link_lost or self.link_back:
                 self.link_lost.clear()
                 self.link_back.clear()
             return
         for r in self.active:
-            up = bool((lstat.get(r.id) or {}).get("connected"))
+            st = lstat.get(r.id) or {}
+            if st.get("zeroed"):
+                self._restart_from_zero(r.id, "robot_zero", forget=False)
+            up = bool(st.get("connected"))
             if not up and r.id not in self.link_lost:
                 self.link_lost.add(r.id)
                 self.link_back.pop(r.id, None)
@@ -1129,15 +1135,19 @@ class App:
             self.link_back.pop(rid, None)
         return None
 
-    def _restart_from_zero(self, rid: str, tag: str) -> None:
-        """Forget motion for rid: the app's ramp memory and every brain that may drive it start from zero."""
+    def _restart_from_zero(self, rid: str, tag: str, forget: bool = True) -> None:
+        """rid is at zero: the app's ramp memory and every brain that may drive it start from zero (forget: the
+        brains also drop their plan and pose history, for a link drop / return)."""
         self.prev[rid] = Cmd.stop(tag)
         brains = [self.brains.get(rid)]
         if self.auto_brain is not None and rid == (self.test or {}).get("robot"):
             brains.append(self.auto_brain)
         for b in filter(None, brains):
-            b.reset()
-            b.out = Cmd.stop(tag)
+            if forget:
+                b.reset()
+                b.out = Cmd.stop(tag)
+            else:
+                b.sent(Cmd.stop(tag))   # (also marks the last command as not executed, for its pose prediction)
 
     def _latch(self, rid: str, by: str, confirmed: bool, reason: str = "", t: float | None = None) -> None:
         """E-stop latch for one robot. Caller holds the lock (or is the loop)."""
@@ -1243,15 +1253,23 @@ class App:
                 return
 
     def _decide(self, r: RobotCfg, world: World | None, now: float) -> tuple[Cmd, dict, str]:
-        """(want, debug, src): src "brain" = already shaped by the brain, "hard" = immediate
-        zero, "app" = app-made command that goes through brain.shape."""
+        """(want, debug, src): src "brain" = already shaped by the brain, "hard" = immediate zero, "app" = app-made
+        command that goes through brain.shape.
+        Stops come in two kinds, decided here and nowhere else:
+        - EMERGENCY, zero at once ("hard"): the robot is halted (E-STOP, IMU bad, mux lost, rejoining) or out of
+          reach (no link, link-back hold). The operator's STOP (Space) and E-STOP press also reset the ramp memory
+          (App.stop / App.estop), and so does a link drop or a bridge that zeroed on its own (_link_watch), so what
+          follows starts from zero. The tilt throttle (zero translation at once) is the one other instant cut.
+        - ORDINARY, everything else (full time / test end -> idle, countdown, goal, restart, pause (P), benched,
+          warm-up / autoplay holds, camera stale, brain error, teleop release, brain stops): an "app" zero that
+          brain.shape ramps down at decel_vx / decel_wz like any speed change (Nov 30: speed steps tipped robots)."""
         mode, test = self.mode, self.test or {}
-        idle = (Cmd.stop("idle"), {"role": "idle", "phase": mode, "target": None}, "hard")
+        idle = (Cmd.stop("idle"), {"role": "idle", "phase": mode, "target": None}, "app")
+        halt = self.halted(r.id)
+        if halt:   # first, in every mode (an IMU fault while an ended run ramps down still cuts at once)
+            return Cmd.stop(halt), {"role": "idle", "phase": halt, "target": None}, "hard"
         if mode in ("idle", "sim_eval"):
             return idle
-        halt = self.halted(r.id)
-        if halt:
-            return Cmd.stop(halt), {"role": "idle", "phase": halt, "target": None}, "hard"
         if mode in ONE_ROBOT_TESTS and r.id != test.get("robot"):
             return idle
         gate = self._link_gate(r.id, now)
@@ -1265,12 +1283,12 @@ class App:
                 self._pipeline_cmd(test, True, now)   # phase bookkeeping only; the stop below is what goes out
             return Cmd.stop(gate), {"role": "idle", "phase": gate, "target": None}, "hard"
         if mode in ("play", "match") and r.id not in self.playing:
-            return Cmd.stop("benched"), {"role": "idle", "phase": "benched", "target": None}, "hard"
+            return Cmd.stop("benched"), {"role": "idle", "phase": "benched", "target": None}, "app"
         flow_goto = flow_role = flow_app = None
         if mode == "match" and test.get("flow") and self.flow:
             kind, arg = self.flow.command(r.id)
             if kind == "stop":
-                return Cmd.stop(arg), {"role": "idle", "phase": arg, "target": None}, "hard"
+                return Cmd.stop(arg), {"role": "idle", "phase": arg, "target": None}, "app"
             if kind == "app":
                 flow_app = arg
             else:
@@ -1280,7 +1298,7 @@ class App:
                 return idle
             kind, arg = self.warm.want.get(r.id, ("stop", "warmup"))
             if kind == "stop":
-                return Cmd.stop(arg), {"role": "warmup", "phase": arg, "target": None}, "hard"
+                return Cmd.stop(arg), {"role": "warmup", "phase": arg, "target": None}, "app"
             flow_goto, flow_app = (arg, None) if kind == "goto" else (None, arg)
         if mode == "drive":
             vx, vy, wz, t = self.teleop.get(r.id, (0, 0, 0, 0))
@@ -1301,7 +1319,7 @@ class App:
         if mode == "autoplay" and self.auto:
             kind, arg = self.auto.want
             if kind == "stop":
-                return Cmd.stop(arg), {"role": "idle", "phase": arg, "target": None}, "hard"
+                return Cmd.stop(arg), {"role": "idle", "phase": arg, "target": None}, "app"
             if kind == "app":
                 return arg, {"role": "autoplay", "phase": "backoff", "target": None}, "app"
             if kind == "goto":
@@ -1331,7 +1349,7 @@ class App:
             cmd, dbg = self._brain(r.id).decide(world, params)
         except Exception as e:  # noqa: BLE001 - a brain bug must not move the robot
             self._throttled(f"brain-{r.id}", f"brain error {r.id}: {type(e).__name__}: {e}")
-            return Cmd.stop("brain_error"), {"role": "idle", "phase": "brain error", "target": None}, "hard"
+            return Cmd.stop("brain_error"), {"role": "idle", "phase": "brain error", "target": None}, "app"
         dbg = clean(dbg or {})
         if mode == "goto":
             test["done_since"] = (test.get("done_since") or now) if dbg.get("done") else None
@@ -1402,7 +1420,7 @@ class App:
         dbg["phase"] = ph
         if not fresh and ph != "mute" and ph != "settle":
             test.setdefault("abort", "lost_tag")
-            return Cmd.stop("stale"), dbg, "hard"
+            return Cmd.stop("stale"), dbg, "app"
         return want, dbg, "app"
 
     # ---- test bookkeeping --------------------------------------------------------
@@ -1831,9 +1849,7 @@ class App:
                 self.say(f"GOAL {team}  ({f.score['blue']}-{f.score['red']})", team=team, clock=f.clock)
                 self.ticker.add(None, team, f"GOAL! {team.capitalize()} scores  {f.score['blue']}-{f.score['red']}", "goal")
             elif ev == "play":
-                for b in self.brains.values():
-                    b.reset()
-                self.coach.reset()
+                self._reset_brains()
                 self.ticker.clear()
             elif ev == "pause_timeout":   # nobody resumed: end it like End match (never moves a robot)
                 why = f"ended after {self._pause_end_words()} pause"
@@ -1877,7 +1893,7 @@ class App:
         for rid in (f.cfg if f else ()):
             why = self.out_of_play(rid)
             o = world.robots.get(rid) if world else None
-            if o is not None:   # the eye drops a robot after 1 s: keep its last sighting here
+            if o is not None:   # the eye drops a robot after eye.KEEP_ROBOT_S: keep its last sighting here
                 self._seen_t[rid] = max(self._seen_t.get(rid, -math.inf), o.t)
             if not why and now - max(self._seen_t.get(rid, -math.inf), f.t_phase) > KICKOFF_ABSENT_S:
                 why = "not seen"
@@ -1886,6 +1902,7 @@ class App:
         return out
 
     def _reset_brains(self) -> None:
+        """Fresh brain memory (roles, latches, Coach); each brain's ramp starts from what last went out."""
         for rid, b in self.brains.items():
             b.reset()
             b.out = self.prev.get(rid, Cmd())
@@ -1978,9 +1995,7 @@ class App:
         self.test = {"name": name, "robot": robot, "t0": time.monotonic(), **extra}
         self._shots = None
         self.mode = name
-        for b in self.brains.values():  # fresh role/latch memory for every run
-            b.reset()
-        self.coach.reset()
+        self._reset_brains()   # fresh role/latch memory for every run; the ramp goes on from what went out
         lstat = self.link_status()
         meta = {"test": name, "robot": robot, "source": self.source, "impl": self.impl_note,
                 "field": asdict(self.field), "field_source": self.field_source,
@@ -2029,9 +2044,8 @@ class App:
             if self.sim.netted:       # a ball left lying in the net would stay frozen: back to kickoff
                 self._reset_sim("kickoff")
         self.teleop.clear()
-        if self.link:
-            self.link.stop_all()
-        self.prev.clear()
+        # An ended run is an ordinary stop: idle zeros ramp down from what went out (_decide). The emergency callers
+        # (stop, estop, a loop error) send their zero burst and reset the ramp memory themselves.
         if not t:
             return
         m = metrics.summary(time.monotonic(), self.loop_stats["overruns"], self.link_status()) if metrics else None

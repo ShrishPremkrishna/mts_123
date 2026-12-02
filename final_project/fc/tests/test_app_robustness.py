@@ -605,10 +605,11 @@ class _AckLink:
     """Link stand-in for a sim App: only its status matters (sim never sends). connected toggles the link."""
 
     def __init__(self):
-        self.up = True
+        self.up, self.gap = True, False   # gap: acks late past the bridge ttl, but still "connected"
 
     def status(self):
-        return {rid: {"connected": self.up, "ack_age": 0.02 if self.up else 3.0, "imu": {"level": "ok"}, "mux_ok": True}
+        return {rid: {"connected": self.up, "ack_age": 0.02 if self.up and not self.gap else 0.5 if self.up else 3.0,
+                      "zeroed": self.gap or not self.up, "imu": {"level": "ok"}, "mux_ok": True}
                 for rid in ("blue", "red")}
 
     def drain_acks(self):
@@ -681,3 +682,73 @@ def test_close_mid_run_finishes_summary_and_video(running):
     cap = cv2.VideoCapture(str(run_dir / "overhead.mp4"))
     assert cap.isOpened() and cap.read()[0]
     cap.release()
+
+
+# ---- Dec 1 review: short link gaps, ordinary vs emergency stops ---------------------------------------------------
+def _drive(app, seconds, robot="blue"):
+    out, end = [], time.monotonic() + seconds
+    while time.monotonic() < end:
+        app.tick(1 / 30)
+        out.append(app.cmds[robot])
+        time.sleep(1 / 60)
+    return out
+
+
+def _moving(app, v=0.2):
+    end = time.monotonic() + 5
+    while app.cmds.get("blue") is None or app.cmds["blue"].vx < v:
+        assert time.monotonic() < end, "the brain never drove blue"
+        _drive(app, 1 / 30)
+    return app.cmds["blue"].vx
+
+
+def test_short_link_gap_ramps_from_zero_like_the_robot(tmp_path):
+    """The bridge zeroes after its 0.25 s ttl, "no link" only after 1 s: a 0.5 s ack gap used to step the walker
+    0 -> full speed on the next packet. While the link reports the robot zeroed, the ramp memory follows it to zero
+    (no brain reset, no link-back hold), so the commands after the gap ramp up from standstill."""
+    app = App("sim", runs_root=tmp_path / "runs", presets_dir=tmp_path / "presets")
+    link = app.link = _AckLink()
+    app.link_status = link.status
+    try:
+        with app.lock:
+            assert app._start_test({"test": "push_ball", "robot": "blue"})["ok"]
+        _moving(app)
+        role = app.brains["blue"].role
+        link.gap = True
+        gap = _drive(app, 0.5)   # every command one ramp step from zero (the brain's dt, ~0.03-0.06 s here)
+        assert all(abs(c.vx) <= 0.1 and abs(c.wz) <= 0.3 for c in gap), gap[:3]
+        link.gap = False
+        after = _drive(app, 0.1)
+        assert abs(after[0].vx) <= 0.15 and abs(after[0].wz) <= 0.4, after[:3]    # from zero, not the old speed
+        assert app.mode == "push_ball" and app.brains["blue"].role == role and "blue" not in app.link_lost
+        assert not any("NO LINK" in e["msg"] for e in app.events)
+    finally:
+        app.close()
+
+
+def test_ordinary_stops_ramp_down_and_the_operator_stop_is_instant(tmp_path):
+    """A run ending by itself (full time, goal reached, ...) is an ordinary stop: idle zeros ramp down at decel from
+    what went out. Space (App.stop) is an emergency: zero on the next tick."""
+    app = App("sim", runs_root=tmp_path / "runs", presets_dir=tmp_path / "presets")
+    try:
+        app.params.update(decel_vx=1.2)
+        with app.lock:
+            assert app._start_test({"test": "push_ball", "robot": "blue"})["ok"]
+        v0 = _moving(app)
+        with app.lock:
+            app._finish("done")
+        down = _drive(app, 1.0)
+        assert app.mode == "idle" and (down[-1].vx, down[-1].vy, down[-1].wz) == (0, 0, 0) and down[-1].tag == "idle"
+        seq = [v0] + [c.vx for c in down]
+        assert 0.0 < down[0].vx < v0 and all(a - b <= 1.2 / 30 + 1e-6 for a, b in zip(seq, seq[1:]))   # ramped
+    finally:
+        app.close()
+    app = App("sim", runs_root=tmp_path / "runs2", presets_dir=tmp_path / "presets")
+    try:
+        with app.lock:
+            assert app._start_test({"test": "push_ball", "robot": "blue"})["ok"]
+        _moving(app)
+        app.stop()
+        assert _drive(app, 1 / 30)[0] == fcapp.Cmd.stop("idle")                          # Space: zero at once
+    finally:
+        app.close()

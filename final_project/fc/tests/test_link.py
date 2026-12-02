@@ -335,3 +335,26 @@ def test_ack_gz_yaw_rate_samples(key_file):
         assert link.status()["blue"]["acks"] == 6 and "gz" not in link.status()["blue"]["extra"]
     finally:
         link.close()
+
+
+def test_zeroed_when_the_bridge_ttl_must_have_run_out_or_it_holds(key_file):
+    """The bridge zeroes after the packet ttl without packets (0.25 s), long before "no link" (CONNECTED_AGE_S 1 s):
+    status "zeroed" says the walker is getting zero, so the app ramps the next command from zero (App._link_watch)."""
+    from fc.link import CONNECTED_AGE_S, ZERO_MARGIN_S, packet_ttl
+    params = {"ttl_s": 0.25}
+    link = Link([RobotCfg("blue", "blue", 10, "", "stock")], params, port=9, resolve=lambda h: None, key_file=key_file)
+    try:
+        st = link._st["blue"]
+        assert link.status()["blue"]["zeroed"]                          # never acked
+        limit = packet_ttl(params) + ZERO_MARGIN_S
+        assert limit < CONNECTED_AGE_S
+        for age, zeroed in ((0.03, False), (limit - 0.05, False), (limit + 0.05, True), (0.8, True)):
+            st["last_ack_t"] = time.monotonic() - age
+            s = link.status()["blue"]
+            assert s["zeroed"] == zeroed and s["connected"], (age, s["zeroed"])
+        st["last_ack_t"], st["extra"] = time.monotonic(), {"hold": "imu_stall"}   # fresh ack, but the bridge holds
+        assert link.status()["blue"]["zeroed"]
+        st["extra"] = {"hold": None}
+        assert not link.status()["blue"]["zeroed"]
+    finally:
+        link.close()

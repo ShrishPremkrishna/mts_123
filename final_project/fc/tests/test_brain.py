@@ -94,14 +94,21 @@ def test_wrong_side_routes_around_with_clearance():
 
 def test_stale_pose_stops():
     b = Brain(BLUE, F)
-    run(b, lambda t: world(t, (-0.3, 0.0, 0.0)), 30)
-    # vs a human the robot keeps going on its dead-reckoned pose up to occl_pose_s; with a Coach task to pose_stale_s
-    cmd, dbg = b.decide(world(2.0, (-0.3, 0.0, 0.0), me_t=2.0 - P["occl_pose_s"] - 0.05), P)
-    assert cmd == Cmd.stop("pose_stale") and dbg["role"] == "idle"
-    cmd, dbg = Brain(BLUE, F).decide(world(2.0, (-0.3, 0.0, 0.0), me_t=2.0 - P["pose_stale_s"] - 0.05), {**P, **TASK})
-    assert cmd == Cmd.stop("pose_stale")
-    cmd, dbg = b.decide(World(2.1, Ball(0, 0, t=2.1), {}), P)  # robot missing entirely
+    v0 = run(b, lambda t: world(t, (-0.3, 0.0, 0.0)), 30)[-1][0].vx
+    assert v0 > 0.1
+    # vs a human the robot keeps going on its dead-reckoned pose up to occl_pose_s; with a Coach task to pose_stale_s.
+    # A lost tag is an ordinary stop: it ramps down at decel (no new turn), never steps to zero
+    t0 = 2.0
+    cmd, dbg = b.decide(world(t0, (-0.3, 0.0, 0.0), me_t=t0 - P["occl_pose_s"] - 0.05), P)
+    assert cmd.tag == "pose_stale" and dbg["role"] == "idle" and dbg["phase"] == "pose_stale"
+    assert 0.0 < cmd.vx < v0 and cmd.wz == 0.0
+    for i in range(1, 40):
+        cmd, _ = b.decide(world(t0 + i / 30, (-0.3, 0.0, 0.0), me_t=t0 - P["occl_pose_s"] - 0.05), P)
     assert (cmd.vx, cmd.vy, cmd.wz) == (0.0, 0.0, 0.0)
+    cmd, dbg = Brain(BLUE, F).decide(world(2.0, (-0.3, 0.0, 0.0), me_t=2.0 - P["pose_stale_s"] - 0.05), {**P, **TASK})
+    assert cmd == Cmd.stop("pose_stale")   # (standing still: zero at once)
+    cmd, dbg = b.decide(World(t0 + 2.0, Ball(0, 0, t=t0 + 2.0), {}), P)  # robot missing entirely
+    assert (cmd.vx, cmd.vy, cmd.wz) == (0.0, 0.0, 0.0) and dbg["phase"] == "pose_stale"
 
 
 def test_ball_lost_holds_still():
@@ -171,13 +178,15 @@ def test_opponent_repulsion_steers_away():
     assert rx < 0  # pushed away from an opponent ahead
 
 
-def test_shape_rate_limits_and_stops_at_once():
+def test_shape_rate_limits_and_ramps_stops():
     q = {**P, "accel_vx": 0.6, "accel_wz": 2.0, "max_vx": 0.3}
     c = shape(Cmd(1.0, 0.0, 1.0, "go"), Cmd(), 0.1, q)
     assert abs(c.vx - 0.06) < 1e-9 and abs(c.wz - 0.2) < 1e-9 and c.tag == "go"
     c = shape(Cmd(1.0, 0.0, 0.0), Cmd(0.29, 0.0, 0.0), 1.0, q)
     assert abs(c.vx - 0.3) < 1e-9  # clamped to max_vx
-    assert shape(Cmd.stop("stale"), Cmd(0.3, 0.1, 0.8), 1 / 30, q) == Cmd.stop("stale")
+    c = shape(Cmd.stop("stale"), Cmd(0.3, 0.1, 0.8), 1 / 30, q)   # a stop ramps like any speed change
+    assert c.tag == "stale" and abs(c.vx - (0.3 - 0.6 / 30)) < 1e-9 and abs(c.wz - (0.8 - 2.0 / 30)) < 1e-9
+    assert shape(Cmd.stop(), Cmd(), 1 / 30, q) == Cmd.stop()        # standing still: stays zero
     assert shape(Cmd(0.2, 0, 0), Cmd(), 0.1, {}).vx > 0  # missing keys fall back to DEFAULTS
     assert abs(shape(Cmd(-1.0, 0, 0), Cmd(-0.29, 0, 0), 1.0, {**q, "max_vx": 1.0}).vx + TUNE["max_vx_back"]) < 1e-9
 
@@ -724,6 +733,49 @@ def test_coach_one_robot_goes_for_the_ball_the_other_shadows_goal_side():
     assert on_line and abs(J[0] - (WF.length / 2 - COACH["goalie_dist"])) < 1e-6
 
 
+def test_an_occluded_robot_stays_in_the_coach_plan_but_never_attacks():
+    """Keeper's tag hidden under the goal frame (its brain stopped): the Coach keeps the 1v1 plan with it as the
+    other player (the attacker keeps its task, blind-goal hold included), but only a robot that sees itself plays the
+    ball, even from the keeper's own possession. Unseen for opp_keep_s: off the field, no Coach."""
+    c = Coach({"blue": Brain(BLUE, WF), "red": Brain(RED, WF)}, WF)
+
+    def w(t, red_t, red=(0.40, 0.0, math.pi)):
+        return World(t, Ball(0.18, 0.0, 0.0, 0.0, t), {"blue": RobotObs("blue", Pose(-0.9, 0.3, 0.0), t),
+                                                        "red": RobotObs("red", Pose(*red), red_t)})
+    t = 0.0
+    for _ in range(20):                                # red right on the ball: red owns it and attacks
+        out = c.update(w(t, t, (0.18 + 0.30, 0.0, math.pi)), P)
+        t += 1 / 30
+    assert c.poss == "red" and out["red"]["coach_task"] == "attack"
+    lost = t - 0.1                                     # red's tag hidden from here on
+    for _ in range(45):                                # 1.5 s: past pose_stale_s (its brain has stopped)
+        out = c.update(w(t, lost, (0.18 + 0.30, 0.0, math.pi)), P)
+        t += 1 / 30
+    assert set(out) == {"blue", "red"} and out["blue"]["coach_task"] == "attack" and out["red"]["coach_task"] == "defend"
+    assert c.poss != "red"
+    assert c.update(w(lost + P["opp_keep_s"] + 0.1, lost), P) == {}   # gone: each brain alone
+
+
+def test_eye_carries_a_lost_robot_as_long_as_its_longest_consumer():
+    from fc import eye
+    assert eye.KEEP_ROBOT_S >= max(TUNE["opp_keep_s"], TUNE["pose_stale_s"], TUNE["occl_pose_s"])
+
+
+def test_goto_walks_keep_the_fence_and_robot_guards():
+    """Kickoff / warm-up / celebrate walks use goto: the same guards as play (Dec 1 review: goto returned first)."""
+    goto = {**P, "role_mode": "goto", "max_vx": 0.35, "goto_x": 0.6, "goto_y": 0.0}
+    res = run(Brain(BLUE, WF), lambda t: World(t, None, {"blue": RobotObs("blue", Pose(-0.6, 0.0, 0.0), t)}), 30, goto)
+    assert abs(res[-1][0].vx - 0.35) < 1e-9 and "fence" not in res[-1][1]   # nothing in the way: the walk speed
+    b, calls = Brain(BLUE, WF), []
+    b._opp_guard = lambda pose, w, others, p, vel=None: calls.append(len(others)) or Cmd(0.0, w.vy, w.wz, w.tag)
+    res = run(b, lambda t: world(t, (-0.6, 0.0, 0.0), ball=None, other=(-0.15, 0.0, math.pi)), 5, goto)
+    assert calls == [1] * 5 and all(c.vx == 0.0 for c, _ in res)   # the robot guard has the last word
+    hw = WF.width / 2   # walking at the side fence (target beyond it), from inside the margin: braked to a crawl
+    res = run(Brain(BLUE, WF), lambda t: World(t, None, {"blue": RobotObs("blue", Pose(0.0, hw - 0.19, math.pi / 2), t)}),
+              30, {**goto, "goto_x": 0.0, "goto_y": hw + 0.5})
+    assert res[-1][1].get("fence") == 1 and all(c.vx < 0.05 for c, _ in res)
+
+
 def test_coach_shadow_jockeys_facing_the_ball_and_reports_debug():
     b = Brain(RED, WF)
     q = {**COACH, "coach_task": "defend", "coach_why": "goal-side", "coach_adv": -0.8, "coach_poss": "blue"}
@@ -778,8 +830,8 @@ def test_blind_walk_stops_after_blind_max_m_in_every_mode():
             q = {**P, **extra, "max_vx": 1.5}
             cmd, dbg = b.decide(world(2.0, (-1.0, 0.0, 0.0), ball=(0.6, 0.0), me_t=1.1), q)
             assert (dbg["phase"] == "pose_stale") == stops, (extra, v, dbg)
-            if stops:
-                assert cmd == Cmd.stop("pose_stale") and dbg["blind"] == 1
+            if stops:   # ramped down (an ordinary stop), not stepped to zero
+                assert cmd.tag == "pose_stale" and 0.0 < cmd.vx < v and dbg["blind"] == 1
                 _, dbg = b.decide(world(2.05, (-1.0, 0.0, 0.0), ball=(0.6, 0.0), me_t=1.1), q)
                 assert dbg["phase"] == "pose_stale"          # the same old fix: stays stopped
                 _, dbg = b.decide(world(2.1, (0.2, 0.0, 0.0), ball=(0.6, 0.0)), q)
@@ -804,7 +856,7 @@ def test_opp_guard_runs_without_a_coach_task_and_sees_closing_speed():
     poses, vels = m._movers(World(0.1, None, {"red": RobotObs("red", Pose(0.05, 0.0, 0.0), 0.1)}), 0.1, P)
     assert 0.1 < vels[0][0] < 0.5 and abs(poses[0].x - 0.05) < 1e-9
     poses, _ = m._movers(World(2.5, None, {"red": RobotObs("red", Pose(0.05, 0.0, 0.0), 0.1)}), 2.5, P)
-    assert len(poses) == 1 and poses[0].x > 0.05      # lost for 2.4 s (> other_stale_s): still guarded
+    assert len(poses) == 1 and poses[0].x > 0.05      # lost for 2.4 s (> pose_stale_s): still guarded
     assert m._movers(World(5.0, None, {"red": RobotObs("red", Pose(0.05, 0.0, 0.0), 0.1)}), 5.0, P)[0] == []
 
 
@@ -883,9 +935,10 @@ def test_shape_reversals_pass_zero_at_the_decel_rate():
     seq = _shaped(q, Cmd(0, 0, 1.2), [Cmd(0, 0, -1.2)] * 60)
     assert all(abs(b.wz - a.wz) <= q["decel_wz"] * dt + 1e-9 for a, b in zip(seq, seq[1:]))
     assert sum(c.wz > 0 for c in seq) >= int(1.2 / q["decel_wz"] / dt) - 1
-    # a brain-made zero ramps (ramp_stop); the app's stop still passes at once
-    assert abs(shape(Cmd(0, 0, 0), Cmd(0.8, 0, 0.3), dt, q, ramp_stop=True).vx - (0.8 - q["decel_vx"] * dt)) < 1e-9
-    assert shape(Cmd.stop("stale"), Cmd(0.8, 0, 0.3), dt, q) == Cmd.stop("stale")
+    # every zero ramps at decel (only the app's emergency stops bypass shape)
+    assert abs(shape(Cmd(0, 0, 0), Cmd(0.8, 0, 0.3), dt, q).vx - (0.8 - q["decel_vx"] * dt)) < 1e-9
+    seq = _shaped(q, Cmd(0.8, 0, 0.3), [Cmd.stop("stale")] * 30)
+    assert seq[-1] == Cmd.stop("stale") and all(a.vx - b.vx <= q["decel_vx"] * dt + 1e-9 for a, b in zip(seq, seq[1:]))
 
 
 def test_stale_pose_decays_the_turn_and_never_speeds_up():
