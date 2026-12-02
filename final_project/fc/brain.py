@@ -1432,12 +1432,15 @@ class Brain:
         return self._clamp_field(W, p)
 
     def _unstick(self, pose: Pose, want: Cmd, dbg: dict, t: float, p: dict):
-        """Walking forward but not moving for stuck_s (pinned ball, wall, opponent) -> back off briefly."""
+        """Walking forward but not moving for stuck_s (pinned ball, wall, opponent) -> back off briefly. "Walking"
+        is the command we actually SENT (self.out, after the goal hold, pacing and guards), not the wish: a robot
+        the fence or robot guard holds at zero is waiting, not stuck (judged on the wish it backed off 1 s and came
+        back every ~3.5 s, ~17 useless vx flips per minute)."""
         if t < self.unstick_until:
             dbg["phase"] = "unstick"
             return Cmd(-p["unstick_vx"], 0.0, 0.0, "unstick"), dbg
         ref = self.stuck_ref
-        if abs(want.vx) < 0.08 or ref is None or math.hypot(pose.x - ref[1], pose.y - ref[2]) > p["stuck_dist"]:
+        if self.out.vx < 0.08 or ref is None or math.hypot(pose.x - ref[1], pose.y - ref[2]) > p["stuck_dist"]:
             self.stuck_ref = (t, pose.x, pose.y)
         elif t - ref[0] > p["stuck_s"]:
             self.unstick_until, self.stuck_ref = t + p["unstick_s"], None
