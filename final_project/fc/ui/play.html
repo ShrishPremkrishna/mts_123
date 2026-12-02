@@ -144,7 +144,9 @@
     const b = e.target.closest && e.target.closest("[data-safety]");
     if (!b) return;
     b.blur();
-    if (b.dataset.safety === "stop") send("Space", { action: "stop" }); else send("Esc", { action: "estop", robot: null });
+    if (b.dataset.safety === "stop") { send("Space", { action: "stop" }); return; }
+    send("Esc", { action: "estop", robot: null });
+    for (const d of document.querySelectorAll("dialog[open]")) d.close("no");   // like Esc: also cancels a question
   }, true);
 })();
 </script>

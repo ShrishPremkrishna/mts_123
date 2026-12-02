@@ -256,6 +256,8 @@ def pick_ssh_host(candidates: list[str], probe=ssh_port_open, wait_s: float = SS
 
 BATTERY_LOW_PCT = 25   # Ready asks to swap the battery below this (last reading: on demand or App._battery_watch)
 BATTERY_POLL_S = 90.0  # background fcctl battery per robot at most this often, idle only (App._battery_watch)
+BATTERY_POLL_PHASES = ("off", "homed")   # ...and only in these phases: never with the walker up (ready, standing, busy)
+BATTERY_WAIT_S = 6.0   # a walker-starting robot op waits at most this long for a background battery read on its robot
 FIELD_SIZE_M = ((1.0, 10.0), (0.8, 8.0))   # field length / width limits (corner-tag centres), as _sync_field
 
 
@@ -913,6 +915,7 @@ class App:
         self.robot_phase: dict[str, str] = {}
         self.battery: dict[str, dict] = {}       # last fcctl battery per robot: {ok, pct, volts, wall_power, error, t}
         self._batt_t: dict[str, float] = {}      # _battery_watch: last background read per robot (monotonic)
+        self._batt_reading: dict[str, threading.Event] = {}   # _battery_watch: set when that robot's read ends
         self._dry_phase: dict[str, str] = {}     # --dry-run-ops: the pretend robots' fcctl phase
         self._op_seq = 0                            # robot op counter (ops[rid].seq)
         self.robot_phase_t: dict[str, float] = {}   # monotonic time each phase was reported (setup needs a fresh one)
@@ -2734,6 +2737,14 @@ class App:
         self.ops[rid] = state
         self.say(f"robot {rid}: {op}" + (" (dry run)" if self.dry_run_ops else ""), cmd=state["cmd"])
         target = self._run_stream if op in ("ready", "getup", "down") else self._run_op
+        reading = self._batt_reading.get(rid) if op in ("start", *REARM_OPS) else None
+        if reading is not None and not reading.is_set():
+            # A background battery read (ADC on the IMU's I2C bus) is in flight on this robot: let it finish before the
+            # walker starts. Bounded: past BATTERY_WAIT_S the op goes anyway. An overlap is no hazard (a read only
+            # shares the bus); the wait keeps the two apart in the common case and never holds the op for long.
+            def target(rid, state, cmd, timeout, go=target, reading=reading):
+                reading.wait(BATTERY_WAIT_S)
+                go(rid, state, cmd, timeout)
         threading.Thread(target=target, args=(rid, state, cmd, timeout), daemon=True).start()
         return {"ok": True, "cmd": state["cmd"], "seq": state["seq"]}
 
@@ -2972,26 +2983,31 @@ class App:
         """Keep each card's Battery line current without a press: a background fcctl battery every BATTERY_POLL_S per
         robot, only when a manual Battery is allowed (camera, idle: the ADC shares the IMU's I2C bus, so never while a
         robot walks) and nothing else is going on: no test / match / warm-up, no op or background status on that robot,
-        and its phase known (it answered a status: no ssh into a robot that is off). Out of the op slot, like
-        _status_watch, so it never blocks a button; a failed read keeps the last good one."""
+        and its phase off or homed (BATTERY_POLL_PHASES: it answered a status, and its walker is not up on the IMU).
+        Out of the op slot, like _status_watch, so it never blocks a button; a failed read keeps the last good one.
+        A robot op that can start the walker (Home / Ready / Re-arm / Get up) waits for this read first (robot_op).
+        A match or test needs robots in phase ready, which this never reads, so it needs no wait."""
         if self.source != "camera" or self.dry_run_ops:
             return
         with self.lock:
             if self.mode != "idle" or self.test is not None or self.flow is not None:
                 return
-            todo = [r for r in self.active if r.host and r.id not in self._watch_busy and self.robot_phase.get(r.id)
+            todo = [r for r in self.active if r.host and r.id not in self._watch_busy
+                    and self.robot_phase.get(r.id) in BATTERY_POLL_PHASES
                     and not (self.ops.get(r.id) or {}).get("running")
                     and now - max(self._batt_t.get(r.id, -math.inf), (self.battery.get(r.id) or {}).get("t", -math.inf))
                     >= BATTERY_POLL_S]
             for r in todo:
                 self._batt_t[r.id] = now
                 self._watch_busy.add(r.id)
+                self._batt_reading[r.id] = threading.Event()
         for r in todo:
-            def run(rid=r.id):
+            def run(rid=r.id, done=self._batt_reading[r.id]):
                 try:
                     self._refresh_battery(rid)
                 finally:
                     self._watch_busy.discard(rid)
+                    done.set()
             threading.Thread(target=run, daemon=True, name=f"fc-battery-{r.id}").start()
 
     def _refresh_battery(self, rid: str) -> None:

@@ -13,6 +13,7 @@ class Node_ { constructor(t) { this.nodeType = t; this.childNodes = []; this.par
   append(...ns) { for (const n of ns) { n.parentNode = this; this.childNodes.push(n); } }
   replaceChildren(...ns) { this.childNodes = []; this.append(...ns); }
   remove() { if (this.parentNode) this.parentNode.childNodes = this.parentNode.childNodes.filter((n) => n !== this); }
+  replaceWith(n) { const p = this.parentNode, i = p.childNodes.indexOf(this); n.remove(); p.childNodes[i] = n; n.parentNode = p; this.parentNode = null; }
   get textContent() { return this.nodeType === 3 ? this.nodeValue : this.childNodes.map((n) => n.textContent).join(""); }
   set textContent(v) { this.childNodes = [new Text_(v)]; } }
 class Text_ extends Node_ { constructor(v) { super(3); this.nodeValue = String(v); } }
@@ -22,16 +23,20 @@ class El extends Node_ {
   getAttribute(k) { return this.attrs.has(k) ? this.attrs.get(k) : null; }
   hasAttribute(k) { return this.attrs.has(k); }
   removeAttribute(k) { this.attrs.delete(k); }
-  addEventListener() {}
+  addEventListener(t, f) { ((this.__ls || (this.__ls = {}))[t] || (this.__ls[t] = [])).push(f); }
+  querySelector(sel) { for (const c of this.childNodes) { if (c.nodeType !== 1) continue;
+    if ((c.getAttribute("class") || "").split(" ").includes(sel.slice(1))) return c; const f = c.querySelector(sel); if (f) return f; } return null; }
   insertAdjacentHTML() {}
   focus() { doc.activeElement = this; }
   showModal() { this.open = true; }
-  close() { if (!this.open) return; this.open = false; setTimeout(() => this.onclose && this.onclose(), 0); }   // a browser fires "close" as a task
+  close() { if (!this.open) return; this.open = false;
+    setTimeout(() => { if (this.onclose) this.onclose(); for (const f of (this.__ls || {}).close || []) f(); }, 0); }   // a browser fires "close" as a task
   click() { this.__on.click.call(this, {}); }
   find(k) { if (this.getAttribute("data-k") === k) return this; for (const c of this.childNodes) { const f = c.find && c.find(k); if (f) return f; } return null; }
 }
 const doc = { activeElement: null, createElement: (t) => new El(t), createElementNS: (_, t) => new El(t),
-  createTextNode: (v) => new Text_(v), addEventListener() {} };
+  createTextNode: (v) => new Text_(v), createComment: () => new Node_(8), addEventListener() {},
+  querySelector: (sel) => doc.body.querySelector(sel) };
 doc.body = new El("body");
 globalThis.document = doc;
 globalThis.window = {};
@@ -67,6 +72,24 @@ assert.equal(dlg.open, true);
 dlg.find("yes").click();
 assert.equal(await p2, true, "the second question is answered by its own Yes");
 await new Promise((r) => setTimeout(r, 5));
+
+// the page's STOP ALL / E-STOP ALL pair rides into the open question (showModal makes the page inert) and goes back
+// to its place after: on an answer, and on a close from outside (Esc's E-STOP, closeDialog)
+const page = doc.createElement("div"), stops = doc.createElement("div");
+stops.setAttribute("class", "stopall"); page.append(doc.createElement("i"), stops, doc.createElement("b")); doc.body.append(page);
+p = kit.ask({ title: "Home BLUE", lines: ["On the stand?"], yes: "Home BLUE" });
+assert.equal(stops.parentNode, dlg, "stop pair inside the open question");
+dlg.find("no").click();
+assert.equal(await p, false);
+assert.equal(stops.parentNode, page); assert.equal(page.childNodes.indexOf(stops), 1, "back in its place");
+p = kit.ask({ title: "Home BLUE", lines: ["On the stand?"], yes: "Home BLUE" });
+assert.equal(stops.parentNode, dlg);
+kit.closeDialog();
+assert.equal(await p, false);
+await new Promise((r) => setTimeout(r, 5));
+assert.equal(stops.parentNode, page, "a close from outside puts it back too");
+assert.equal(page.childNodes.length, 3);
+page.remove();
 
 // B: a second question while one is open is NOT asked (false at once, with a toast); the open one keeps its target
 p = kit.ask({ title: "Ready RED", lines: ["On the floor?"], yes: "Ready RED" });
@@ -237,6 +260,15 @@ assert.equal(dlg.dataset.title, "Get up BLUE");
 dlg.find("yes").click();
 await press;
 assert.deepEqual(names(), ["robot.getup"], "G = Get up, not the card's Stack off");
+// ...and the card's More > Get up runs it the same way: one question, confirm + seen_t (the server refuses it without)
+sent.length = 0;
+const stopped = robotCard({ ...s2, avail: {}, battery: {}, play: { ...s2.play, flow: null } }, blue, ops2);
+stopped.find("getup").click();
+await wait(5);
+assert.equal(dlg.dataset.title, "Get up BLUE");
+dlg.find("yes").click();
+await wait(5);
+assert.deepEqual(sent.map((x) => [x.name, x.confirm, typeof x.seen_t]), [["robot.getup", true, "number"]]);
 s2.estop = {};
 
 // the card: exactly one big primary button when the state has one, none otherwise; E-stop always; More collapsed

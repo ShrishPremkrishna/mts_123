@@ -184,6 +184,7 @@ button { font:inherit; color:inherit; background:none; border:0; padding:0; curs
 /* dialog: one question, two answers. Cancel is focused; Esc never closes it (Esc is E-stop). */
 .dialog { border:0; padding:var(--s-6); max-width:32rem; border-radius:var(--r-panel); background:var(--c-raise); color:var(--c-ink);
   box-shadow:0 1.5rem 4rem rgb(0 0 0 / .7), inset 0 .25rem 0 var(--team, var(--c-volt)), inset 0 0 0 1px var(--c-stroke-2); }
+.dialog > .stopall { position:fixed; top:var(--s-4); right:var(--s-5); }   /* the page's stop pair, above the backdrop (kit ask) */
 .dialog::backdrop { background:rgb(0 0 0 / .65); backdrop-filter:blur(3px); }
 .dialog h3 { margin:0 0 var(--s-3); font:700 var(--t-6)/1 var(--f-display); letter-spacing:.03em; padding-top:.12em; }
 .dialog ul { margin:0 0 var(--s-5); padding:0; list-style:none; display:grid; gap:var(--s-2); color:var(--c-ink-2); font-weight:600; }

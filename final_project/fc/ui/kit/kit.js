@@ -106,6 +106,19 @@ export function createToast() {
 const dlg = h("dialog", { class: "dialog" }); document.body.append(dlg);
 dlg.addEventListener("cancel", (e) => e.preventDefault());       // Esc is E-stop, never "close dialog"
 export function closeDialog() { if (dlg.open) dlg.close("no"); }
+// showModal makes the rest of the page inert: the page's STOP ALL / E-STOP ALL pair (.stopall) moves into the open
+// question (same buttons, same click handler, pinned top right by ui.css) and back to its place when it closes.
+let stopsMark = null;
+function stopsIn() {
+  const st = document.querySelector(".stopall");
+  if (st && !stopsMark) { stopsMark = document.createComment("stopall"); st.replaceWith(stopsMark); }
+  return st;
+}
+function stopsBack() {
+  const st = dlg.querySelector(".stopall");
+  if (stopsMark && st) { stopsMark.replaceWith(st); stopsMark = null; }
+}
+dlg.addEventListener("close", () => { if (!dlg.open) stopsBack(); });
 // One question, one dialog: the primary (yes) button has the focus and Enter presses the focused button (yes; Tab to
 // Cancel and Enter says no); Cancel or Esc (which is also E-STOP) says no. A held Enter (key repeat) never confirms:
 // the press that opened it cannot answer it.
@@ -122,7 +135,7 @@ export function ask({ title, lines, yes, team, choices, focus }) {
   return new Promise((res) => {
     if (team) dlg.dataset.team = team; else delete dlg.dataset.team;
     dlg.dataset.title = title;
-    const done = (v) => { if (dlg.open) dlg.close(); res(v); };
+    const done = (v) => { stopsBack(); if (dlg.open) dlg.close(); res(v); };
     dlg.onclose = () => { if (!dlg.open) res(false); };   // "close" fires as a later task: by then a newer question may be open
     const opts = choices || [{ label: yes, value: true }];
     const gos = opts.map((c, i) => h("button", { class: "btn", type: "button", "data-tone": "go", "data-k": i ? `yes${i}` : "yes",
@@ -135,7 +148,8 @@ export function ask({ title, lines, yes, team, choices, focus }) {
       done(i >= 0 ? opts[i].value : e.target && e.target.getAttribute && e.target.getAttribute("data-k") === "no" ? false : opts[0].value);
     };
     const no = h("button", { class: "btn", type: "button", "data-k": "no", onclick: () => done(false) }, "Cancel");
-    dlg.replaceChildren(h("h3", null, title), h("ul", null, lines.map((l) => h("li", null, l))), h("div", { class: "acts" }, no, ...gos));
+    dlg.replaceChildren(h("h3", null, title), h("ul", null, lines.map((l) => h("li", null, l))), h("div", { class: "acts" }, no, ...gos),
+      ...[stopsIn()].filter(Boolean));
     dlg.showModal();
     (focus === "no" ? no : gos[0]).focus();
   });

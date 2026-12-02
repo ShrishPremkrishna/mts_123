@@ -77,3 +77,5 @@ def test_operator_text_names_no_gamepad():
     for p in [*(UI / "kit").glob("*.js"), UI / "home.html", UI / "play.html"]:
         lines = [ln for ln in p.read_text().splitlines() if "R3" in ln and not ln.lstrip().startswith("//")]
         assert not lines, f"{p.name}: {lines}"
+    ctl = (UI.parent / "ctl.py").read_text()      # fc.ctl's failure text too
+    assert not [ln for ln in ctl.splitlines() if "R3" in ln and "raise Fail" in ln]

@@ -787,7 +787,7 @@ def cmd_estop(c: Client, a) -> None:
         if not ok:
             bad.append(r)
     if bad:
-        raise Fail(f"E-STOP not confirmed by {', '.join(bad)}: USE R3")
+        raise Fail(f"E-STOP not confirmed by {', '.join(bad)}: E-STOP again, or lift and tilt it, or its power switch")
 
 
 def cmd_pi(c: Client, a) -> None:
@@ -966,7 +966,7 @@ def cmd_down(c: Client, a) -> None:
         say(f"DOWN {rid} (dry run: nothing ran)")
         return
     if op.get("rc") != 0:
-        raise Fail(f"DOWN FAILED {rid} (rc {op.get('rc')}): still standing? use R3 or support the robot: {op_error(op)}")
+        raise Fail(f"DOWN FAILED {rid} (rc {op.get('rc')}): still standing? hold the robot, then E-STOP: {op_error(op)}")
     last = (json_lines(op.get("out", "")) or [("", {})])[-1][1]
     say(f"DOWN {rid} · stack {last.get('stack') or ('kept' if a.keep_stack else 'stopped')}"
         + (f" · lowering ABORTED by E-STOP ({last['aborted']}): legs off, latched" if last.get("aborted") else ""))

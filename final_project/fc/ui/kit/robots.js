@@ -232,9 +232,11 @@ export function robotCard(s, r, ops, opt = {}) {
   if (real) autoCheck(s, r, ops);
   const p = su.primary, bat = real ? battery(s, r.id) : null;
   const more = (su.more || []).map((m) => {
-    const av = s.avail[m.op] || {}, off = av.enabled === false;
+    const av = s.avail[m.op] || {}, off = av.enabled === false, prm = (ops.get(m.op) || {}).params || {};
     return h("button", { class: "btn", type: "button", "data-k": m.k, "aria-disabled": String(off), title: off ? av.reason : m.ask || m.label,
       onclick: async () => {
+        // an op that wants the operator's Yes (confirm, seen_t: Get up, Home / Ready / Re-arm) goes the primary's way
+        if (prm.confirm || prm.seen_t) return setupPress(ops, r, m.k);
         if (m.ask && !await question(r, m)) return;
         ops.run(m.op, { robot: r.id, ...(m.args || {}) }, m.op === "estop" ? { confirmed: true, done: `${NAME(r.id)}: ${m.label}`, level: "bad" } : { confirmed: true });
       } }, m.label);

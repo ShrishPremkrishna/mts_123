@@ -324,6 +324,39 @@ def test_stop_never_refused_and_start_timeout(live_ops, monkeypatch):
     assert seen[0] == ("start", 180) and seen[1][0] == "stop"
 
 
+def test_walker_ops_wait_for_a_background_battery_read(live_ops, monkeypatch):
+    """Home / Ready / Re-arm / Get up start only after an in-flight background battery read on that robot ends
+    (bounded by BATTERY_WAIT_S); stop never waits."""
+    import threading
+    app, _ = live_ops
+    started = []
+    monkeypatch.setattr(app, "_run_op", lambda rid, state, cmd, timeout: started.append(state["op"]))
+    monkeypatch.setattr(app, "_run_stream", lambda rid, state, cmd, timeout: started.append(state["op"]))
+
+    def wait_for(n, limit=2.0):
+        t0 = time.monotonic()
+        while len(started) < n and time.monotonic() - t0 < limit:
+            time.sleep(0.01)
+
+    reading = app._batt_reading["blue"] = threading.Event()
+    assert app.robot_op({"robot": "blue", "op": "getup", "confirm": True})["ok"]
+    time.sleep(0.15)
+    assert started == []                                   # the read is still running: Get up waits
+    reading.set()
+    wait_for(1)
+    assert started == ["getup"]
+    app.ops.pop("blue")
+    app._batt_reading["blue"] = threading.Event()          # a read that never ends: the op goes after the bound
+    monkeypatch.setattr(fcapp, "BATTERY_WAIT_S", 0.05)
+    assert app.robot_op({"robot": "blue", "op": "start", "confirm": True})["ok"]
+    wait_for(2)
+    assert started == ["getup", "start"]
+    monkeypatch.setattr(fcapp, "BATTERY_WAIT_S", 60.0)
+    assert app.robot_op({"robot": "blue", "op": "stop"})["ok"]
+    wait_for(3, 0.5)
+    assert started[-1] == "stop"                           # stop never waits for a battery read
+
+
 def test_imu_test_options_quoted(live_ops):
     app, calls = live_ops
     assert app.robot_op({"robot": "blue", "op": "imu_test", "seconds": 600, "mode": "bno", "condition": "unpowered"})["ok"]

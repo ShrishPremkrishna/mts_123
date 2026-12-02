@@ -537,7 +537,8 @@ def test_field_size_refusals(size_app, app):
 
 def test_battery_is_read_by_itself_only_while_idle(tmp_path, monkeypatch):
     """_battery_watch: every BATTERY_POLL_S per robot, only when a manual Battery is allowed (idle) and nothing else
-    runs on it (no op, no background status), its phase known; never under a match / test."""
+    runs on it (no op, no background status), its phase off or homed (never with the walker up); never under a
+    match / test."""
     from fc import app as appmod
     a = App("sim", runs_root=tmp_path / "runs", presets_dir=tmp_path / "presets")
     try:
@@ -557,7 +558,12 @@ def test_battery_is_read_by_itself_only_while_idle(tmp_path, monkeypatch):
         assert watch(now) == []                                    # phases unknown: robots maybe off, no ssh
         a.robot_phase.update(blue="ready", red="homed")
         a.ops["red"] = {"op": "ready", "running": True}
-        assert watch(now) == ["blue"]                              # red busy with an op
+        assert watch(now) == []                                    # blue stands (walker on the IMU), red busy
+        for ph in ("standing", "busy", "down", "error"):
+            a.robot_phase["blue"] = ph
+            assert watch(now) == [], ph
+        a.robot_phase["blue"] = "off"
+        assert watch(now) == ["blue"]                              # stack off: read; red busy with an op
         assert watch(now + 10) == []                               # blue read 10 s ago
         a.ops["red"]["running"] = False
         assert watch(now + 10) == ["red"]
