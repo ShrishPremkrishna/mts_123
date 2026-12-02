@@ -24,5 +24,8 @@
   "celebrate_style": "spin",
   "celebrate_s": 2.0,
   "celebrate_wz": 1.8,
-  "celebrate_other": "walk"
+  "celebrate_other": "walk",
+  "eye_field_tag_height": 0.311,
+  "eye_cal_max_px": 6.0,
+  "eye_pose_max_px": 6.0
 }

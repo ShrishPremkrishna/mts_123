@@ -17,6 +17,32 @@ Read this first, then [AGENTS.md](../../AGENTS.md) (rules: git, docs, robot safe
 4. **Fallback ready**: a film of a good 1v1, then a one-Pupper game (Human vs Pupper tile).
 5. ≥ 2 goals per game; nobody visibly driving; fails safe.
 
+## Current state (Dec 1 night, main = fc-v1)
+
+Landed since the last floor session — all **sim / device-free only, not yet on the floor**:
+- **Brain:** one boundary model (fence keep-off `wall_margin_m` 0.20; goal mouths open, robots up to 4 cm past the
+  line; body 8 cm off posts/nets); robots ≥ 6 cm apart in every role; dribble walks 9 cm beside the ball
+  (`dribble_side_m`); guards only cap speed (never reverse — the fence push-away caused 27 of 53 reversals/min);
+  calm hold sized from the measured 0.3 s loop delay (gain 2, 5 cm deadband); Coach 2 tasks (attack / defend);
+  deleted wall-wait, challenge, long shots; `vx_reversal_hold_s` stopgap flag exists, default off.
+- **Referee:** a goal = whole ball behind the line, entered through the mouth (replays: 0 → 2 real goals).
+- **Camera:** raised corner tags (`eye_field_tag_height` 0.311 in params.json); measured-rectangle fit available
+  (`eye_fit_measured_field`, needs field.json = measured 3.25 × 2.87 m — not committed: some tests read field.json);
+  fit limits 6 px for the 0.5× lens. `config/eye_cal.json` (local, gitignored) holds the current fit.
+- **UI:** field lines (F), Edit goals (L, arrows, Enter), orange/purple ball + radius on the camera card, one
+  question at a time, Home all / Ready all, Battery. **Robot code** unchanged since Dec 1 (staged on both robots).
+
+## Test next (floor, in this order)
+
+1. `fc/run.sh camera` → Fit field (all 4 corner tags visible) → Edit goals: put each goal line on its real mouth.
+2. Home all (stand) → Ready all (floor) → Pupper vs Pupper, 10 min: 0 falls, no robot contact, robots reach fence
+   balls and the goal mouth, keeper steps onto its line; goals counted on the scoreboard.
+3. Watch: forward/back chatter (should be far below the Dec 1 84/min), dribble keeps the ball beside the nose.
+4. If anything fails: record the run folder (`fc/runs/<id>`), find the cause in its events.jsonl/video, fix the
+   cause, re-test. No sim variant sweeps.
+
+Open threads, physical tasks and decisions before Dec 3: **[DEMO.md → Open threads to Dec 3](DEMO.md#open-threads-to-dec-3)**.
+
 ## Where to look
 
 | Need | File |
@@ -36,7 +62,8 @@ Read this first, then [AGENTS.md](../../AGENTS.md) (rules: git, docs, robot safe
 - **Root cause, not patches.** Fix why it broke (e.g. fsync the state file, don't just delete it).
   Break a symptom down by cause from floor logs before fixing; any stopgap (rate limit, hold, hysteresis) is a
   flag that defaults off, used only when truly necessary.
-- **Iterate.** Smallest change → test (sim, then floor) → measure → next. No big one-shot builds.
+- **Iterate on the floor.** Root-cause the issue from floor logs → one principled fix → test it for real → next.
+  Tight cycles. Don't sweep sim variants (Dec 1: hours lost to that); a sim run is only a quick sanity check.
 - **Simplicity.** Deletions over rewrites; reuse what exists; no new layers, modes or params without a measured gain.
   Owner dislikes bloat and preset layering.
 - **Adversarial verification.** Don't trust claims (including agents' and docs'): check code and data. Label every
