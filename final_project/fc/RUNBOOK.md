@@ -32,6 +32,15 @@ hold PS+Create; R3 must drop red, not blue); `ctl robotcal red` on the live came
 (`ctl test step robot=red vx=0.8 --wait`): same-sign `heading_bias_deg` both ways → add the mean to
 `eye_yaw_offset_deg` in `fc/config/robots/red.json`, repeat until < 5°.
 
+## Gait mode (optional)
+
+`gait_mode` picks the gait per match (brain.py doc): **auto** = today (default), **trot** = never the fast gait
+(`python -m fc.ctl set gait_mode=trot`), **gallop** = the fast gait on open runs only (preset **`gallop`** = play +
+gallop; or `set gait_mode=gallop`). Back: `set gait_mode=auto` or load `play`. First gallop run: blue alone, 3 min,
+Space ready. Watch each up-shift and down-shift (a lurch?), the stop before the ball after a fast run (overrun?), any
+turn at speed. The run log's brain debug says why it trots (`gate`: ball, heading, short, fence, robot, slow, ...). Record `tilt20_frac`, `tilt_max_deg`
+and the run folder. A tilt over 20° or a ball overrun: back to auto and note when it happened.
+
 ## Network
 
 Two links: **ssh** (Home/Ready/Battery) goes to the robots.json host (Tailscale alias); silent for 3 s → `pi@<mdns>`,

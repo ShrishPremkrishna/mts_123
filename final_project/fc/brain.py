@@ -88,6 +88,14 @@ constant in TUNE, measured or found in the sim; notes/brain.md has the experimen
   gk_lag_s          keeper reaction delay, s (0 = off): the guard-line target (_gk_target) follows the ball as it was
                     gk_lag_s ago, so a quick change of direction beats it; the clear / sweep / block decisions, the
                     sweep's goal guard and the safety guards stay on the current ball (_gk_ball)
+  gait_mode         the gait as a decision, per match (auto = today: the gait follows the vx a phase happens to want):
+                    trot = never the fast gait (max_vx capped at gait_lo: the clean max_vx 0.45); gallop = the fast
+                    gait wherever there is room: a running phase (dribble route / chase, goto, return) that wants
+                    >= gal_up_vx is lifted to gal_vx, and it trots for the touch zone and the carry, turns, fences,
+                    robots, short runs and backing up (the entry gate with looser gal_* thresholds, left past wider
+                    *_out ones; the gait commitment still holds). While in or committing to the fast gait the
+                    gait_tune "fast" values apply (gentler lateral accel and braking, longer lookahead, softer touch)
+                    (_gallop, _gait_p). Floor: untested (sim only, Dec 2)
 """
 from __future__ import annotations
 
@@ -143,6 +151,9 @@ DEFAULTS = {
     "aim_open_m": 0.0,
     # keeper reaction delay (_gk_ball), s, 0 = off: the guard-line target follows the ball as it was this long ago
     "gk_lag_s": 0.0,
+    # the gait as a decision (_gallop): "auto" = today (the gait follows the wanted vx), "trot" = never the fast gait
+    # (max_vx capped at gait_lo), "gallop" = the fast gait wherever there is room (app CHOICES)
+    "gait_mode": "auto",
 }
 
 TUNE = {
@@ -251,7 +262,29 @@ TUNE = {
     # aim_switch_m (m) over onto it: about where its body (+ a ball radius, 0.27 m) starts to cover the aim point
     # (keeper tag noise and its shuffle are a few cm)
     "aim_gk_m": 0.6, "aim_switch_m": 0.2,
+    # gait_mode gallop (_fast_gate with these thresholds every tick, _gallop). Walker, robot-measured: trot 0.35 ->
+    # 0.32 m/s, 0.49 -> 0.36 (ceiling); fast 0.6 -> 0.62, 0.7 -> ~0.6. Dec 2 step trials: straight trot 6-7 deg tilt,
+    # straight fast 11-13 deg (and it yaws on its own), trot arcs 5-7, a 180 deg turn in a goto 46.8; the tips came
+    # from command changes, braking and turning in the fast gait. Enter the fast gait only with the aim within
+    # gal_deg of the nose, |wz| <= gal_wz, >= gal_run_m to run (attacking: to the meeting point less the touch zone
+    # gal_ball_out_m, so a stint lasts ~1.3 s), the ball >= gal_ball_m away (centres; the carry trots too: sim, fast
+    # carries lasted 0.3-0.5 s and overran the ball), >= gal_fence_m of floor ahead of the body, no robot within
+    # gal_opp_m (centres); once fast, trot again (a real slow-down) only past the wider *_out values, so it does not
+    # flap. A running phase wanting >= gal_up_vx (about the trot ceiling: its own braking, curvature
+    # and contact laws allow speed) is lifted to gal_vx (0.65: the fast gait walks ~0.6 m/s from 0.6 up)
+    "gal_deg": 20.0, "gal_out_deg": 35.0, "gal_wz": 0.5, "gal_run_m": 0.8, "gal_run_out_m": 0.4,
+    "gal_ball_m": 0.8, "gal_ball_out_m": 0.6, "gal_fence_m": 0.6, "gal_fence_out_m": 0.4,
+    "gal_opp_m": 0.8, "gal_opp_out_m": 0.6, "gal_up_vx": 0.35, "gal_vx": 0.65,
+    # gain scheduling (gait_mode gallop, _gait_p): while in or committing to the fast gait these replace the values
+    # above / the settings, never looser than the setting (a lookahead never shorter). Fast: |vx wz| <= 0.4 (|wz| <=
+    # 0.65 at 0.62 m/s; the fast gait tips when turning, big turns trot anyway), gentler speed changes (accel 0.5,
+    # braking 0.6: from 0.62 m/s that plans ~0.32 m + lag, the dribble's braking law starts earlier), pure pursuit
+    # 0.8 s of lookahead (1.0 m at 0.62 m/s: flatter curves), a softer touch (closing 0.45 m/s over the ball)
+    "gait_tune": {"trot": {},
+                  "fast": {"max_alat": 0.4, "accel_vx": 0.5, "decel_vx": 0.6, "dribble_look_s": 0.8,
+                           "dribble_close": 0.45}},
 }
+GALLOP_PHASES = ("dr_route", "dr_chase", "goto", "return")   # phases gallop may run fast in (not the carry)
 
 
 def merged(params: dict) -> dict:
@@ -454,13 +487,14 @@ class Brain:
 
     # ------------------------------------------------------------------ entry
     def decide(self, world: World, params: dict) -> tuple[Cmd, dict]:
-        p = merged(params)
+        p = self._gait_p(merged(params))
         t = world.t
         dt = 1.0 / p.get("loop_hz", 30) if self.last_t is None else clamp(t - self.last_t, 0.0, 0.25)
         self.last_t = t
         task = p.get("coach_task")
         self.solo, self.fenced, self.slow = not task, False, False
-        self.gate_why = "nodata" if p["fast_gate_deg"] > 0 else None  # (_fast_gate clears it on the play paths)
+        gated = p["fast_gate_deg"] > 0 or p["gait_mode"] == "gallop"
+        self.gate_why = "nodata" if gated else None  # (_fast_gate clears it on the play paths)
         me = world.robots.get(self.cfg.id)
         dr_s = p["occl_pose_s"] if self.solo else 0.0  # own tag hidden: keep playing this long (vs a human)
         if me is None or t - me.t > max(p["pose_stale_s"], dr_s):  # own tag lost: an ordinary stop, ramped
@@ -488,6 +522,7 @@ class Brain:
             want, dbg = self._goto_test(pose, others, p)
             want = self._guards(pose, want, dbg, world, t, p)
             self._fast_gate(pose, dbg, None, others, p)
+            want = self._gallop(want, dbg, p)
             cmd = self._smooth(want, dt, p, t)
             dbg.update(role="goto", pose=[round(pose.x, 3), round(pose.y, 3), round(pose.yaw, 3)])
             self._gait_dbg(dbg)
@@ -503,6 +538,7 @@ class Brain:
             want, dbg = self._defend(pose, (self.bs[0], self.bs[1]), (0.0, 0.0), others, p, t)
             want = self._occ_scale(self._guards(pose, want, dbg, world, t, p), pose_occ, p)
             self._fast_gate(pose, dbg, None, others, p)
+            want = self._gallop(want, dbg, p)
             cmd = self._smooth(want, dt, p, t)
             dbg.update(role="defend", phase="hold_goal", occluded=occ, ball_state="lost",
                        pose=[round(pose.x, 3), round(pose.y, 3), round(pose.yaw, 3)])
@@ -546,6 +582,7 @@ class Brain:
         if dbg["phase"] == "guard" and p["gk_accel_vx"] > p["accel_vx"]:
             p = {**p, "accel_vx": p["gk_accel_vx"], "decel_vx": max(p["decel_vx"], p["gk_accel_vx"])}
         self._fast_gate(pose, dbg, B if role == "attack" else None, others, p, B)
+        want = self._gallop(want, dbg, p)
         cmd = self._smooth(want, dt, p, t)
         if self.sweeping and role != "attack":   # the sweep's hard guard holds on the shaped command too
             cmd = self._sweep_guard(pose, B, cmd)
@@ -1904,11 +1941,20 @@ class Brain:
         the aim (dbg target) within fast_gate_deg of the nose, gate_run_m of run ahead (attack, carry_ball given: to
         the meeting point, or to the goal when carrying), the ball >= gate_ball_m away unless we carry it with ball
         and goal within fast_gate_deg of the nose, no fence within gate_fence_m ahead of the body and no robot within
-        gate_opp_m. (|wz| <= gate_wz is checked in _gait, on the command itself.)"""
-        if p["fast_gate_deg"] <= 0:
+        gate_opp_m. (|wz| <= gate_wz is checked in _gait, on the command itself.)
+        gait_mode gallop: always on, with the gal_* thresholds (gal_wz in _gait), and while fast the wider *_out
+        ones: there _gallop drops to trot on any reason (it is also the exit test)."""
+        gal = p["gait_mode"] == "gallop"
+        if p["fast_gate_deg"] <= 0 and not gal:
             self.gate_why = None
             return
         f, g = self.f, math.radians(p["fast_gate_deg"])
+        run_m, ball_m, fence_m, opp_m = p["gate_run_m"], p["gate_ball_m"], p["gate_fence_m"], p["gate_opp_m"]
+        if gal:   # entry thresholds, or (already fast) the wider leave thresholds: no flapping at one edge
+            sx = "_out" if self.fast else ""
+            g = math.radians(p["gal" + sx + "_deg"])
+            run_m, ball_m = p["gal_run" + sx + "_m"], p["gal_ball" + sx + "_m"]
+            fence_m, opp_m = p["gal_fence" + sx + "_m"], p["gal_opp" + sx + "_m"]
         tgt = dbg.get("target")
         if not tgt:
             self.gate_why = "nodata"
@@ -1920,7 +1966,7 @@ class Brain:
             P = dbg.get("intercept") or carry_ball
             run = math.hypot(P[0] - pose.x, P[1] - pose.y)
         B = carry_ball if carry_ball is not None else ball
-        if B is not None and math.hypot(B[0] - pose.x, B[1] - pose.y) < p["gate_ball_m"]:
+        if B is not None and math.hypot(B[0] - pose.x, B[1] - pose.y) < ball_m:
             G = self._aim(B, p, self.att_x)
             gerr = abs(wrap(math.atan2(G[1] - pose.y, G[0] - pose.x) - pose.yaw))
             berr = abs(wrap(math.atan2(B[1] - pose.y, B[0] - pose.x) - pose.yaw))
@@ -1928,19 +1974,66 @@ class Brain:
                 why = "ball"
             else:   # carrying it straight at the goal: the run is to the goal
                 run = math.hypot(G[0] - pose.x, G[1] - pose.y)
+        if gal and B is not None:   # gallop: the touch zone trots, the carry on the dribble line included (no fast
+            near = math.hypot(B[0] - pose.x, B[1] - pose.y) < ball_m   # ball contact); a ball behind us (walking
+            if why == "ball" and carry_ball is None and berr > math.pi / 2:   # back) is no touch; an approach's
+                why = None                                     # fast run ends at the touch zone, not at the ball
+            elif carry_ball is not None and near:
+                why = "ball"
+            elif why is None and carry_ball is not None and not self.fast:
+                run -= p["gal_ball_out_m"]
         if why is None and herr >= g:
             why = "heading"
-        if why is None and run < p["gate_run_m"]:
+        if why is None and run < run_m:
             why = "short"
         if why is None:   # free floor ahead of the body, to the fence (the field rectangle)
             c, s = math.cos(pose.yaw), math.sin(pose.yaw)
             ahead = min((f.length / 2 - pose.x * math.copysign(1, c)) / abs(c) if abs(c) > 1e-6 else math.inf,
                         (f.width / 2 - pose.y * math.copysign(1, s)) / abs(s) if abs(s) > 1e-6 else math.inf)
-            if ahead - f.robot_radius < p["gate_fence_m"]:
+            if ahead - f.robot_radius < fence_m:
                 why = "fence"
-        if why is None and any(math.hypot(o.x - pose.x, o.y - pose.y) < p["gate_opp_m"] for o in others):
+        if why is None and any(math.hypot(o.x - pose.x, o.y - pose.y) < opp_m for o in others):
             why = "robot"
         self.gate_why = why
+
+    # ---- gait_mode: the gait as a decision (gallop / trot); auto passes through both untouched
+    def _gait_p(self, p: dict) -> dict:
+        """The tick's parameters by gait_mode: trot caps max_vx at gait_lo (never the fast gait); gallop, while in or
+        committing to the fast gait (state of the last tick), applies gait_tune "fast": each value replaces the
+        setting but never loosens it (min; a setting at 0 = off / same as accel takes the value), a lookahead is never
+        shortened (max). auto: p itself."""
+        mode = p["gait_mode"]
+        if mode == "trot":
+            return {**p, "max_vx": min(p["max_vx"], p["gait_lo"])}
+        if mode != "gallop" or not (self.fast or self.want_fast_t is not None or self.out.vx > p["gait_lo"]):
+            return p   # (out.vx above the band floor: still ramping down out of the fast gait)
+        q = dict(p)
+        for k, v in p["gait_tune"].get("fast", {}).items():
+            cur = p[k] or (p["accel_vx"] if k == "decel_vx" else 0.0)
+            q[k] = max(cur, v) if k.startswith("dribble_look") else min(cur, v) if cur > 0 else v
+        return q
+
+    def _gallop(self, want: Cmd, dbg: dict, p: dict) -> Cmd:
+        """gait_mode gallop, after the guards and _fast_gate (gal_* thresholds; while fast the *_out ones): the brain
+        picks the gait instead of inheriting it from the wanted vx. Room (no gate reason) in a running phase
+        (GALLOP_PHASES) and a want >= gal_up_vx: command gal_vx (one fast speed; the fast gait walks ~0.6 m/s from
+        0.6 up, more command only tilts more). No room (touch zone, turn, fence, robot, short run, another phase, a
+        want that a guard / arrival / the ball law cut (self.slow: never lifted past a guard), our pose older than
+        pose_turn_s): trot, vx <= gait_lo; already fast, that is a real slow-down, so the gait commitment lets it
+        down-shift now (dbg gate = why). Stopping / backing up passes untouched (_gait
+        down-shifts a want <= 0.02 at once). The up-shift still waits gait_up_s and gait_hold_s (_gait)."""
+        if p["gait_mode"] != "gallop" or want.vx <= 0.02:
+            return want
+        why = (self.gate_why or ("phase" if dbg.get("phase") not in GALLOP_PHASES else None)
+               or ("slow" if self.slow else None) or ("pose" if self.pose_age > p["pose_turn_s"] else None))
+        if why:
+            self.gate_why, dbg["gate"] = why, why
+            self.slow |= self.fast
+            return want if want.vx <= p["gait_lo"] else Cmd(p["gait_lo"], want.vy, want.wz, want.tag)
+        if want.vx >= p["gal_up_vx"] and p["max_vx"] >= p["gait_hi"]:
+            v = min(p["max_vx"], p["gal_vx"])   # one fast speed: more command walks no faster, tilts more
+            return want if v == want.vx else Cmd(v, want.vy, want.wz, want.tag)
+        return want
 
     def _gait(self, want: Cmd, t: float, p: dict) -> Cmd:
         """The walker hard-switches gait at vx 0.5 (no blend, no hysteresis): keep the forward target out of
@@ -1953,8 +2046,9 @@ class Brain:
         lo, hi = p["gait_lo"], p["gait_hi"]
         v = min(want.vx, p["max_vx"])
         wz, self.gait_note = want.wz, None
-        if not self.fast and v >= hi and p["fast_gate_deg"] > 0:  # entry gate: only into a clean straight run
-            why = self.gate_why or ("turn" if abs(wz) > p["gate_wz"] else None)
+        gal = p["gait_mode"] == "gallop"
+        if not self.fast and v >= hi and (p["fast_gate_deg"] > 0 or gal):  # entry gate: a clean straight run only
+            why = self.gate_why or ("turn" if abs(wz) > p["gal_wz" if gal else "gate_wz"] else None)
             if why:   # trot for now; the gait_up_s wait starts once the run is clean
                 self.gate_why, self.gait_note, v = why, "gated", lo
         self.want_fast_t = (t if self.want_fast_t is None else self.want_fast_t) if v >= hi else None

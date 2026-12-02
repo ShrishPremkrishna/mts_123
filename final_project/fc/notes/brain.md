@@ -744,3 +744,38 @@ walking the ball through it: longer duels), the geometry costs ~0.15. A side-fen
 (sim body 0.16 > margin), keeper stepping onto its line and out, the attacker stopping short of the keeper.
 Owner, Dec 1 late: default `wall_margin_m` 0.20 (body off the fence; sim fence touches / would-tip 0.6 / 0.3 per game
 at 0.21 vs 3.1 / 2.3 at 0.14 in the table above).
+
+### Gait as a decision: `gait_mode` (2026-12-02, sim only)
+
+The walker hard-switches trot -> fast at vx 0.5, so until now the gait was an accident of the vx a phase wanted.
+`gait_mode` makes it a choice per match: **auto** (today, default; the full headless sim gives bit-for-bit the same
+commands as before, play and base params), **trot** (max_vx capped at gait_lo 0.45), **gallop** (`_gallop`, the entry
+gate `_fast_gate` with `gal_*` thresholds every tick, left only past wider `*_out` ones; preset `gallop`). Gallop runs
+fast only in dribble route / chase, goto and return, at one speed (`gal_vx` 0.65: the floor walks ~0.6 m/s from 0.6
+up), never lifts a want a guard cut, and trots for the touch zone (ball < 0.8 m to enter, < 0.6 m to leave) and the
+carry, heading > 20 / 35 deg, a run < 0.8 m beyond the touch zone, a fence 0.6 / 0.4 m ahead, a robot 0.8 / 0.6 m, a
+stale pose, backing up. While in or ramping out of the fast gait `gait_tune["fast"]` applies (never looser than the
+setting): max_alat 0.4, accel_vx 0.5, decel_vx 0.6, dribble_look_s 0.8, dribble_close 0.45.
+
+First drafts failed in the sim: the gate measured an approach run to the ball, not to the touch zone (fast stints
+0.3 s, ~10 gait crossings/min); a fast carry straight at the goal lasted 0.3-0.5 s and often ended in front of the
+ball (dr_carry -> dr_route: an overrun); the fast tuning dropped while the command still ramped down from 0.8. All
+fixed (run less the touch zone, the carry trots, the schedule follows out.vx, one fast speed).
+
+Headless = real Brain + Sim + Coach, play preset, sim errors on: 30 solo attacks <= 40 s, 30 x 60 s 1v1. App = the
+real App via `fc/run.sh sim` + `ctl test match`, 3 x 60 s per mode (niced, 25-38 % loop overruns):
+
+| | auto | trot | gallop |
+|---|---|---|---|
+| solo: fast-gait share, crossings /min | 6.4 %, 5.4 | 0, 0 | 1.8 %, 2.1 |
+| solo: mean speed m/s, goals, median s | 0.251, 26/30, 14.6 | 0.235, 27/30, 15.8 | 0.248, 27/30, 16.3 |
+| solo: fast \|vx wz\| max m/s^2 (tilt proxy) | 0.6 | - | 0.40 |
+| 1v1: fast share, crossings /min | 0.6 %, 1.1 | 0, 0 | 0, 0 |
+| 1v1: mean speed, goals / 60 s, would-tip fence touches in 30 | 0.129, 0.17, 2 | 0.106, 0.23, 6 | 0.127, 0.23, 7 |
+| app 1v1: fast share; speed; goals in 3 | 0-1.3 %; 0.23-0.26; 0 | 0; 0.23-0.25; 1 | 0; 0.25; 1 |
+
+On this field (3.25 x 2.87) the ball is nearly always inside the touch zone or the other robot within 0.8 m, so
+gallop is fast ~2 % of solo time and ~0 in 1v1; trot costs ~1 s of solo goal time and no 1v1 goals. The gait is not
+what limits 1v1 pace (0.11-0.13 m/s mean: duels, guard, spacing). The sim has no tilt: the proxies are |vx wz| in the
+fast gait and the crossings. Not built: a fast-gait yaw feedforward (fast_yaw_bias_deg already steers by the walking
+direction; a wz offset would override the Pi's IMU heading hold, which owns |wz| < 0.1). Floor: DEMO test 13.

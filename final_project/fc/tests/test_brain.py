@@ -30,7 +30,7 @@ def run(brain, w_fn, n, params=P, dt=1 / 30):
 
 
 def test_settings_are_few_and_everything_else_is_fixed_tuning():
-    assert len(DEFAULTS) <= 34 and not set(DEFAULTS) & set(TUNE)
+    assert len(DEFAULTS) <= 35 and not set(DEFAULTS) & set(TUNE)   # 35: gait_mode (Dec 2)
     assert merged({"max_vx": 0.9})["max_vx"] == 0.9 and merged({})["dribble_close"] == 0.55
 
 

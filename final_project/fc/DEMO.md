@@ -72,6 +72,7 @@ The one authoritative list. Close an item by deleting it here (and updating STAT
 | 10 | **Camera on USB** for a full session | No app restart; one unplug/replug recovers by itself |
 | 11 | **Red**: `ctl robotcal red`, east/west step test | Red tracked; heading bias < 5° both ways |
 | 12 | **Full show ×5** with operator and referee | ≥ 2 goals in 3 of 5; every phase runs; no restart |
+| 13 | **Gait mode** (optional, after 1 passes; [RUNBOOK](RUNBOOK.md#gait-mode-optional)): blue alone, `gait_mode` trot, then preset `gallop`, 3 min each | Trot: no command ≥ 0.45. Gallop: 0 falls, `tilt20_frac` < 0.5 %, gait crossings ≤ 4/min, no overrun of the ball after a fast run; decide the show's mode (c) |
 
 ### (b) Hardware, field, venue (Shrish)
 
@@ -90,6 +91,8 @@ The one authoritative list. Close an item by deleting it here (and updating STAT
 
 Settled Dec 1 (see "Decided Dec 1" above). Still open:
 1. **Network watchdog** on the robots ("network works but unusable" → switch): yes/no after the CODA rehearsal.
+2. **Gait for the show** (`gait_mode`): auto (today, default), trot (safest), or gallop, after test 13. Sim: gallop is
+   fast only a few % of the time on this field, so it buys little speed; trot costs little in goals.
 
 ### (d) Explorations
 

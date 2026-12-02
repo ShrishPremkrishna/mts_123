@@ -506,7 +506,7 @@ def test_shipped_presets_validate():
     from fc.core import load_params
     base = {**fcapp.PARAM_FALLBACKS, **DEFAULTS, **load_params()}
     names = sorted(p.stem for p in fcapp.PRESETS.glob("*.json"))
-    assert names == ["play", "slow"]
+    assert names == ["gallop", "play", "slow"]   # gallop = play + gait_mode gallop (test_gait_mode)
     for n in names:
         data = json.loads((fcapp.PRESETS / f"{n}.json").read_text())
         ok, err = fcapp.validate_params(base, {k: v for k, v in data.items() if not k.startswith("_")})

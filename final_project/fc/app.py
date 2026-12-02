@@ -101,7 +101,8 @@ LIMITS = {
 LIMITS.update(FLOW_LIMITS, record=(0, 1), rec_fps=(2, 30))
 LIMITS.update(shot_vmin=(0.05, 3.0), shot_horizon_s=(0.5, 10.0), shot_mouth_margin=(0.0, 0.5), shot_end_s=(0.1, 2.0),
               ball_decel=(0.0, 3.0))
-CHOICES = {"role_mode": ["auto", "attack", "defend"], "restart_mode": RESTART_MODES, **FLOW_CHOICES}
+CHOICES = {"role_mode": ["auto", "attack", "defend"], "restart_mode": RESTART_MODES, **FLOW_CHOICES,
+           "gait_mode": ["auto", "trot", "gallop"]}   # brain gait as a decision (brain._gallop)
 TESTS = ["drive", "goto", "step", "deadman", "push_ball", "goalie", "match", "sim_eval", "autoplay"]
 ONE_ROBOT_TESTS = {"drive", "goto", "step", "deadman", "push_ball", "goalie", "autoplay"}
 BRAIN_MODES = {"play", "goto", "push_ball", "goalie", "match", "autoplay", "warmup"}
