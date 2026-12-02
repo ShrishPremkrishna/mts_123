@@ -217,7 +217,7 @@ def test_idle_bridge_is_silent():
 
 
 def test_publishes_until_ttl_then_one_zero_then_silent():
-    c = core()
+    c = core(coast_s=0.0)                                   # --coast-s 0: the old step to zero
     c.on_packet(pkt(seq=1, vx=0.3, wz=-1.0, ttl=0.25), 10.0)
     outs = [c.tick(10.0 + i * 0.02) for i in range(30)]  # 0 .. 0.58 s
     live = [o for o in outs if o not in (None, (0.0, 0.0, 0.0))]
@@ -228,7 +228,7 @@ def test_publishes_until_ttl_then_one_zero_then_silent():
 
 
 def test_fresh_packets_keep_it_alive_and_restart_after_expiry():
-    c = core()
+    c = core(coast_s=0.0)
     t = 0.0
     for seq in range(1, 50):  # 30 Hz sender for ~1.6 s
         c.on_packet(pkt(seq=seq, vx=0.2), t)
@@ -254,10 +254,133 @@ def test_commanding_zero():
     c = core()
     assert c.commanding_zero(0.0)
     c.on_packet(pkt(seq=1, vx=0.0, vy=0.0, wz=0.0), 0.0)
-    assert c.commanding_zero(0.1)
+    assert c.tick(0.05) == (0.0, 0.0, 0.0) and c.commanding_zero(0.1)
     c.on_packet(pkt(seq=2, wz=0.5, vx=0.0), 0.1)
-    assert not c.commanding_zero(0.2)
-    assert c.commanding_zero(0.1 + 0.26)
+    assert c.tick(0.15) == (0.0, 0.0, 0.5) and not c.commanding_zero(0.2)
+    assert not c.commanding_zero(0.1 + 0.26)                 # coasting down is still motion
+    assert c.commanding_zero(0.1 + 0.25 + db.COAST_S)        # coast over
+    old = core(coast_s=0.0)
+    old.on_packet(pkt(seq=1, wz=0.5, vx=0.0), 0.1)
+    assert old.tick(0.15) == (0.0, 0.0, 0.5) and old.commanding_zero(0.1 + 0.26)
+
+
+# ---------------------------------------------------------------- coast-down after ttl expiry (Wi-Fi gap)
+
+def test_coast_scales_last_command_linearly_to_zero_then_one_zero_then_silent():
+    c = core(coast_s=0.4)
+    c.on_packet(pkt(seq=1, vx=0.5, vy=0.2, wz=-1.0, ttl=0.25), 10.0)
+    assert c.tick(10.24) == (0.5, 0.2, -1.0)
+    for since, scale in ((0.0, 1.0), (0.1, 0.75), (0.2, 0.5), (0.3, 0.25), (0.38, 0.05)):
+        out = c.tick(10.25 + since)
+        assert out == pytest.approx((0.5 * scale, 0.2 * scale, -1.0 * scale)), since
+        assert c.publishing and not c.commanding_zero(10.25 + since)
+    assert c.tick(10.65) == (0.0, 0.0, 0.0) and c.commanding_zero(10.65)   # coast over: one zero
+    assert c.tick(10.67) is None and not c.publishing                       # then silence
+    assert c.stats["coast"] == 5 and c.stats["zero"] == 1
+
+
+def test_coast_profile_is_monotone_and_bounds_extra_travel():
+    """At 50 Hz from 0.5 m/s (bridge ceiling): speed never rises, travel after expiry <= v*coast/2 (+1 tick)."""
+    c = core(coast_s=0.4)
+    c.on_packet(pkt(seq=1, vx=0.5), 0.0)
+    outs = [c.tick(i * 0.02) for i in range(60)]
+    vx = [o[0] for o in outs if o is not None]
+    assert all(b <= a for a, b in zip(vx, vx[1:]))
+    travel = sum(v * 0.02 for v, o in zip(vx, outs) if o is not None) - 0.5 * 0.25
+    assert 0.5 * 0.4 / 2 - 0.02 <= travel <= 0.5 * 0.4 / 2 + 0.5 * 0.02
+    assert outs[-1] is None
+
+
+def test_fresh_packet_mid_coast_replaces_it_at_once():
+    c = core(coast_s=0.4)
+    c.on_packet(pkt(seq=1, vx=0.5), 0.0)
+    assert c.tick(0.2) == (0.5, 0.0, 0.0)
+    assert c.tick(0.35) == pytest.approx((0.375, 0.0, 0.0))      # coasting
+    c.on_packet(pkt(seq=2, vx=0.1), 0.36)
+    assert c.tick(0.37) == (0.1, 0.0, 0.0)                        # the new command, not the coast
+    c.on_packet(pkt(seq=3, vx=0.0), 0.4)                          # explicit zero: instant
+    assert c.tick(0.41) == (0.0, 0.0, 0.0)
+    assert c.tick(0.66) == (0.0, 0.0, 0.0) and c.tick(0.68) is None   # zero packet expires: no coast
+    assert c.stats["coast"] == 1
+
+
+def test_zero_or_never_published_command_does_not_coast():
+    c = core(coast_s=0.4)
+    c.on_packet(pkt(seq=1, vx=0.0), 0.0)
+    assert c.tick(0.1) == (0.0, 0.0, 0.0)
+    assert c.tick(0.26) == (0.0, 0.0, 0.0) and c.tick(0.28) is None
+    c = core(coast_s=0.4)
+    c.on_packet(pkt(seq=1, vx=0.5), 0.0)                           # admitted but no tick before expiry
+    assert c.tick(0.3) is None and c.stats["coast"] == 0
+
+
+@pytest.mark.parametrize("stop", ["hold", "estop_trip", "estop_packet", "park"])
+def test_stops_during_coast_are_instant(stop):
+    c = core(coast_s=0.4)
+    c.on_packet(pkt(seq=1, vx=0.5), 0.0)
+    assert c.tick(0.2) == (0.5, 0.0, 0.0)
+    assert c.tick(0.3)[0] == pytest.approx(0.4375)                 # coasting
+    hold = False
+    if stop == "hold":                                             # IMU / mux / any bridge hold
+        hold = True
+    elif stop == "estop_trip":                                     # fallen cutoff or latched e-stop
+        assert c.trip("fallen")
+    elif stop == "estop_packet":
+        assert c.on_packet(pkt(seq=2, estop=True), 0.31)[0] and c.estopped
+    else:
+        assert c.park()
+    out = c.tick(0.32, hold=hold)
+    assert out == (0.0, 0.0, 0.0) and c.commanding_zero(0.32, hold=hold)
+    if stop != "estop_packet":                                     # coast cancelled for good: silence
+        assert c.tick(0.34, hold=False) is None and c.commanding_zero(0.34)
+        assert c.tick(0.5) is None
+
+
+def test_hold_at_expiry_never_coasts_back_up():
+    """Held (zero published) when the command expires: releasing the hold inside the coast window must
+    not jump to the coast speed."""
+    c = core(coast_s=0.4)
+    c.on_packet(pkt(seq=1, vx=0.5), 0.0)
+    assert c.tick(0.1) == (0.5, 0.0, 0.0)
+    assert c.tick(0.2, hold=True) == (0.0, 0.0, 0.0)
+    assert c.tick(0.3, hold=False) == (0.0, 0.0, 0.0)              # expired, no coast: one zero
+    assert c.tick(0.32) is None and c.stats["coast"] == 0
+
+
+def test_shutdown_mid_coast_is_one_zero():
+    c = core(coast_s=0.4)
+    c.on_packet(pkt(seq=1, vx=0.5), 0.0)
+    c.tick(0.2)
+    assert c.tick(0.3) != (0.0, 0.0, 0.0)
+    assert c.shutdown() == (0.0, 0.0, 0.0)
+    assert c.tick(0.32) is None and c.shutdown() is None
+
+
+def test_coast_mux_loss_holds_zero_and_emergency_window_still_opens():
+    """Wi-Fi gap, then the mux stalls mid-coast: the hold zeroes at once; the emergency /cmd_vel window opens."""
+    c, m = core(coast_s=0.4), db.MuxGuard()
+    m.on_graph(1, 1)
+    since = None
+    for i in range(10):                                            # 0.2 s of packets, mux alive
+        now = i * 0.02
+        c.on_packet(pkt(seq=i + 1, vx=0.5, t=1000.0 + now), now)
+        m.on_cmd_vel(now)
+        assert c.tick(now, hold=m.check(now, since) is not None) == (0.5, 0.0, 0.0)
+        since = since if since is not None else now
+    m.on_cmd_vel(0.46)
+    assert c.tick(0.46, hold=m.check(0.46, since) is not None)[0] == pytest.approx(0.5 * 0.925)   # coasting
+    m.on_graph(0, 1)                                               # mux gone at 0.48 s, inside the coast
+    assert c.tick(0.48, hold=m.check(0.48, since) is not None) == (0.0, 0.0, 0.0)
+    assert m.why == "no_cmd_vel_publisher" and m.emergency(0.48) and c.tick(0.50, hold=True) is None
+
+
+def test_coast_s_validated_and_in_snapshot():
+    with pytest.raises(ValueError):
+        core(coast_s=-0.1)
+    with pytest.raises(ValueError):
+        core(coast_s=db.MAX_COAST_S + 0.01)
+    assert core().coast_s == db.COAST_S == 0.4
+    assert core(coast_s=0.0).snapshot(0.0)["coast_s"] == 0.0
 
 
 # ---------------------------------------------------------------- ack + rate

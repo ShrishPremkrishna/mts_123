@@ -17,8 +17,12 @@ Behaviour:
   (YawRate below); omitted while the IMU is bad/stalled or before the first sample. Laptops ignore it if old.
 - Publishes the latest accepted command at --rate Hz (default 50) while it is
   younger than its ttl (default 0.25 s, measured on the Pi's monotonic clock).
-- When the command expires it publishes zero ONCE and goes silent, so the
-  cmd_vel_mux timeout and the gamepad keep authority. Clamps to hard ceilings.
+- When a moving command expires (Wi-Fi gap) it COASTS: the last command scaled linearly to zero
+  over --coast-s (default 0.4 s; extra travel <= v*coast_s/2, 0.16 m at 0.8 m/s), so the walker
+  is not stepped from speed to zero. A fresh packet replaces the coast at once. Every other stop
+  is instant: a hold (IMU, mux), e-stop, park, an explicit zero packet, shutdown. Then it
+  publishes zero ONCE and goes silent, so the cmd_vel_mux timeout and the gamepad keep
+  authority. --coast-s 0 = the old step to zero. Clamps to hard ceilings.
 - Replay state (newest accepted `t`, current sid + seq, retired sids) is saved to a
   0600 --state-file at most once a second and on exit, and reloaded on start, so a
   bridge restart does not reopen old sessions. Only laptop `t` values are compared.
@@ -80,7 +84,9 @@ MAX_VX_CAP = 1.5                 # = stack_overlay SPEED_CAP_RANGE top (policy t
 MAX_VY = 0.3
 MAX_WZ = 2.0
 DEFAULT_TTL = 0.25
-MAX_TTL = 0.5          # a packet can never hold motion longer than the mux timeout
+MAX_TTL = 0.5          # a packet can never hold full-speed motion longer than the mux timeout
+COAST_S = 0.4          # after a moving command expires: last command scaled linearly to zero over this
+MAX_COAST_S = 1.0      # ttl + coast bounds how long one packet moves the robot (<= 1.5 s, decaying)
 MAX_DATAGRAM = 1024
 VERSION = 2
 REPLAY_WINDOW_S = 2.0  # packet t may trail the newest accepted t by at most this (laptop clock)
@@ -229,17 +235,22 @@ def parse_packet(data: bytes, key: bytes, default_ttl: float = DEFAULT_TTL, max_
 
 
 class BridgeCore:
-    """Packet admission (auth, robot id, replay) + ttl dead-man. Pure logic; the caller supplies `now`."""
+    """Packet admission (auth, robot id, replay) + ttl dead-man with a coast-down. Pure logic; the caller
+    supplies `now`."""
 
     def __init__(self, key: bytes, robot_id: str, default_ttl: float = DEFAULT_TTL, max_ttl: float = MAX_TTL,
                  allow_from: frozenset[str] | None = None, replay_window_s: float = REPLAY_WINDOW_S,
-                 max_vx: float = MAX_VX):
+                 max_vx: float = MAX_VX, coast_s: float = COAST_S):
         self.key, self.robot_id = key, robot_id
         self.default_ttl = default_ttl
         self.max_ttl = max_ttl
         if not 0.0 < max_vx <= MAX_VX_CAP:
             raise ValueError("max_vx must be in (0, %.2f]" % MAX_VX_CAP)
         self.max_vx = max_vx
+        if not 0.0 <= coast_s <= MAX_COAST_S:
+            raise ValueError("coast_s must be in [0, %.2f]" % MAX_COAST_S)
+        self.coast_s = coast_s
+        self.moving = False                  # the last tick published a non-zero command (a coast may follow)
         self.estopped = False                # latched: only zero is published until a re-arm (restart)
         self.estop_reason: str | None = None
         self.parked = False                  # SIGUSR1 (fcctl down/stop): zero only, e-stop still admitted
@@ -253,7 +264,7 @@ class BridgeCore:
         self.newest_t = -math.inf            # newest accepted packet t (sender clock)
         self.retired: list[str] = []         # earlier sids, never accepted again
         self.stats = {"rx": 0, "ok": 0, "bad": 0, "auth": 0, "robot": 0, "replay": 0, "denied": 0,
-                      "sessions": 0, "clamped": 0, "pub": 0, "zero": 0, "held": 0, "estop": 0}
+                      "sessions": 0, "clamped": 0, "pub": 0, "zero": 0, "held": 0, "estop": 0, "coast": 0}
         self.last_error: str | None = None
 
     def _reject(self, stat_key: str, reason: str, seq: int | None):
@@ -337,18 +348,37 @@ class BridgeCore:
             msg["gz"] = gz
         return sign(self.key, msg)
 
+    def _coast_scale(self, now: float) -> float | None:
+        """In (0, 1] while the expired command coasts down, else None. Only after a tick published it
+        moving (a held, zero or never-published command does not coast); the caller checks holds."""
+        if not self.moving or self.cmd is None or self.coast_s <= 0.0:
+            return None
+        since = now - (self.cmd_time + self.cmd.ttl)
+        if since < 0.0:
+            return None
+        scale = 1.0 - since / self.coast_s
+        return scale if scale > 0.0 else None
+
     def tick(self, now: float, hold: bool = False) -> tuple[float, float, float] | None:
         """Called at the publish rate. Returns the Twist to publish, or None for silence.
         hold: publish zero instead of the fresh command (keeps the mux input alive, refuses motion).
-        A latched e-stop or a park always holds."""
+        A latched e-stop or a park always holds. An expired moving command coasts to zero over coast_s
+        unless held (a hold ends the coast at once: one zero, then silence)."""
         hold = hold or self.estopped or self.parked
         if self.cmd is not None and now - self.cmd_time < self.cmd.ttl:
             self.publishing = True
             if hold:
+                self.moving = False
                 self.stats["held"] += 1
                 return (0.0, 0.0, 0.0)
+            self.moving = (self.cmd.vx, self.cmd.vy, self.cmd.wz) != (0.0, 0.0, 0.0)
             self.stats["pub"] += 1
             return (self.cmd.vx, self.cmd.vy, self.cmd.wz)
+        scale = None if hold else self._coast_scale(now)
+        if scale is not None:
+            self.stats["coast"] += 1
+            return (self.cmd.vx * scale, self.cmd.vy * scale, self.cmd.wz * scale)
+        self.moving = False
         if self.publishing:
             self.publishing = False
             self.stats["zero"] += 1
@@ -357,6 +387,7 @@ class BridgeCore:
 
     def shutdown(self) -> tuple[float, float, float] | None:
         """Final output on exit: zero once if we were driving, else nothing."""
+        self.moving = False
         if self.publishing:
             self.publishing = False
             self.cmd = None
@@ -365,16 +396,20 @@ class BridgeCore:
         return None
 
     def commanding_zero(self, now: float, hold: bool = False) -> bool:
-        """True when the robot is not being asked to move by this bridge (a hold publishes zero)."""
-        if hold or self.estopped or self.parked or self.cmd is None or now - self.cmd_time >= self.cmd.ttl:
+        """True when the robot is not being asked to move by this bridge (a hold publishes zero).
+        A coast-down is still motion (False until it ends)."""
+        if hold or self.estopped or self.parked or self.cmd is None:
             return True
+        if now - self.cmd_time >= self.cmd.ttl:
+            return self._coast_scale(now) is None
         return self.cmd.vx == 0.0 and self.cmd.vy == 0.0 and self.cmd.wz == 0.0
 
     def snapshot(self, now: float) -> dict:
         age = None if self.cmd is None else round((now - self.cmd_time) * 1000.0, 1)
         return {**self.stats, "active": self.publishing, "last_seq": None if self.cmd is None else self.cmd.seq,
                 "age_ms": age, "err": self.last_error, "robot_id": self.robot_id, "max_vx": self.max_vx,
-                "estopped": self.estopped, "estop_reason": self.estop_reason, "parked": self.parked}
+                "estopped": self.estopped, "estop_reason": self.estop_reason, "parked": self.parked,
+                "coast_s": self.coast_s}
 
 
 def load_replay_state(path: str) -> dict | None:
@@ -805,6 +840,9 @@ def main(argv=None) -> int:
     parser.add_argument("--profile", default=os.environ.get("FC_PROFILE", "unknown"))
     parser.add_argument("--rate", type=float, default=50.0)
     parser.add_argument("--default-ttl", type=float, default=DEFAULT_TTL)
+    parser.add_argument("--coast-s", type=float, default=COAST_S,
+                        help="expired moving command: scale it to zero over this many s (0 = step to zero; "
+                             "at most %.1f)" % MAX_COAST_S)
     parser.add_argument("--robot-id", required=True, help="only packets addressed to this id are accepted")
     parser.add_argument("--key-file", default=DEFAULT_KEY_FILE, help="hex HMAC key, mode 0600")
     parser.add_argument("--allow-from", default="", help="comma-separated sender IPs (default: any)")
@@ -841,6 +879,8 @@ def main(argv=None) -> int:
         parser.error("--liedown-wait must be 0.5..10 s")
     if not (1.0 <= args.rate <= 200.0) or not (0.0 < args.default_ttl <= MAX_TTL):
         parser.error("rate must be 1..200 Hz and default ttl in (0, %.2f] s" % MAX_TTL)
+    if not 0.0 <= args.coast_s <= MAX_COAST_S:
+        parser.error("--coast-s must be in [0, %.1f]" % MAX_COAST_S)
     if not _ID_RE.match(args.robot_id):
         parser.error("bad --robot-id")
     try:
@@ -848,7 +888,8 @@ def main(argv=None) -> int:
     except KeyFileError as error:
         parser.error(str(error))
     allow = frozenset(ip.strip() for ip in args.allow_from.split(",") if ip.strip()) or None
-    core = BridgeCore(key, args.robot_id, default_ttl=args.default_ttl, allow_from=allow, max_vx=args.max_vx)
+    core = BridgeCore(key, args.robot_id, default_ttl=args.default_ttl, allow_from=allow, max_vx=args.max_vx,
+                      coast_s=args.coast_s)
     latch0 = read_latch(args.latch_file) if args.latch_file else None
     if latch0 is not None:   # an e-stop from before this bridge started stays latched
         core.trip(str(latch0.get("reason", "latched")))
@@ -1049,7 +1090,7 @@ def main(argv=None) -> int:
 
     thread = threading.Thread(target=udp_loop, daemon=True)
     thread.start()
-    print(f"[bridge] udp {args.bind}:{args.port} -> {args.topic} @ {args.rate:g} Hz, ttl {args.default_ttl}s, "
+    print(f"[bridge] udp {args.bind}:{args.port} -> {args.topic} @ {args.rate:g} Hz, ttl {args.default_ttl}s, coast {core.coast_s}s, "
           f"robot {args.robot_id}, allow {','.join(sorted(allow)) if allow else 'any'}, profile {args.profile}, "
           f"imu {'on ' + args.imu_topic if health else 'off'}, imu-stop {'on' if imu_guard else 'off'}, "
           f"mux-guard {'on' if mux else 'off'}, replay state {args.state_file or 'off'}, max vx {core.max_vx}, "
