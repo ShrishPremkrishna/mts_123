@@ -4,5 +4,9 @@
   "goal_width": 1.27,
   "goal_depth": 0.3,
   "ball_radius": 0.089,
-  "robot_radius": 0.18
+  "robot_radius": 0.18,
+  "goal_edit": {
+    "west_dx": -0.01,
+    "east_dx": 0.07
+  }
 }
