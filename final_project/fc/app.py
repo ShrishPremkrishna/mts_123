@@ -38,7 +38,7 @@ from . import goals as GOALS
 from . import ops as OPS
 from .play import (AUTO_AFTER_ROLL, AUTO_RESETS, FLOW_CHOICES, FLOW_DEFAULTS, FLOW_LIMITS, JOBS, RESTART_MODES, AutoPlay,
                    MatchFlow, Ticker, Warmup, action_label, banners, calibration_note, down_failed, estop_view, health, safety_banners,
-                   setup_step, PHASE_FRESH_S)
+                   robot_state, PHASE_FRESH_S)
 from .runlog import RUNS, Metrics, RunLog, list_runs
 from .sim import Sim
 from .sim import SIM_DEFAULTS
@@ -264,12 +264,13 @@ def battery_warning(b: dict | None, now: float) -> str:
     return f"Battery {b['pct']} % ({max(0, now - b['t']) / 60:.0f} min ago): swap it before playing."
 
 
-def warn_ready(setup: dict, warn: str) -> dict:
-    """Add a warning to the card's Ready question (and say it on the card as battery_warn)."""
-    setup["battery_warn"] = warn or None
-    if warn and setup.get("ready", {}).get("ask"):
-        setup["ready"] = {**setup["ready"], "ask": warn + " " + setup["ready"]["ask"]}
-    return setup
+def warn_ready(card: dict, warn: str) -> dict:
+    """Add a warning to the card's stand-up question (Ready / Re-arm / Get up; say it on the card as battery_warn)."""
+    card["battery_warn"] = warn or None
+    p = card.get("primary") or {}
+    if warn and p.get("ask") and p.get("op") in ("robot.ready", "robot.getup") and not p["args"].get("home"):
+        card["primary"] = {**p, "ask": warn + " " + p["ask"]}
+    return card
 
 
 def pov_feeds_allowed(source: str, video: str | None, camera: str, linked: bool) -> bool:
@@ -1151,6 +1152,8 @@ class App:
                             "confirmed": confirmed, "reason": reason}
         self.say(f"E-STOP {rid} ({by}{': ' + reason if reason else ''}): zero commands until Get up / Ready re-arms it",
                  robot=rid, estop=self.estops[rid])
+        if self.flow is not None and rid in self.flow.cfg:   # a player down pauses the match: Get up, then P
+            self._pause_match(f"{rid.upper()} DOWN")
 
     def _tilt_throttle(self, rid: str, lstat: dict, now: float) -> TiltThrottle:
         """The robot's tilt throttle, updated with its newest ack (sim: no acks, never active)."""
@@ -1202,21 +1205,29 @@ class App:
                         for rid in ids)
         return f"{why}, or start a mode without {'it' if len(ids) == 1 else 'them'}"
 
+    def robot_card(self, rid: str, now: float | None = None) -> dict:
+        """play.robot_state for one robot from what the app knows (the pretend robot of --dry-run-ops without a link
+        counts as linked). Caller holds the lock."""
+        now = time.monotonic() if now is None else now
+        pretend = self.dry_run_ops and self.link is None and self.sim is None
+        linked = pretend or (self.link is not None and bool((self._lstat.get(rid) or {}).get("connected")))
+        return robot_state(self.source, self.cfg[rid].host, self.dry_run_ops, self.robot_phase.get(rid),
+                           self.phase_age(rid, now), self.ops.get(rid), self.estops.get(rid), linked,
+                           str((self.robot_status.get(rid) or {}).get("detail") or ""), rid, now)
+
     def not_ready(self, rid: str) -> str | None:
-        """Why a Play mode must not start with this real robot (None = go): it needs fcctl phase ready AND bridge acks
-        (the pretend robot of --dry-run-ops without a link counts as linked). The sim is always ready. Caller holds
-        the lock. Shown on the mode tile and refused by mode.start."""
+        """Why a match / Play mode must not start with this real robot (None = go): its card state must be READY
+        (phase ready + bridge acks + no latch). The ONE ready predicate: mode tiles, K, P and the ready pips. The sim
+        is always ready. Caller holds the lock."""
         if self.sim is not None:
             return None
-        n = rid.upper()
-        if rid in self.estops:
-            return f"{n} e-stopped: Get up (G)"
-        if self.robot_phase.get(rid) != "ready":
-            return f"{n} not ready: press Ready on Home"
-        pretend = self.dry_run_ops and self.link is None
-        if not pretend and not (self.link is not None and (self._lstat.get(rid) or {}).get("connected")):
-            return f"{n} not ready: no link acks (Wi-Fi?)"
-        return None
+        st = self.robot_card(rid)
+        if st["state"] == "READY":
+            return None
+        n, act = rid.upper(), (st["primary"] or {}).get("label")
+        if st["state"] == "DOWN":
+            return f"{n} down: {act} (G)"
+        return f"{n} not ready ({st['state'].lower()}): " + (f"{act} on its card" if act else st["label"] or "wait")
 
     def out_of_play(self, rid: str) -> str | None:
         """halted(), or "no_link": the link is on and the robot's bridge has not acked within
@@ -2119,6 +2130,9 @@ class App:
             halted = [r for r in self.playing if self.halted(r)]
             if halted:
                 return {"ok": False, "error": self.halt_reason(halted)}
+            unready = [w for w in (self.not_ready(r) for r in self.playing) if w]
+            if unready:           # a real robot not standing + linked would just stand there (or lie there)
+                return {"ok": False, "error": "; ".join(unready)}
             self._begin("match", None, flow=True, score0={"blue": 0, "red": 0}, playing=list(self.playing))
             self.score = {"blue": 0, "red": 0}
             self.ticker.clear()
@@ -2372,14 +2386,15 @@ class App:
             f.pause(time.monotonic(), why)
             self.say(f"{why}: match paused at {f.score['blue']}-{f.score['red']} (Resume = Get up robots, then P;"
                      f" End match = E; ends by itself after {self._pause_end_words()} paused)")
-        elif why.startswith("E-STOP"):
-            f.pause_why = why          # an E-STOP while already paused: the prompt says the robots are down
+        elif why.startswith("E-STOP") or (why.endswith(" DOWN") and not f.pause_why.startswith("E-STOP")):
+            f.pause_why = why          # a robot down while already paused: the prompt says so
         return True
 
-    def estop(self, robot: str | None = None) -> dict:
+    def estop(self, robot: str | None = None, fell: bool = False) -> dict:
         """E-STOP (SPEC v1.1): signed e-stop burst first, then bookkeeping. robot None/"all" = every
         active robot; an unknown id also e-stops everyone (fail safe). The robot latches with its legs
-        off (damped drop); the app holds zero for it until a successful Ready re-arms it."""
+        off (damped drop); the app holds zero for it until a successful Ready re-arms it. fell: Mark fallen (the
+        operator saw a fall the robot did not report): the same latch, the card says FELL."""
         active = [r.id for r in self.active]
         targets = [robot] if robot in active else active
         t_press = time.monotonic()   # before the burst: acks to its first packets confirm it
@@ -2405,6 +2420,8 @@ class App:
                     old = self.estops.pop(rid)
                     reason = ("pressed during " + str(self.ops[rid].get("op")) if self._rearming(rid, t_press)
                               else f"pressed (was {old.get('by')}: {old.get('reason') or 'latched'})")
+                if fell:
+                    reason = "fell (marked by the operator)" + (f"; {reason}" if reason else "")
                 self._latch(rid, "operator", confirmed=self.sim is not None, reason=reason, t=t_press)
         return {"ok": True, "robots": targets, "sent": sent}
 
@@ -2770,7 +2787,8 @@ class App:
             return
         self.rejoin[rid] = time.monotonic() + REJOIN_HOLD_S
         if self.flow is not None and (self.test or {}).get("flow") and rid in self.flow.cfg:
-            self.say(f"{rid} re-armed mid-match: rejoins in {REJOIN_HOLD_S:.0f} s (match goes on)", robot=rid)
+            self.say(f"{rid} re-armed mid-match: rejoins in {REJOIN_HOLD_S:.0f} s"
+                     + (" (match paused: P resumes)" if self.flow.phase == "paused" else ""), robot=rid)
 
     def _pov_start(self, rid: str) -> None:
         """fcctl cam start (160x120 @ 5 fps MJPEG, measured 1.3 % of one Pi core, 0.13 Mbit/s) after a
@@ -2919,15 +2937,21 @@ class App:
         try:
             p = subprocess.run(cmd, capture_output=True, text=True, timeout=60, cwd=FINAL_PROJECT)
         except (subprocess.TimeoutExpired, OSError):
-            return
-        for line in reversed(p.stdout.strip().splitlines()):
+            p = None
+        for line in reversed(p.stdout.strip().splitlines() if p is not None and p.returncode == 0 else []):
             try:
                 st = json.loads(line)
             except ValueError:
                 continue
             if isinstance(st, dict):
                 self._take_status(rid, st, t_asked)
+                return
             break
+        # no answer: the old phase is not evidence any more (the card says Check, never a stale Ready / Home)
+        if rid in self.robot_phase and self.robot_phase_set_t.get(rid, -math.inf) <= t_asked:
+            self._set_phase(rid, None)
+            self.say(f"robot {rid}: fcctl status failed (rc {None if p is None else p.returncode}): state unknown",
+                     robot=rid)
 
     def _run_op(self, rid: str, state: dict, cmd: list[str], timeout: float) -> None:
         cmd = self._ssh_via(rid, cmd, state)
@@ -3066,6 +3090,7 @@ class App:
             hl = health(self.source, r.id in active, r.id in seen, (lstat or {}).get(r.id), self.link is not None,
                         self.ops.get(r.id), self.robot_phase.get(r.id), r.id in self.imu_bad, r.id in self.mux_lost,
                         estopped=r.id in self.estops)
+            nr = self.not_ready(r.id)
             # --dry-run-ops without a link: the pretend robot's "ready" counts as linked, so the flow can be rehearsed
             pretend = self.dry_run_ops and self.link is None and self.sim is None
             if pretend and self.robot_phase.get(r.id) == "ready" and r.id not in self.estops and r.id in active:
@@ -3080,18 +3105,13 @@ class App:
                 action_label(dbg, getattr(self.cmds.get(r.id), "tag", "")),
                 "role": dbg.get("role"),
                 "health": hl,
-                # ready to play: green light AND (sim, or fcctl reported phase ready). "link ok" alone is not ready.
-                "ready": hl["level"] == "ok" and (self.sim is not None or self.robot_phase.get(r.id) == "ready"),
+                "ready": r.id in active and nr is None,     # the Start check (not_ready), also for the pips
                 "estop": estop_view(r.id, self.estops[r.id], now, self.link is not None, self.sim is not None,
                                     ESTOP_RESEND_S) if r.id in self.estops else None,
-                "not_ready": self.not_ready(r.id),   # why a Play mode cannot start with it (None = can)
+                "not_ready": nr,   # why a Play mode cannot start with it (None = can)
                 "phase": self.robot_phase.get(r.id), "playing": r.id in self.playing,
                 "phase_age": None if self.phase_age(r.id, now) is None else round(self.phase_age(r.id, now), 1),
-                "setup": warn_ready(setup_step(self.source, r.host, self.dry_run_ops, self.robot_phase.get(r.id), self.ops.get(r.id),
-                                    r.id in self.estops, str((self.robot_status.get(r.id) or {}).get("detail") or ""),
-                                    age=self.phase_age(r.id), linked=pretend or bool(((lstat or {}).get(r.id) or {}).get("connected")),
-                                    estop_reason=str((self.estops.get(r.id) or {}).get("reason") or ""), rid=r.id),
-                                    battery_warning(self.battery.get(r.id), now)),
+                "setup": warn_ready(self.robot_card(r.id, now), battery_warning(self.battery.get(r.id), now)),
                 "cam": self.cams[r.id].status() if r.id in self.cams else None,
             }
         cam = []

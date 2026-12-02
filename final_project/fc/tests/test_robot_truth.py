@@ -64,12 +64,12 @@ def test_rebooted_robot_with_its_stack_off_clears_the_robot_latch_and_offers_hom
     old_phase(app, "blue", "ready")                         # standing and linked, 200 s ago
     app._latch("blue", "robot", confirmed=True, reason="fallen")
     su = setup(app, "blue")
-    assert su["step"] == "check" and su["alt"]["op"] == "robot.getup" and not su["home"]["on"]   # the Nov 30 card
+    assert su["state"] == "DOWN" and su["primary"]["op"] == "robot.getup"   # old phase: Get up (never homes)
     # battery swap + reboot: fcctl status says stack off; the Pi's latch file survives the reboot
     status(app, "blue", {"phase": "off", "estopped": True, "estop": {"reason": "fallen"}})
     assert "blue" not in app.estops and app.halted("blue") is None
     su = setup(app, "blue")
-    assert su["step"] == "home" and su["home"]["on"] and su["primary"] == "home"
+    assert su["state"] == "OFF" and su["primary"]["label"] == "Home" and su["primary"]["args"] == {"home": True}
 
 
 def test_status_older_than_the_latch_never_clears_it(app):
@@ -89,13 +89,24 @@ def test_failed_status_changes_nothing(app):
     assert "blue" in app.estops and app.robot_phase["blue"] == "ready"
 
 
+def test_failed_background_status_makes_the_phase_unknown_not_a_stale_ready(app):
+    """A status that gets no answer (ssh down) was dropped: the card kept an old "ready" and offered Ready on a robot
+    nobody could reach. Now the phase is unknown and the card says Check."""
+    app._set_phase("blue", "ready")
+    app.reply["rc"] = 255
+    app._refresh_status("blue")
+    assert "blue" not in app.robot_phase
+    su = setup(app, "blue")
+    assert su["state"] == "UNKNOWN" and su["primary"]["op"] == "robot.status"
+
+
 def test_operator_estop_needs_an_explicit_action_but_home_stays_reachable(app):
     old_phase(app, "blue", "ready")
     app.estop("blue")
     status(app, "blue", {"phase": "off", "estopped": True})
     assert app.estops["blue"]["by"] == "operator"           # a press is never cleared by a status
     su = setup(app, "blue")
-    assert su["step"] == "home" and su["home"]["on"]         # ... but the stack is off: Home on the stand
+    assert su["state"] == "OFF" and su["primary"]["label"] == "Home"   # ... but the stack is off: Home on the stand
 
 
 def test_robot_latch_kept_while_its_acks_say_latched_or_it_is_limp(app):
@@ -119,8 +130,7 @@ def test_legs_off_while_expected_standing_counts_as_down(app):
     e = app.estops["blue"]
     assert e["by"] == "robot" and e["reason"] == "legs off" and app.halted("blue") == "estopped"
     su = setup(app, "blue")
-    assert su["alt"]["op"] == "robot.getup" and su["primary"] == "alt" and "BELLY OR FEET" in su["say"]
-    assert not su["ready"]["on"] and not su["home"]["on"]
+    assert su["state"] == "DOWN" and su["primary"]["op"] == "robot.getup" and "BELLY OR FEET" in su["say"]
 
 
 def test_lying_down_on_purpose_is_not_a_fall(app):
@@ -156,7 +166,7 @@ def test_home_rearms_like_fcctl(app, monkeypatch):
     assert app.robot_op({"robot": "blue", "op": "ready", "confirm": True, "home": True})["ok"]
     assert wait(lambda: not app.ops["blue"]["running"], 2)
     assert "blue" not in app.estops and app.robot_phase["blue"] == "homed"
-    assert setup(app, "blue")["step"] == "stand"             # next: Ready on the floor, not Get up
+    assert setup(app, "blue")["state"] == "HOMED"            # next: Ready on the floor, not Get up
 
 
 def test_status_watch_rechecks_a_stale_down_robot_and_a_tipped_one(app, monkeypatch):

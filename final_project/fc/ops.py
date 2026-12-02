@@ -222,6 +222,9 @@ def _when_kickoff(app):
     halted = [r for r in app.playing if app.halted(r)]
     if halted:
         return {"reason": app.halt_reason(halted)}
+    unready = [w for w in (app.not_ready(r) for r in app.playing) if w]   # the same check as the mode tiles
+    if unready:
+        return {"reason": "; ".join(unready)}
     return {"label": "Restart" if app.flow else "Kickoff"}
 
 
@@ -241,7 +244,10 @@ def _when_pause(app):
 
 
 def _when_resume(app):
-    return {} if _flow_phase(app) == "paused" else {"reason": "not paused"}
+    if _flow_phase(app) != "paused":
+        return {"reason": "not paused"}
+    down = [r for r in app.flow.cfg if r in app.estops]     # allowed: the others play on, it holds zero until Get up
+    return {"label": f"Resume without {', '.join(r.upper() for r in down)}"} if down else {}
 
 
 def _when_estop_clear(app):
@@ -257,11 +263,13 @@ def _stop(app, a):
 
 
 @op("estop", "E-stop", "Legs off (damped drop) for one robot or all; latched until Ready re-arms it. "
-    "An unknown robot id e-stops every robot (fail safe) and says so.", "safety", key="Esc", safety="stop",
-    robot=P("str", "robot id; omit for all"))
+    "An unknown robot id e-stops every robot (fail safe) and says so. fell=true is the card's Mark fallen (a fall "
+    "the robot did not report): the same latch, so the next Get up really cycles the walker; a match pauses.",
+    "safety", key="Esc", safety="stop",
+    robot=P("str", "robot id; omit for all"), fell=P("bool", "Mark fallen: the card says FELL", default=False))
 def _estop(app, a):
     rid = a.get("robot")
-    res = app.estop(rid)
+    res = app.estop(rid, fell=a.get("fell") is True)
     if rid not in (None, "", "all") and rid not in [r.id for r in app.active]:
         res["warnings"] = [f"unknown robot {rid!r}: e-stopped every robot"]
     return res
@@ -420,7 +428,8 @@ def _ready(app, a):
 @op("robot.getup", "Get up", "fcctl getup: a fallen / e-stopped robot back into play WITHOUT homing (~20 s): tilt gate "
     "(refuses unless the IMU says upright: set it on its belly or feet), re-arm, stand, link. The stack must be running "
     "(else it needs Ready with homing, on the stand); an IMU-fault latch (imu_*) stays down (check the IMU, then Ready). "
-    "In a match the robot rejoins after a short hold; the match is not paused. E-stop / R3 still win.", "robot",
+    "A match pauses while a player is down; after Get up, P resumes (the robot rejoins after a short hold). "
+    "E-stop / R3 still win.", "robot",
     safety="confirm", ask=GETUP_ASK, when=_real_robots, robot=P("robot", required=True, choices=_robots),
     confirm=P("bool", "must be true", required=True, choices=[True]))
 def _getup(app, a):

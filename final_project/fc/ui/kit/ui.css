@@ -137,7 +137,11 @@ button { font:inherit; color:inherit; background:none; border:0; padding:0; curs
 /* the robot card's physical instruction (PUT BLUE ON THE STAND): the biggest line while it applies */
 .card .say { font-size:var(--t-5); color:var(--c-ink); }
 .card .say[data-level="bad"] { color:var(--c-red-soft); } .card .say[data-level="ok"] { color:var(--c-ok); }
-.card .acts.pair { display:grid; grid-template-columns:1fr 1fr; }
+/* the card's More: the actions that are not the next step, collapsed */
+.card details.more summary { list-style:none; cursor:pointer; display:inline-flex; }
+.card details.more summary::-webkit-details-marker { display:none; }
+.card details.more[open] summary { color:var(--c-ink); }
+.card details.more > .acts { margin-top:var(--s-2); }
 .card .btn.big { padding:var(--s-3) var(--s-4); font-size:var(--t-3); }
 .card .ballr { display:inline-flex; align-items:center; gap:var(--s-1); color:var(--c-ink-2); font-weight:600; }
 .card .ballr input { width:4.5em; padding:var(--s-1) var(--s-2); border-radius:var(--r-key); background:var(--c-bg); color:var(--c-ink);
