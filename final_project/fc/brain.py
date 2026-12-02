@@ -20,7 +20,7 @@ The system, from the top:
      or clear a slow ball in front of goal, or sweep one off the goal line (gk_sweep_v).
   6. Safety on every command: fences (targets kept wall_margin_m off the fence segments; goal mouths are open, posts
      and nets kept robot_radius + goal_clear_m away; speed toward any of them capped to what can brake; a ball on a
-     fence is banked off it, or pushed along it (wall_along_deg; a corner ball is left to the referee); 1v1 at a goal with our tag or the ball unseen: hold), any other tracked robot (no rams,
+     fence is pushed along it (wall_along_deg, never steeply into it; a corner ball is left to the referee); 1v1 at a goal with our tag or the ball unseen: hold), any other tracked robot (no rams,
      bodies >= opp_gap_m apart, any role), contact speed near the ball, the gait band, rate limits (shape).
 
 Geometry: B = ball, u = unit push direction (ball -> aim point in the attack goal), n = u rotated +90 deg. For the robot
@@ -41,8 +41,6 @@ constant in TUNE, measured or found in the sim; notes/brain.md has the experimen
   wall_brake        deceleration the fence guard allows for, m/s^2 (lower = brakes earlier)
   aggression        Coach, 0..1: how close the ball player may come to the other robot (stop at 0.45 - 0.09a m,
                     never under 2 robot_radius + opp_gap_m = 0.42 m)
-  wall_room_s       a ball on a fence we would push into it (> 60 deg off the fence line): back up to 0.45 m from it
-                    and hold this long (it rebounds / the referee frees it), then play on; 0 = off (_wall_room)
   goto_db_deg       heading deadband, deg (0 = off): heading error below it -> wz exactly 0 (the robot's IMU heading
                     hold steers); turning again only above twice it, never with |wz| < wz_floor 0.15 (_head_db)
   yaw_tau_s         steering heading low-pass, s (0 = off): the yaw the steering laws use is smoothed (rolled on by the
@@ -62,15 +60,6 @@ constant in TUNE, measured or found in the sim; notes/brain.md has the experimen
                     the aim < this, |wz| <= gate_wz, the run >= gate_run_m, the ball >= gate_ball_m away (unless
                     carrying it straight at the goal), no fence within gate_fence_m ahead, no robot within gate_opp_m;
                     else trot. Once fast, gait_min_fast_s holds as before (_fast_gate, _gait; dbg gait "gated")
-  wall_room_vmin    fence back-off judged on the push, m/s (0 = off: any phase, on the robot -> ball bearing, always
-                    the full hold): only a push in contact fires it (dr_carry, clear / sweep push) whose planned
-                    direction and robot -> ball both go into the fence; a ball path into the mouth is a shot; the
-                    hold waits only while the ball moves faster than this;
-                    a dead ball: back off, then re-plan at once (_wall_room)
-  wall_along_deg    side-fence ball, deg (0 = off: banked off the fence, a corner ball pushed into the corner): push
-                    along the fence toward the attack goal this far inward (_feasible_dir steepens it as the stage
-                    needs); a slow corner ball is not pressed, the attacker stands corner_off_m off it facing it until
-                    a referee frees it (_wall_aim, _corner_hold; dbg phase corner_hold)
   gk_sweep_v        keeper sweep, m/s (0 = off): a ball slower than this just in front of our goal mouth (where the
                     clear has no room), which the keeper is behind for the push and reaches first or with its stage
                     clear of the other robot, is pushed along the goal line to its side and gk_sweep_deg out of the
@@ -122,9 +111,6 @@ DEFAULTS = {
     # gait commitment (_gait), s, 0 = off: up-shift to the fast gait only after wanting it this long; once fast stay
     # fast at least this long unless a real slow-down is needed (stop, turn on the spot, guard, ball close, arrival)
     "gait_up_s": 0.0, "gait_min_fast_s": 0.0,
-    # a ball on the fence that we would push into it: back off and hold this long so it can come out (_wall_room),
-    # s, 0 = off
-    "wall_room_s": 0.0,
     # heading deadband (Brain._head_db), deg, 0 = off: below it wz is exactly 0 (the robot's IMU heading hold
     # steers), the turn comes back above twice it, and a nonzero wz is >= wz_floor
     "goto_db_deg": 0.0,
@@ -139,12 +125,6 @@ DEFAULTS = {
     "carrot_blend_deg": 0.0,
     # fast-gait entry gate (_fast_gate), deg, 0 = off: up-shift only when the fast stint will be a clean straight run
     "fast_gate_deg": 0.0,
-    # fence back-off judged on the push (_wall_room), m/s, 0 = off (any phase, robot -> ball bearing, always hold):
-    # only a carry / push contact fires it, and the hold waits only for a ball moving faster than this
-    "wall_room_vmin": 0.0,
-    # side-fence ball (_wall_aim), deg, 0 = off (bank shot, corner ball pushed into the corner): push along the fence
-    # toward the attack goal this far inward; a corner ball is not pressed, the attacker stands off (_corner_hold)
-    "wall_along_deg": 0.0,
     # keeper sweep (_sweep), m/s, 0 = off: a ball slower than this at our goal mouth, which the keeper reaches first or
     # without the other robot in the way, is pushed out along the goal line to the near side, never goalward
     "gk_sweep_v": 0.0,
@@ -259,10 +239,10 @@ TUNE = {
     # the old guard doc "the body reaches ~0.16 m"). Dec 2 run 20261202T105229Z: the 0.18 m circle forced a 40-45 deg
     # push into the fence for a ball on it and the robot pinned it ~80 s twice
     "body_half_w": 0.12, "body_half_l": 0.17, "body_margin": 0.02,
-    # fence ball room (_wall_room, on with wall_room_s): the ball centre within ball_radius + wall_room_ball_m of a
-    # fence, our push more than wall_room_deg off the fence line -> back up to wall_room_m (centre to centre: a
-    # 0.18 m surface gap) and hold
-    "wall_room_ball_m": 0.04, "wall_room_deg": 60.0, "wall_room_m": 0.45,
+    # a ball on a side fence (_wall_aim): pushed along it toward the attack goal this far into the field
+    # (_feasible_dir steepens it as the stage needs: ~20 deg into the fence for a ball touching it); our own end
+    # fence: along it away from the mouth, this far into the field (Dec 2 run 20261202T081924Z t 58-61 s)
+    "wall_along_deg": 15.0,
     # corner ball (_corner_ball): the ball surface within corner_gap_m of both fences (the ball held >= ball_radius
     # off each, _ball_in) is not pressed: the attacker stands corner_off_m (centres) off it toward the field centre,
     # facing it (a referee frees it), until the ball has moved corner_release_m from where it was caught
@@ -494,7 +474,6 @@ class Brain:
         self.fenced = False       # the fence guard changed this tick's command
         self.yf, self.yf_t = None, -1e9  # steering heading (low-passed yaw, _steer_yaw) and its time
         self.head_on = False      # heading deadband: turning (error went above 2 goto_db_deg, not yet below it)
-        self.room: list | None = None  # fence ball room: [since, ball x, y, standoff x, y, held since] (_wall_room)
         self.corner: tuple | None = None   # a corner ball, where it was caught (_corner_ball)
         self.bs: list | None = None  # contest: smoothed ball (x, y, vx, vy) at observation time bs_tobs
         self.bs_tobs = -1e9
@@ -602,7 +581,6 @@ class Brain:
             want, dbg = self._defend(pose, Bd, bvd, others, p, t)
             if self.solo and not dbg["phase"].startswith("clear"):  # the dribble turn commitment, also
                 want = Cmd(want.vx, want.vy, self._turn_commit(want.wz, False, t, p), want.tag)  # for the goalie
-        want, dbg = self._wall_room(pose, B, want, dbg, others, t, p, bv)
         want, dbg = self._unstick(pose, want, dbg, t, p)
         f = self.f
         if (not self.solo and abs(pose.x) > f.length / 2 - p["blind_goal_m"] and abs(pose.y) < f.goal_width / 2 + 0.3
@@ -1103,8 +1081,7 @@ class Brain:
     def _wall_aim(self, B, aim, p: dict):
         """Push direction for a ball within wall_ball_m of a fence (None = not a wall ball): the robot cannot get
         behind it. Side fence: along it toward the attack goal, wall_along_deg inward (the walker pushes at 0.1-0.4
-        m/s, too slow for a bank to come off the fence); wall_along_deg 0: the old bank, at the goal mirrored through
-        the fence. Two fences (not yet a corner ball): never into the corner; at the attacked end toward the goal, at
+        m/s, too slow for a bank to come off the fence). Two fences (not yet a corner ball): never into the corner; at the attacked end toward the goal, at
         our own end along the side fence.
         Our own end fence beside the mouth: along it away from the mouth (device-free: blue, ball (-1.536, 0.9) was
         pushed (-0.42, -0.91), toward its own mouth). _feasible_dir then steepens it as needed (a ball touching the
@@ -1118,12 +1095,9 @@ class Brain:
             near = ["y"]     # our own end: along the side fence toward the attack end
         if near[0] == "y":
             a = math.radians(p["wall_along_deg"])
-            if a > 0:
-                return math.copysign(math.cos(a), aim[0] - B[0]), -math.copysign(math.sin(a), B[1])
-            yw = math.copysign(self.f.width / 2, B[1])
-            return unit(aim[0] - B[0], 2 * yw - aim[1] - B[1])
+            return math.copysign(math.cos(a), aim[0] - B[0]), -math.copysign(math.sin(a), B[1])
         if B[0] * self.own_x > 0:   # our own end fence: along it away from our mouth, toward the side fence and the
-            a = math.radians(p["wall_along_deg"] or 15.0)   # field (never toward our goal line)
+            a = math.radians(p["wall_along_deg"])   # field (never toward our goal line)
             return math.copysign(math.sin(a), self.att_x), math.copysign(math.cos(a), B[1])
         return None  # the attacked end fence: the goal is in that fence, aim straight (it slides along into the mouth)
 
@@ -1153,70 +1127,6 @@ class Brain:
                               tag="corner_hold", back_blend=p["return_back_vx"]), dbg
         err = wrap(math.atan2(B[1] - pose.y, B[0] - pose.x) - pose.yaw)
         return Cmd(0.0, 0.0, self._head_db(err, p["k_turn"] * err, p), "corner_hold"), dbg
-
-    def _wall_room(self, pose: Pose, B, want: Cmd, dbg: dict, others, t: float, p: dict, bv=(0.0, 0.0)):
-        """Give a fence ball room (owner, Dec 1 night: the robot pinned the ball on the fence, it could not bounce
-        out). Any role: a ball whose centre is within ball_radius + wall_room_ball_m of a fence (side fences, end
-        fences beside the mouths) that we are walking at (surface gap < 0.15 m, ball within 60 deg of the nose) with
-        the push (robot -> ball) more than wall_room_deg off the fence line, into it, is not pushed: we back up the
-        way we came to wall_room_m from the ball (centres), hold there facing it wall_room_s (it rebounds, or the
-        referee frees it), then play on. A push along the fence (shallower) passes. Ends early once the ball moves
-        0.1 m. wall_room_s 0 = off.
-        wall_room_vmin on (Dec 2 floor, run 20261202T081924Z t 100-107 s: a dead ball on the end fence beside the
-        post, the dribble routing below it to push it along the fence into the mouth; robot -> ball mid-approach
-        pointed into the fence, so it backed off three times without a touch): only a push in contact fires it (the
-        carry dr_carry, a clear / sweep push), and only when both the planned push (dbg push) and the contact push
-        (robot -> ball) go into the fence; a push whose ball path crosses the goal line inside the mouth is a shot,
-        not into the fence; and the hold waits only while the ball moves faster
-        than wall_room_vmin (a dead ball never rebounds): backed off, the robot re-plans at once."""
-        hold, vmin = p["wall_room_s"], p["wall_room_vmin"]
-        rm = self.room
-        if rm is not None and (hold <= 0 or math.hypot(B[0] - rm[1], B[1] - rm[2]) > 0.1 or t >= rm[0] + hold + 2.0
-                               or (rm[5] is not None and t >= rm[5] + hold)):
-            self.room = rm = None
-        if hold <= 0:
-            return want, dbg
-        f = self.f
-        if rm is None:
-            dx, dy = B[0] - pose.x, B[1] - pose.y
-            gap = math.hypot(dx, dy) - f.ball_radius - f.robot_radius
-            if gap >= 0.15 or want.vx <= 0.05 or math.cos(wrap(math.atan2(dy, dx) - pose.yaw)) < 0.5:
-                return want, dbg
-            if vmin > 0 and dbg.get("phase") not in ("dr_carry", "clear_push", "sweep_push"):
-                return want, dbg   # route / chase / approach: robot -> ball is not the push we will make
-            u = unit(dx, dy)
-            hl, hw = f.length / 2, f.width / 2
-            fences = [(hw - abs(B[1]), 0.0, -math.copysign(1.0, B[1]))]   # (ball distance, inward normal)
-            if abs(B[1]) >= f.goal_width / 2:
-                fences.append((hl - abs(B[0]), -math.copysign(1.0, B[0]), 0.0))
-            into = math.sin(math.radians(p["wall_room_deg"]))
-
-            def pinned(d, nx, ny, u):   # the ball on this fence and the push u into it
-                if d >= f.ball_radius + p["wall_room_ball_m"] or -(u[0] * nx + u[1] * ny) <= into:
-                    return False
-                if vmin > 0 and nx:  # end fence: a ball path crossing the goal line inside the mouth is a shot
-                    return abs(B[1] + u[1] / u[0] * (-nx * hl - B[0])) >= f.goal_width / 2
-                return True
-
-            pu = dbg.get("push") if vmin > 0 else None   # the planned push must agree (a carry is lined up within
-            if not any(pinned(*fc, u) and (pu is None or pinned(*fc, pu)) for fc in fences):   # ~17 deg of it)
-                return want, dbg
-            S = self._clamp_field((B[0] - u[0] * p["wall_room_m"], B[1] - u[1] * p["wall_room_m"]), p)
-            self.room = rm = [t, B[0], B[1], S[0], S[1], None]   # since, ball, standoff, arrived at
-        S = (rm[3], rm[4])
-        if rm[5] is None and (math.hypot(S[0] - pose.x, S[1] - pose.y) < 0.03 or t >= rm[0] + 2.0
-                              or math.hypot(pose.x - B[0], pose.y - B[1]) >= p["wall_room_m"] - 0.02):
-            rm[5] = t
-        if rm[5] is not None and vmin > 0 and math.hypot(bv[0], bv[1]) < vmin:
-            self.room = None   # backed off and the ball is dead: no rebound to wait for, play on (re-plan)
-            return want, dbg
-        self.pushing = False
-        if rm[5] is None:   # back up straight (allow_back: the standoff is right behind us)
-            cmd = self._goto(pose, S, p, min(p["max_vx"], p["gait_lo"]), others, slow_r=0.1, allow_back=True,
-                             tag="wall_room", back_blend=p["return_back_vx"])
-        else:               # hold, facing the ball
-            cmd = Cmd(0.0, 0.0, p["k_turn"] * wrap(math.atan2(B[1] - pose.y, B[0] - pose.x) - pose.yaw), "wall_room")
-        return cmd, {**dbg, "phase": "wall_room", "target": [round(S[0], 3), round(S[1], 3)], "hold": rm[5] is not None}
 
     # ------------------------------------------------------------------ other robots
     def _opp_guard(self, pose: Pose, want: Cmd, others, p: dict, vel=None, ball=None) -> Cmd:
@@ -1393,7 +1303,7 @@ class Brain:
         of an unreachable shot line (the 0.18 m circle forced 40-45 deg: pinned, run 20261202T105229Z). Never a
         push toward our own goal line, except along our own end fence away from the mouth (its ray meets our goal
         line outside the mouth, moving away from the centre line); for a ball near a fence (wall_ball_m) never one
-        more than wall_steep_deg into it (pinned: the old _wall_room backed off from those after the fact), near two
+        more than wall_steep_deg into it (pinned; this replaces the _wall_room back-off), near two
         never one toward both (into the corner). None reachable (a ball in a pocket by a corner): the allowed one
         nearest the aim (the robot gets as close as the fence lets it)."""
         f = self.f
