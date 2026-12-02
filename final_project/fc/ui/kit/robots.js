@@ -70,10 +70,12 @@ async function runAction(ops, rid, p, seenT, quiet) {
 // Re-arm) needs a fresh phase: with an old one the fcctl status runs WHILE the question is open, and after Yes it acts
 // only if the fresh state is still the one asked about (re-read from the CURRENT card after the waits) and no latch
 // landed since Yes. Get up needs no status (it never homes; fcctl refuses a dead stack and a robot on its side). Every
-// early return says why in a toast: no silent lost clicks.
-export async function setupPress(ops, r) {
+// early return says why in a toast: no silent lost clicks. k: press that card action (primary or More) instead of the
+// primary (G: Get up, also where the primary is the operator E-STOP's Stack off).
+const action = (pr, k) => { const su = (pr && pr.setup) || {}; return k ? [su.primary, ...(su.more || [])].find((a) => a && a.k === k) || null : su.primary; };
+export async function setupPress(ops, r, k) {
   if (busy.has(r.id)) { ops.toast(`${NAME(r.id)}: still checking the last press, wait`, "bad"); return; }
-  const pr0 = card(ops, r.id), p0 = (pr0.setup || {}).primary;
+  const pr0 = card(ops, r.id), p0 = action(pr0, k);
   if (!p0) { ops.toast(`${NAME(r.id)}: ${cap(say(pr0)) || "nothing to press now"}`, "bad"); return; }
   busy.add(r.id);
   let go = null, yes = null;
@@ -93,7 +95,7 @@ export async function setupPress(ops, r) {
     if (pr && needFresh && !isFresh(pr)) pr = (await freshStatus(ops, r.id)) && card(ops, r.id);   // it took a while: check again
     if (!pr) { ops.toast(`${NAME(r.id)}: no answer from fcctl status (power, Wi-Fi). Nothing moved`, "bad"); return; }
     if (latchedSince(ops, r.id, yes)) { ops.toast(`${NAME(r.id)}: E-STOP pressed after you confirmed: nothing moved`, "bad"); return; }
-    const p = (pr.setup || {}).primary;
+    const p = action(pr, k);
     if (!p || p.op !== p0.op || pr.setup.state !== pr0.setup.state || !!(p.args || {}).home !== !!(p0.args || {}).home) {
       ops.toast(`${NAME(r.id)} changed: ${cap(say(pr))}. Nothing moved: press again`, "bad");
       return;
@@ -165,19 +167,21 @@ export function setupAllBar(s, ops) {
 // healthy one), and that question's focus starts on Cancel.
 const stateOf = (s, rid) => ((s.play.robots[rid] || {}).setup || {}).state;
 const downOf = (s) => s && s.active.find((rid) => stateOf(s, rid) === "DOWN" || (s.source === "sim" && s.estop[rid]));
+// what G does for a DOWN robot: its Get up (primary after a fall, under More after the operator's E-STOP) or Re-arm (IMU)
+const upAction = (s, rid) => { const pr = s.play.robots[rid] || {}; return action(pr, "getup") || action(pr, "rearm"); };
 export function getUpOp(ops) {
   return { name: "robot.getup_next", label: "Get up", key: "G",
     avail: (s) => {
       const rid = downOf(s);
       if (!rid) return { label: "Fallen?" };
-      const p = (s.play.robots[rid].setup || {}).primary;
+      const p = upAction(s, rid);
       return { label: `${(p && p.label) || "Get up"} ${NAME(rid)}` };
     },
     run: async (s) => {
       if (!s) return;
       const rid = downOf(s);
       if (rid && s.source === "sim") return ops.run("estop.clear", { robot: rid }, { done: `${NAME(rid)} back up (sim)` });
-      if (rid) return setupPress(ops, s.robots.find((q) => q.id === rid));
+      if (rid) return setupPress(ops, s.robots.find((q) => q.id === rid), (upAction(s, rid) || {}).k);
       const held = s.active.find((q) => s.estop[q] || stateOf(s, q) === "BUSY");
       if (held) {
         ops.toast(`${NAME(held)}: ${cap(say(s.play.robots[held] || {})) || "busy"}. To mark another robot fallen: its card, More`, "bad");
@@ -248,13 +252,16 @@ export function robotCard(s, r, ops, opt = {}) {
     prog != null ? h("div", { class: "meter" }, h("i", { style: { width: prog + "%" } })) : null,
     real && p ? h("div", { class: "acts" }, h("button", { class: "btn big", type: "button", "data-k": `primary-${p.k}`, "data-tone": mine ? null : "go",
       "aria-disabled": String(mine), title: p.ask || p.label, onclick: () => setupPress(ops, r) },
-      mine ? "Checking…" : p.label, su.state === "DOWN" ? h("span", { class: "key" }, "G") : null)) : null,
+      mine ? "Checking…" : p.label, ["getup", "rearm"].includes(p.k) ? h("span", { class: "key" }, "G") : null)) : null,
     more.length ? h("details", { class: "more", open: moreOpen.has(r.id) || null,
       ontoggle: (e) => { if (e.currentTarget.open) moreOpen.add(r.id); else moreOpen.delete(r.id); } },
       h("summary", { class: "btn" }, "More"), h("div", { class: "acts" }, more)) : null,
     h("div", { class: "acts" },
       s.estop[r.id] && !real ? h("button", { class: "btn", type: "button", "data-k": "clear", "data-tone": "go", onclick: () => ops.run("estop.clear", { robot: r.id }) }, "Clear e-stop") : null,
-      h("button", { class: "btn", type: "button", "data-k": "estop", "data-tone": "stop", onclick: () => ops.run("estop", { robot: r.id }, { done: `E-stop sent to ${NAME(r.id)}`, level: "bad" }) }, `E-stop ${NAME(r.id)}`)));
+      h("button", { class: "btn", type: "button", "data-k": "estop", "data-tone": "stop", onclick: (e) => {
+        e.currentTarget.textContent = `E-stop ${NAME(r.id)}: sending…`;   // at once; the card turns STOPPED when the robot acks
+        ops.run("estop", { robot: r.id }, { done: `E-stop sent to ${NAME(r.id)}`, level: "bad" });
+      } }, `E-stop ${NAME(r.id)}`)));
 }
 
 // the field camera as a card: found, calibrated, frame rate; Fit field re-fits it from the four corner tags

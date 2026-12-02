@@ -977,7 +977,8 @@ def estop_view(rid: str, e: dict, now: float, has_link: bool, sim: bool, resend_
     if e.get("by") == "robot":
         text, lvl = f"{n} E-STOPPED by the robot ({why}): legs off. Re-arm = {rearm_word(why)}", "bad"
     elif e.get("confirmed"):
-        text, lvl = f"{n} E-STOPPED: legs off, latched{' (sim)' if sim else ''}. Re-arm = Get up", "bad"
+        text, lvl = (f"{n} E-STOPPED: legs off, latched (sim). Re-arm = Get up" if sim else
+                     f"{n} E-STOPPED: legs off, latched. On the stand: Stack off, then Home (or Get up)"), "bad"
     elif not has_link:
         text, lvl = (f"{n} E-STOP: link off, nothing was sent (it stops by itself in 0.25 s). Legs off: lift and tilt "
                      "it, or its power switch"), "bad"
@@ -998,7 +999,8 @@ def safety_banners(cfg: dict[str, RobotCfg], active, estops: dict, ops: dict, no
     same = len(views) > 1 and len(views) == len(active) and all(v["confirmed"] and v["by"] != "robot" for v in views.values())
     if same:
         out.append({"robot": None, "team": None, "level": "bad", "kind": "estop",
-                    "text": f"ALL ROBOTS E-STOPPED: legs off, latched{' (sim)' if sim else ''}. Re-arm = Get up"})
+                    "text": "ALL ROBOTS E-STOPPED: legs off, latched (sim). Re-arm = Get up" if sim else
+                            "ALL ROBOTS E-STOPPED: legs off, latched. On the stand: Stack off, then Home (or Get up)"})
     for rid in active:
         if rid in views and not same:
             out.append({"robot": rid, "team": cfg[rid].team, "level": "bad", "kind": "estop", "text": views[rid]["text"]})
@@ -1070,7 +1072,8 @@ def robot_state(source: str, host: str, dry_run: bool, phase: str | None, age: f
       HOMED    stack running, legs off or standing without a link                           -> Ready ("on the floor?")
       BUSY     an op runs (or a Ready that ended "ready" waits LINK_GRACE_S for acks)       -> nothing
       READY    phase ready + bridge acks + no latch                                         -> nothing (Start on Play)
-      DOWN     latched (fallen, E-stop, legs off, Mark fallen), stack running or unknown    -> Get up (Re-arm: IMU)
+      DOWN     latched, stack running or unknown: fell (robot cutoff, legs off, Mark fallen) -> Get up (Re-arm: IMU);
+               the operator's E-STOP -> on the stand, Stack off (then OFF: Home); Get up under More
       ERROR    fault, or a fresh "ready" with no acks                                       -> Check again
     Home is never the primary outside OFF. Get up never homes (fcctl getup refuses a dead stack), so it is offered
     for a latch even when the phase is old or unknown. An old phase is shown as it was: the UI runs robot.status
@@ -1108,9 +1111,14 @@ def robot_state(source: str, host: str, dry_run: bool, phase: str | None, age: f
         if why.startswith("imu_"):
             return {**out, "state": "DOWN", "say": f"{n} IMU FAULT ({why}): CHECK THE IMU, THEN RE-ARM",
                     "primary": _act("robot.ready", "Re-arm", ask=REARM_ASK, k="rearm"), "more": [STACK_OFF]}
-        word = "FELL" if latch.get("by") == "robot" or why.startswith("fell") else "STOPPED"
-        return {**out, "state": "DOWN", "say": f"{n} {word}: SET IT ON ITS BELLY OR FEET, THEN GET UP",
-                "primary": _act("robot.getup", "Get up", ask=GETUP_ASK, k="getup"), "more": [STACK_OFF]}
+        getup = _act("robot.getup", "Get up", ask=GETUP_ASK, k="getup")
+        if latch.get("by") == "robot" or why.startswith("fell"):    # a fall (the robot's cutoff, Mark fallen)
+            return {**out, "state": "DOWN", "say": f"{n} FELL: SET IT ON ITS BELLY OR FEET, THEN GET UP",
+                    "primary": getup, "more": [STACK_OFF]}
+        # the operator's E-STOP: the robot goes back on the stand (owner Dec 1); Stack off, then Home (state OFF)
+        # re-homes and re-arms it. Get up (G, the paused match's GET UP) stays, for standing it up where it lies
+        return {**out, "state": "DOWN", "say": f"{n} STOPPED: PUT IT ON THE STAND, THEN STACK OFF (THEN HOME)",
+                "primary": {**STACK_OFF, "ask": STACK_OFF_ASK + " Is it on the stand?"}, "more": [getup]}
     if phase is None:
         return {**out, "say": f"{n}: NOT CHECKED YET", "primary": CHECK}
     if phase in ("homed", "standing"):

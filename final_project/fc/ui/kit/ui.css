@@ -53,6 +53,9 @@ button { font:inherit; color:inherit; background:none; border:0; padding:0; curs
   background:repeating-linear-gradient(-45deg, var(--c-volt) 0 .45em, #111 .45em .9em) left/.55em 100% no-repeat, #b8140c; }
 .bigstop[data-safety="estop"] .key { color:#b8140c; box-shadow:0 .12em 0 #5c0d08; }
 .bigstop:active { transform:translateY(.1em); }
+.bigstop[data-pressed] { box-shadow:var(--shadow), 0 0 0 .2rem #fff; }
+.bigstop[data-pressed]::after { content:attr(data-pressed); font:700 var(--t-1)/1 var(--f-text); letter-spacing:.04em; }
+.bigstop[data-pressed="NOT SENT"] { box-shadow:var(--shadow), 0 0 0 .2rem var(--c-volt); }
 
 /* battery: always shown; below 50 % it pulses gently, below 25 % (or the server's swap warning) it is red */
 .batt { color:var(--c-ink-2); font-size:var(--t-1); font-weight:700; }

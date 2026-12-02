@@ -269,7 +269,7 @@ def test_robot_state_table_one_primary_per_state_and_home_only_when_off():
         (("lowering", None, None, old, True), ("UNKNOWN", "robot.status", "Check")),  # acks + an old non-ready phase
         (("error", None, None, old, True), ("UNKNOWN", "robot.status", "Check")),     # are never READY
         (("ready", None, robot, 1.0, True), ("DOWN", "robot.getup", "Get up")),
-        (("homed", None, oper, old, False), ("DOWN", "robot.getup", "Get up")),      # Get up never homes: no status
+        (("homed", None, oper, old, False), ("DOWN", "robot.down", "Stack off")),    # operator E-STOP: the stand path
         ((None, None, robot, None, False), ("DOWN", "robot.getup", "Get up")),
         (("homed", None, {"by": "robot", "reason": "imu_frozen"}, 1.0, False), ("DOWN", "robot.ready", "Re-arm")),
         (("homed", running, None, 1.0, False), ("BUSY", None, None)),
@@ -288,6 +288,14 @@ def test_robot_state_table_one_primary_per_state_and_home_only_when_off():
     assert _rs("ready", latch=robot)["say"].startswith("BLUE FELL") and _rs("ready", latch=oper)["say"].startswith("BLUE STOPPED")
     assert _rs("ready", latch={"by": "operator", "reason": "fell (marked by the operator)"})["say"].startswith("BLUE FELL")
     assert "BELLY OR FEET" in _rs("ready", latch=robot)["say"]
+    # the operator's E-STOP (owner Dec 1: "after an E-STOP I put it back on the stand"): on the stand, Stack off, then
+    # Home (state OFF re-homes and re-arms); Get up stays under More (G); a fall (robot cutoff, Mark fallen) leads with it
+    st = _rs("homed", latch=oper)
+    assert "ON THE STAND" in st["say"] and "ON THE STAND" in st["primary"]["ask"] and st["primary"]["args"] == {}
+    assert [m["op"] for m in st["more"]] == ["robot.getup"]
+    assert _rs("off", latch=oper)["primary"]["label"] == "Home"
+    mark = _rs("homed", latch={"by": "operator", "reason": "fell (marked by the operator)"})
+    assert mark["primary"]["op"] == "robot.getup" and mark["say"].startswith("BLUE FELL")
     from fc.play import robot_state
     assert robot_state("sim", "", False, None, None, None, None, False)["state"] == "SIM"
     assert robot_state("camera", "", False, None, None, None, None, False)["primary"] is None   # no host

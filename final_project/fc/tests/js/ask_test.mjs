@@ -224,6 +224,21 @@ await press;
 assert.deepEqual(sent.filter((x) => x.name === "robot.ready").map((x) => [x.robot, x.home, x.seen_t]), [["blue", true, 205], ["red", true, 205]]);
 assert.match(notes2.at(-1), /BLUE: refused blue · RED: refused red/);
 
+// after the operator's E-STOP the card leads with the stand path (Stack off, then Home); G still runs Get up (More)
+s2.play.robots.blue = { phase: "homed", phase_age: 1, setup: { state: "DOWN", say: "BLUE STOPPED: PUT IT ON THE STAND, THEN STACK OFF (THEN HOME)",
+  primary: { k: "stack-off", op: "robot.down", label: "Stack off", args: {}, ask: "On the stand?" },
+  more: [{ k: "getup", op: "robot.getup", label: "Get up", args: {}, ask: "Belly or feet?" }] } };
+s2.play.robots.red = readyCard(); s2.estop = { blue: { by: "operator", wall: "20:02:00", confirmed: true } };
+reply = () => ({ ok: true }); sent.length = 0;
+assert.equal(getUpOp(ops2).avail(s2).label, "Get up BLUE");
+press = getUpOp(ops2).run(s2);
+await wait(5);
+assert.equal(dlg.dataset.title, "Get up BLUE");
+dlg.find("yes").click();
+await press;
+assert.deepEqual(names(), ["robot.getup"], "G = Get up, not the card's Stack off");
+s2.estop = {};
+
 // the card: exactly one big primary button when the state has one, none otherwise; E-stop always; More collapsed
 const all = (el, pred, out = []) => { if (el.nodeType === 1 && pred(el)) out.push(el); for (const c of el.childNodes || []) all(c, pred, out); return out; };
 for (const [state, primary] of [["UNKNOWN", "check"], ["OFF", "home"], ["HOMED", "ready"], ["BUSY", null], ["READY", null], ["DOWN", "getup"], ["ERROR", "check"]]) {

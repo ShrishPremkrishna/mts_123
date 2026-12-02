@@ -117,9 +117,18 @@
 "use strict";
 (function () {
   const keys = (window.FC_SAFETY_KEYS = { done: null });
-  const send = (k, body) => fetch("/action", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
-    .then((r) => r.json()).catch(() => ({ ok: false, error: "app not reachable: robots stop by themselves in 0.25 s (legs on)" }))
-    .then((r) => { if (keys.done) keys.done(k, r); });
+  // the big button says SENDING the moment it (or its key) is pressed, then SENT / NOT SENT from the app's reply; the
+  // robot card and banner then show the robot's own confirmation (STOPPED) when its ack arrives
+  const send = (k, body) => {
+    const b = document.querySelector(`[data-safety="${k === "Space" ? "stop" : "estop"}"]`);
+    if (b) { clearTimeout(b.fcT); b.dataset.pressed = "SENDING"; }
+    return fetch("/action", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
+      .then((r) => r.json()).catch(() => ({ ok: false, error: "app not reachable: robots stop by themselves in 0.25 s (legs on)" }))
+      .then((r) => {
+        if (b) { b.dataset.pressed = r && r.ok ? "SENT" : "NOT SENT"; b.fcT = setTimeout(() => { delete b.dataset.pressed; }, 2500); }
+        if (keys.done) keys.done(k, r);
+      });
+  };
   document.addEventListener("keydown", (e) => {
     if (e.code === "Space") {
       e.preventDefault(); e.stopPropagation();
@@ -302,7 +311,7 @@ function tileBody(s, r) {
   return [
     h("div", { class: "tile-head" }, h("span", { class: "tile-name display" }, NAME(r.id)), h("i", { class: "light", "data-level": hl.level, title: hl.text })),
     h("div", null, h("span", { class: "plate role display", "data-fill": es ? "stop" : role === "ATTACK" ? "team" : "outline" }, h("span", null, role))),
-    h("div", { class: "action" }, es ? ((pr.setup || {}).fail || "Legs off: belly or feet, then Get up (G)") : playing && s.play.flow ? cap(pr.action || "") : cap(hl.text)),
+    h("div", { class: "action" }, es ? ((pr.setup || {}).fail || cap(((pr.setup || {}).say || "").toLowerCase()) || "Legs off: Get up (G)") : playing && s.play.flow ? cap(pr.action || "") : cap(hl.text)),
     h("div", { class: "stats num" }, active ? [
       h("div", { class: "stat", "data-level": seen ? null : "warn" }, icon("eye"), seen ? `${Math.round(me.age * 1000)} ms` : "not seen"),
       h("div", { class: "stat", "data-level": bseen ? null : "warn" }, icon("ball"), bseen && me ? `${Math.hypot(b.x - me.x, b.y - me.y).toFixed(2)} m` : "not seen"),

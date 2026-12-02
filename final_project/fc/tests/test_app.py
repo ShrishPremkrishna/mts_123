@@ -794,8 +794,8 @@ def test_estop_latches_holds_zero_and_never_auto_clears(server):
     sent = []
 
     class FakeLink:   # the sim app has no link; record the burst the way Link.estop would send it
-        def estop(self, ids):
-            sent.append(list(ids))
+        def estop(self, ids, burst=5, gap_s=0.02):
+            sent.append((list(ids), burst, time.monotonic()))
             return list(ids)
 
         def stop_all(self):
@@ -813,7 +813,9 @@ def test_estop_latches_holds_zero_and_never_auto_clears(server):
         code, r = post(base, "/action", {"action": "estop", "robot": "blue"})
     finally:
         app.link = None
-    assert code == 200 and r["robots"] == ["blue"] and sent == [["blue"]]
+    # the first e-stop packet before the reply, the rest of the SPEC burst (5 in all) right after on a side thread
+    assert code == 200 and r["robots"] == ["blue"] and sent[0][:2] == (["blue"], 1)
+    assert wait(lambda: len(sent) == 2, 1) and sent[1][:2] == (["blue"], 4) and sent[1][2] - sent[0][2] >= 0.015
     s = state(base)
     assert s["mode"] == "idle" and s["last_summary"]["result"] == "estop"           # the drive test ended
     assert s["estop"]["blue"]["confirmed"] and "Re-arm = Get up" in s["estop"]["blue"]["text"]

@@ -32,7 +32,7 @@ from pathlib import Path
 from .brain import Brain, Coach, TiltThrottle, shape
 from .brain import DEFAULTS as BRAIN_DEFAULTS
 from .core import CONFIG, Cmd, RobotCfg, World, load_field, load_params, wrap
-from .link import CEIL, Link, resolve_host
+from .link import CEIL, ESTOP_BURST as LINK_ESTOP_BURST, Link, resolve_host
 from .media import CamFeed, Recorder
 from . import goals as GOALS
 from . import ops as OPS
@@ -2490,7 +2490,15 @@ class App:
         active = [r.id for r in self.active]
         targets = [robot] if robot in active else active
         t_press = time.monotonic()   # before the burst: acks to its first packets confirm it
-        sent = self.link.estop(targets) if self.link else []
+        # First e-stop packet now; the latch below (zero commands, an e-stop packet every tick until acked) comes
+        # next; the rest of the SPEC burst (4 more, 20 ms apart) goes out on a side thread, so the press is answered
+        # in ms, not after the 80 ms burst (owner Dec 1: "E-STOP doesn't respond as fast as I want").
+        link = self.link
+        sent = link.estop(targets, burst=1) if link else []
+        if link:
+            n, gap = LINK_ESTOP_BURST
+            threading.Thread(target=lambda: (time.sleep(gap), link.estop(targets, burst=n - 1, gap_s=gap)),
+                             daemon=True, name="fc-estop-burst").start()
         with self.lock:
             whole = len(targets) == len(active)
             # E-STOP all during a match pauses it like Space (score kept, operator Nov 28); the robots stay latched
