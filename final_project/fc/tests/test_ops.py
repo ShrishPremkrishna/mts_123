@@ -325,6 +325,37 @@ def test_a_player_down_pauses_the_match_and_p_says_who_is_left_out(app):
     assert app.flow.phase == "paused" and app.flow.pause_why == "RED DOWN"
 
 
+def test_resume_names_every_playing_robot_that_is_not_ready(app):
+    """P's label and the resume reply come from not_ready (the ONE ready predicate), not only from latches: a playing
+    robot whose card went UNKNOWN / HOMED is named too."""
+    app.sim, app.source = None, "camera"
+    for rid in ("blue", "red"):
+        app._set_phase(rid, "ready")                                                 # dry-run pretend link
+    assert ops.call(app, "match.kickoff")["ok"]
+    with app.lock:
+        app.flow._set("play", time.monotonic())
+    assert ops.call(app, "match.pause")["ok"]
+    with app.lock:
+        assert "label" not in ops.availability(app)["match.resume"]
+    app._set_phase("blue", None)                                                     # UNKNOWN: no latch
+    with app.lock:
+        assert ops.availability(app)["match.resume"]["label"] == "Resume without BLUE"
+    r = ops.call(app, "match.resume")
+    assert r["ok"] and r["without"] == ["blue"]
+    assert any(e["msg"].startswith("Resumed without BLUE not ready (unknown)") for e in app.events)
+
+
+def test_robot_ops_pass_the_operators_yes_to_the_server(app):
+    """robot.ready / robot.getup take seen_t (the state t the operator confirmed on): a latch after it refuses them."""
+    seen = time.monotonic()
+    assert ops.call(app, "estop", {"robot": "blue"})["ok"]
+    r = ops.call(app, "robot.getup", {"robot": "blue", "confirm": True, "seen_t": seen})
+    assert r["code"] == "refused" and "pressed after you confirmed" in r["error"] and "blue" not in app.ops
+    app._set_phase("red", "homed")
+    r = ops.call(app, "robot.ready", {"robot": "red", "confirm": True, "seen_t": time.monotonic()})
+    assert r["ok"] and app.ops["red"]["t_confirm"] <= app.ops["red"]["t0"]
+
+
 def test_dry_run_walk_home_ready_mark_fallen_get_up(app, monkeypatch):
     """The owner's flow on the pretend robot: unknown -> Check -> OFF -> Home -> HOMED -> Ready -> READY -> Mark fallen
     -> DOWN (FELL) -> Get up -> READY. Each card state is the server's (the one the UI and the Start check read)."""

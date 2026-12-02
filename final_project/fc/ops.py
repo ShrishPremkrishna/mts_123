@@ -246,8 +246,10 @@ def _when_pause(app):
 def _when_resume(app):
     if _flow_phase(app) != "paused":
         return {"reason": "not paused"}
-    down = [r for r in app.flow.cfg if r in app.estops]     # allowed: the others play on, it holds zero until Get up
-    return {"label": f"Resume without {', '.join(r.upper() for r in down)}"} if down else {}
+    # allowed: the others play on. Named by the ONE ready predicate (not_ready: latched, but also UNKNOWN / ERROR /
+    # HOMED / BUSY), so P never reads plain "Resume" while a playing robot is not READY (the sim: its latch)
+    out = [r for r in app.flow.cfg if r in app.estops or app.not_ready(r)]
+    return {"label": f"Resume without {', '.join(r.upper() for r in out)}"} if out else {}
 
 
 def _when_estop_clear(app):
@@ -387,6 +389,11 @@ def _mode_start(app, a):
 
 
 # ---- robots (ssh to the Pi; results stream into /state ops[robot]) --------------------------------
+# the operator's Yes: the server state time t of the screen they confirmed on. A latch set after it refuses the op
+# ("E-STOP pressed after you confirmed: nothing moved"), and the op's success never clears such a latch (app.robot_op)
+SEEN_T_DOC = "state t (server clock) the operator confirmed on; a latch set after it refuses the op"
+
+
 def _robot(app, op_name, a, **extra):
     return app.robot_op({"robot": a["robot"], "op": op_name, **extra})
 
@@ -414,7 +421,8 @@ def _when_battery(app):
         "robot on the stand. Area clear, R3 in reach?",
     when=_real_robots, robot=P("robot", required=True, choices=_robots), confirm=P("bool", "must be true", required=True, choices=[True]),
     home=P("bool", "true only to HOME the legs from phase off (robot on the stand)", default=False),
-    pov=P("bool", "start the robot POV feed (fcctl cam start) once ready; default: on if robots.json has a cam_url"))
+    pov=P("bool", "start the robot POV feed (fcctl cam start) once ready; default: on if robots.json has a cam_url"),
+    seen_t=P("num", SEEN_T_DOC))
 def _ready(app, a):
     from .play import ready_refusal   # local: play is imported by app, which imports this module
     rid = a["robot"]
@@ -422,7 +430,7 @@ def _ready(app, a):
     if why:
         return {"ok": False, "error": why}
     # home=false -> fcctl ready --no-home: refused on the Pi if the stack died since the status check
-    return _robot(app, "ready", a, confirm=True, home=a["home"], **({"pov": a["pov"]} if "pov" in a else {}))
+    return _robot(app, "ready", a, confirm=True, home=a["home"], **{k: a[k] for k in ("pov", "seen_t") if k in a})
 
 
 @op("robot.getup", "Get up", "fcctl getup: a fallen / e-stopped robot back into play WITHOUT homing (~20 s): tilt gate "
@@ -431,9 +439,9 @@ def _ready(app, a):
     "A match pauses while a player is down; after Get up, P resumes (the robot rejoins after a short hold). "
     "E-stop / R3 still win.", "robot",
     safety="confirm", ask=GETUP_ASK, when=_real_robots, robot=P("robot", required=True, choices=_robots),
-    confirm=P("bool", "must be true", required=True, choices=[True]))
+    confirm=P("bool", "must be true", required=True, choices=[True]), seen_t=P("num", SEEN_T_DOC))
 def _getup(app, a):
-    return _robot(app, "getup", a, confirm=True)
+    return _robot(app, "getup", a, confirm=True, **({"seen_t": a["seen_t"]} if "seen_t" in a else {}))
 
 
 @op("robot.down", "Lie down", "fcctl down: gentle lie-down, then the stack stops (keep_stack keeps it homed).", "robot",

@@ -112,7 +112,8 @@ export function closeDialog() { if (dlg.open) dlg.close("no"); }
 // the open one in place (Nov 30 re-check) made Enter confirm the NEW question while the operator read the old one, and
 // the old question's promise never settled, so its robot's buttons stayed busy for good.
 // choices [{label, value, team}] in place of yes: one button per answer (the first has the focus), resolves to its value.
-export function ask({ title, lines, yes, team, choices }) {
+// focus "no": Cancel has the focus instead (a question where Enter on the first answer could do harm: "Which robot fell?").
+export function ask({ title, lines, yes, team, choices, focus }) {
   if (dlg.open) {
     if (askNote) askNote(`Not asked "${title}": answer "${dlg.dataset.title || "the open question"}" first, then press again`, "bad");
     return Promise.resolve(false);
@@ -132,10 +133,10 @@ export function ask({ title, lines, yes, team, choices }) {
       const i = gos.indexOf(e.target);
       done(i >= 0 ? opts[i].value : e.target && e.target.getAttribute && e.target.getAttribute("data-k") === "no" ? false : opts[0].value);
     };
-    dlg.replaceChildren(h("h3", null, title), h("ul", null, lines.map((l) => h("li", null, l))),
-      h("div", { class: "acts" }, h("button", { class: "btn", type: "button", "data-k": "no", onclick: () => done(false) }, "Cancel"), ...gos));
+    const no = h("button", { class: "btn", type: "button", "data-k": "no", onclick: () => done(false) }, "Cancel");
+    dlg.replaceChildren(h("h3", null, title), h("ul", null, lines.map((l) => h("li", null, l))), h("div", { class: "acts" }, no, ...gos));
     dlg.showModal();
-    gos[0].focus();
+    (focus === "no" ? no : gos[0]).focus();
   });
 }
 

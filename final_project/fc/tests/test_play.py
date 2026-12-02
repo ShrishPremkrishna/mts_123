@@ -266,6 +266,8 @@ def test_robot_state_table_one_primary_per_state_and_home_only_when_off():
         (("ready", None, None, old, True), ("READY", None, None)),                   # live acks are evidence
         (("ready", None, None, 1.0, False), ("ERROR", "robot.status", "Check again")),   # Pi up, no acks here
         (("ready", None, None, old, False), ("UNKNOWN", "robot.status", "Check")),   # link down, old phase
+        (("lowering", None, None, old, True), ("UNKNOWN", "robot.status", "Check")),  # acks + an old non-ready phase
+        (("error", None, None, old, True), ("UNKNOWN", "robot.status", "Check")),     # are never READY
         (("ready", None, robot, 1.0, True), ("DOWN", "robot.getup", "Get up")),
         (("homed", None, oper, old, False), ("DOWN", "robot.getup", "Get up")),      # Get up never homes: no status
         ((None, None, robot, None, False), ("DOWN", "robot.getup", "Get up")),

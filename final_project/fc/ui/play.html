@@ -369,18 +369,21 @@ function renderCenter(s) {
 const pauseLeft = (f) => f.pause_held ? f.pause_end_left : f.pause_end_left - (performance.now() - store.at()) / 1000;
 function pausePanel(s, f) {
   const down = f.playing.filter((rid) => s.estop[rid]), why = f.pause_why || "Paused", bad = down.length > 0 || why.startsWith("E-STOP");
+  // GET UP only for a robot G would get up (DOWN, or the sim latch): a latched robot whose Get up runs (BUSY) or whose
+  // stack is off (OFF) has its own step on its card
+  const gu = down.filter((rid) => s.source === "sim" || ((s.play.robots[rid] || {}).setup || {}).state === "DOWN");
   const resume = ops.avail("match.resume");
   const k = (x) => h("span", { class: "key" }, x);
   return h("div", { class: "pausebox", "data-level": bad ? "bad" : null },
     h("div", { class: "plate title display" }, h("span", null, "PAUSED")),
     h("div", { class: "why" }, why),
     h("div", { class: "choices" },
-      down.length ? h("button", { class: "btn choice", type: "button", "data-k": "getup", "data-tone": "go", onclick: () => ops.run("robot.getup_next") },
-        h("span", { class: "ct display" }, `GET UP ${NAME(down[0])}`),
+      gu.length ? h("button", { class: "btn choice", type: "button", "data-k": "getup", "data-tone": "go", onclick: () => ops.run("robot.getup_next") },
+        h("span", { class: "ct display" }, `GET UP ${NAME(gu[0])}`),
         h("span", { class: "cd" }, ["On its belly or feet, then ", k("G")])) : null,
-      h("button", { class: "btn choice", type: "button", "data-k": "resume", "data-tone": down.length ? null : "go", onclick: () => ops.run("match.resume") },
+      h("button", { class: "btn choice", type: "button", "data-k": "resume", "data-tone": resume.label ? null : "go", onclick: () => ops.run("match.resume") },
         h("span", { class: "ct display" }, "RESUME"),
-        h("span", { class: "cd" }, [down.length ? `${resume.label || "Resume"}: ` : "Robots up: ", k("P")])),
+        h("span", { class: "cd" }, [resume.label ? `${resume.label}: ` : "Robots up: ", k("P")])),
       h("button", { class: "btn choice", type: "button", "data-k": "end", "data-tone": "stop", onclick: () => ops.run("match.end") },
         h("span", { class: "ct display" }, "END MATCH"),
         h("span", { class: "cd" }, [`Final ${f.score.blue}–${f.score.red}, summary + video saved `, k("E")]))),

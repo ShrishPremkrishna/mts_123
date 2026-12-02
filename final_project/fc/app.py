@@ -2168,8 +2168,14 @@ class App:
                 return {"ok": True, "phase": f.phase}
             return {"ok": False, "error": f"cannot pause in phase {f.phase}"}
         if a == "resume":
-            ok = f.resume(now)
-            return {"ok": True, "phase": f.phase} if ok else {"ok": False, "error": "not paused"}
+            out = {r: self.not_ready(r) or (f"{r.upper()} e-stopped" if r in self.estops else None)
+                   for r in f.cfg}                            # the same list as P's label (ops._when_resume)
+            out = {r: why for r, why in out.items() if why}
+            if not f.resume(now):
+                return {"ok": False, "error": "not paused"}
+            if out:
+                self.say("Resumed without " + "; ".join(out.values()))
+            return {"ok": True, "phase": f.phase, "without": sorted(out)}
         if a == "reposition":
             f.reposition(now)
             return {"ok": True}
@@ -2557,6 +2563,23 @@ class App:
         if op in CONFIRM_OPS and body.get("confirm") is not True:
             return {"ok": False, "error": f"{op} " + ("stands the robot up" if op == "getup" else "homes the legs")
                     + ": send confirm=true"}
+        # The operator's intent time is when they pressed Yes, not when the op starts: the UI may wait 1-70 s for a
+        # fresh fcctl status after Yes. seen_t = the server's state time "t" of the screen they confirmed on. A latch
+        # set after it (E-STOP, R3, the robot's own cutoff) was not part of what they confirmed: refuse, and the
+        # latch-clear rule at the end of the op compares against this point too. No seen_t (fc.ctl, legacy /robot):
+        # the request itself is the confirm point.
+        t_confirm = time.monotonic()
+        if op in CONFIRM_OPS:
+            seen = body.get("seen_t")
+            if seen is not None:
+                if isinstance(seen, bool) or not isinstance(seen, (int, float)) or not math.isfinite(seen):
+                    return {"ok": False, "error": "seen_t must be the server state time t the operator confirmed on"}
+                t_confirm = min(float(seen), t_confirm)
+            with self.lock:
+                e = self.estops.get(rid)
+            if e is not None and e["t"] > t_confirm:
+                return {"ok": False, "error": f"E-STOP on {rid.upper()} pressed after you confirmed ({e['by']}"
+                        + (f": {e['reason']}" if e.get("reason") else "") + "): nothing moved. Check it, then press again"}
         cur = self.ops.get(rid)
         if cur and cur.get("running") and op not in ALWAYS_OPS:   # stop/down are never refused here
             return {"ok": False, "error": f"{cur['op']} still running on {rid}"}
@@ -2621,7 +2644,8 @@ class App:
             cmd = self._dry_robot(rid, op, shown, keep=body.get("keep_stack") is True, home=body.get("home"))
         self._op_seq += 1     # lets a client tell this op's result from an older one
         state = {"op": op, "cmd": shown, "running": True, "rc": None, "out": "", "t": time.strftime("%H:%M:%S"),
-                 "timeout_s": timeout, "t0": time.monotonic(), "seq": self._op_seq, "keep_stack": body.get("keep_stack") is True}
+                 "timeout_s": timeout, "t0": time.monotonic(), "seq": self._op_seq, "keep_stack": body.get("keep_stack") is True,
+                 "t_confirm": t_confirm}
         if op in ("ready", "start"):
             state["home"] = home       # Home (homes on the stand) or Ready: the card names the failed step by it
         if op == "ready":   # POV feed after a successful Ready: default on when robots.json has a cam_url
@@ -2764,12 +2788,13 @@ class App:
         armed = ok and prog.get("phase") == "ready" and prog.get("ok") is True   # the dry-run pretend robot says so too
         # Home (ready from stack off, homes on the stand) is a confirmed ready --confirm: the Pi clears its latch
         # (run/estop.json) before homing, so the app's latch from before the op ends too. Next step: Ready.
+        # Only a latch from before the operator's Yes (t_confirm <= t0) ends: one set after it was never confirmed.
         homed = (ok and state["op"] == "ready" and prog.get("phase") == "homed" and prog.get("ok") is True
                  and prog.get("done") is True)
         if armed or homed:
             with self.lock:
                 e = self.estops.get(rid)
-                if e is not None and e["t"] < state["t0"]:
+                if e is not None and e["t"] < state.get("t_confirm", state["t0"]):
                     self.estops.pop(rid)
                     self.estop_cleared[rid] = time.monotonic()
                     self.say(f"E-STOP on {rid} cleared: {'Home' if homed else self._op_word(state['op'])} re-armed it", robot=rid)

@@ -314,6 +314,61 @@ def test_getup_failure_keeps_the_latch(tmp_path, monkeypatch):
         app.close()
 
 
+def test_motion_op_refused_for_a_latch_set_after_the_operator_confirmed(tmp_path, monkeypatch):
+    """The operator's intent time is the Yes, not the op start: the UI waits 1-70 s for a fresh fcctl status after Yes.
+    An E-STOP (or R3 / the robot's own latch) that lands in that wait refuses every motion op (Home, Ready, Re-arm,
+    Get up): nothing moves, and the latch stays. A latch from before the Yes is what the operator re-arms: allowed."""
+    gate = threading.Event()
+    _fake_rearm_proc(monkeypatch, gate)
+    app = App("sim", runs_root=tmp_path / "runs", presets_dir=tmp_path / "presets")
+    try:
+        seen = time.monotonic()                                         # the screen the operator said Yes on
+        app.estop("blue")                                               # then Esc, while the status ran
+        for body in ({"op": "ready", "home": True}, {"op": "ready"}, {"op": "getup"}, {"op": "start"}):
+            r = app.robot_op({"robot": "blue", "confirm": True, "seen_t": seen, **body})
+            assert not r["ok"] and "pressed after you confirmed" in r["error"] and "nothing moved" in r["error"], body
+        assert "blue" not in app.ops and app.estops["blue"]["by"] == "operator"
+        for bad in ("1", True, float("nan")):
+            assert "seen_t" in app.robot_op({"robot": "blue", "op": "getup", "confirm": True, "seen_t": bad})["error"]
+        assert app.robot_op({"robot": "blue", "op": "status", "seen_t": seen})["ok"]   # reading never refused
+        assert wait(lambda: not app.ops["blue"]["running"], 2)
+        r = app.robot_op({"robot": "blue", "op": "getup", "confirm": True, "seen_t": time.monotonic()})
+        assert r["ok"]                                                  # Yes after the press: re-arming it is the point
+        gate.set()
+        assert wait(lambda: not app.ops["blue"]["running"], 2) and "blue" not in app.estops
+    finally:
+        app.close()
+
+
+def test_success_clears_only_a_latch_from_before_the_yes(tmp_path, monkeypatch):
+    """The latch-clear rule compares against the confirm point (seen_t), not the op start t0: a latch set between the
+    Yes and t0 survives the op's success. A future seen_t is clamped to the request time (never widens the rule)."""
+    gate = threading.Event()
+    _fake_rearm_proc(monkeypatch, gate)
+    app = App("sim", runs_root=tmp_path / "runs", presets_dir=tmp_path / "presets")
+    try:
+        with app.lock:
+            app._latch("blue", "robot", confirmed=True, reason="fallen")
+        seen = time.monotonic()
+        time.sleep(0.01)
+        assert app.robot_op({"robot": "blue", "op": "getup", "confirm": True, "seen_t": seen})["ok"]
+        st = app.ops["blue"]
+        assert st["t_confirm"] == seen < st["t0"]
+        with app.lock:                                                  # a latch that landed after the Yes, before t0
+            app.estops["blue"].update(by="operator", t=(seen + st["t0"]) / 2)
+        gate.set()
+        assert wait(lambda: not app.ops["blue"]["running"], 2)
+        assert "blue" in app.estops and app.halted("blue") == "estopped"
+        gate.clear()
+        with app.lock:
+            app.estops.pop("blue")
+        assert app.robot_op({"robot": "red", "op": "getup", "confirm": True, "seen_t": time.monotonic() + 999})["ok"]
+        assert app.ops["red"]["t_confirm"] <= app.ops["red"]["t0"]
+        gate.set()
+    finally:
+        app.close()
+
+
 # ---- 9: default preset ---------------------------------------------------------------------------------
 def test_start_preset_defaults_to_play():
     assert start_preset(None, ["play", "slow"]) == "play"
