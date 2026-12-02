@@ -16,7 +16,7 @@ The system, from the top:
   5. Attack = dribble (_attack_dribble): meet the ball where it will be (fixed point of "ball after our ETA"), steer by
      pure pursuit bounded by lateral acceleration, line up behind it with the ball beside the nose (dribble_side_m),
      hit it firmly (closing 0.55 m/s) and keep driving through.
-     Defend = keeper (_defend): shuffle in the middle of the mouth, shift toward a threatening ball; walk back, block
+     Defend = keeper (_defend): hold the middle of the mouth, shift toward a threatening ball; walk back, block
      or clear a slow ball in front of goal.
   6. Safety on every command: fences (targets kept wall_margin_m off the fence segments; goal mouths are open, posts
      and nets kept robot_radius + goal_clear_m away; speed toward any of them capped to what can brake; a ball on a
@@ -82,11 +82,18 @@ TUNE = {
     "k_curve": 1.2, "behind_cone_deg": 120, "clear_margin": 0.12, "orbit_hold_s": 2.0, "orbit_slack": 0.10,
     "push_ahead": 0.4, "push_turn_scale": 0.5, "push_lat_tol": 0.12, "aim_y_frac": 0.0, "push_max_heading_deg": 40,
     # keeper: guard line goalie_dist in front of the goal line; clear a slow ball inside the clear zone
-    "goalie_dist": 0.25, "goalie_margin": 0.05, "goalie_reach": 0.35, "k_goalie": 6.0,
+    "goalie_dist": 0.25, "goalie_margin": 0.05, "goalie_reach": 0.35,
+    # the defender's position hold (shadow point or guard point), on our position act_lag_s ahead (what the walker
+    # will have done with the last command). Dec 1 floor logs: camera age 0.15-0.16 s (rolled forward by _predict),
+    # command -> motion 0.14-0.16 s, tag noise ~2 mm median / 7 mm p90 per frame, plus gait sway. Gain k_hold so
+    # k x delay stays <= 0.6 even if the prediction were worthless (0.3 s), hold_db_m deadband (gait sway), and a
+    # speed below hold_vmin (the walker barely moves under ~0.1 m/s) is zero; no sway / shuffle. A shot coming at the
+    # mouth: k_goalie, no deadband (the old gain 6 everywhere oscillated: floor replay, jockey / guard reversals)
+    "k_hold": 2.0, "hold_db_m": 0.05, "hold_vmin": 0.06, "k_goalie": 6.0,
     "goalie_vmax": 0.45,   # guard stays in the slow gait (0.75 -> 0.45 Nov 30: no gait-band steps in goal, -1 pt saves)
     "return_vx": 0.75, "return_back_vx": 0.25,
     "clear_depth": 0.55, "clear_width_extra": 0.25, "clear_max_speed": 0.25, "clear_lat_v": 0.3, "clear_line_m": 0.15,
-    "gk_shuffle_m": 0.06, "gk_shuffle_hz": 0.4, "gk_edge_m": 0.15, "gk_far_m": 2.2, "gk_near_m": 1.0, "gk_tgoal_s": 2.5,
+    "gk_edge_m": 0.15, "gk_far_m": 2.2, "gk_near_m": 1.0, "gk_tgoal_s": 2.5,
     "gk_asym_m": 0.15,     # pre-shot keeper offset toward its slow (backward) side, m (_gk_target)
     "gk_line_min": 0.6,    # no shot coming: guard y >= this share of the ball's y (ball-goal line nearer in)
     # stuck: forward command but < stuck_dist progress for stuck_s -> reverse for unstick_s
@@ -114,7 +121,7 @@ TUNE = {
     "occl_pose_s": 1.5, "occl_slow_s": 0.3, "occl_speed": 0.6, "occl_gain": 0.9, "occl_ball_s": 2.0,
     # Coach (1v1)
     "poss_in_m": 0.12, "poss_out_m": 0.35, "poss_dwell_s": 0.3,
-    "first_hyst_s": 0.4, "first_hold_s": 1.5, "jockey_m": 0.75, "jockey_sway_m": 0.10, "jockey_sway_s": 2.5,
+    "first_hyst_s": 0.4, "first_hold_s": 1.5, "jockey_m": 0.75,
     # any other robot: no rams (stop distance m, braking assumed m/s^2, a lost robot stays an obstacle this long s)
     "opp_stop_m": 0.45, "opp_brake": 0.8, "opp_keep_s": 4.0,
     "opp_gap_m": 0.06,      # bodies (robot_radius circles) never closer than this, any role (owner, Dec 1)
@@ -1243,7 +1250,7 @@ class Brain:
     # ------------------------------------------------------------------ defend
     def _defend(self, pose: Pose, B, bv, others, p: dict, t: float):
         """Keeper on the guard line (goalie_dist in front of the goal line), body sideways (forward/back walking
-        slides along it): a shuffle in the middle of the mouth shifted toward the ball as it threatens (_gk_target).
+        slides along it): the middle of the mouth shifted toward the ball as it threatens (_gk_target, _hold).
         Away from the line: walk back (round a slow ball, _detour), or block the ball's path when the line can't be
         reached in time (_block). A slow ball inside the clear zone is cleared (push controller). Coach shadow
         tasks (jockey / goalie / recover) hold the shadow point J instead, facing the ball.
@@ -1279,7 +1286,7 @@ class Brain:
         self.clearing, self.pushing = False, False
         x_line = self.own_x - s * p["goalie_dist"]
         lim = f.goal_width / 2 + p["goalie_margin"]
-        G, ff = self._gk_target(B, bv, x_line, approach, t, p, pose)  # ff: feed-forward world vy of the shuffle
+        G, shot = self._gk_target(B, bv, x_line, approach, t, p, pose)
         jockey = False
         if coach:
             J, on_line = self._shadow(B, p)
@@ -1288,14 +1295,15 @@ class Brain:
             else:  # low-pass ~0.3 s: ball jitter is not mirrored
                 k = min(1.0, (t - self.jk[2]) / 0.3)
                 self.jk = (self.jk[0] + k * (J[0] - self.jk[0]), self.jk[1] + k * (J[1] - self.jk[1]), t)
-            if not on_line:  # jockey: hold J facing the ball, swaying across the ball-goal line (looks alive)
+            if not on_line:  # jockey: hold J facing the ball
                 jockey = True
-                ux, uy = unit(self.own_x - B[0], -B[1])
-                sw = p["jockey_sway_m"] * math.sin(2 * math.pi * t / max(0.5, p["jockey_sway_s"]))
-                G = self._clamp_field((self.jk[0] - uy * sw, self.jk[1] + ux * sw), p)
+                G = self._clamp_field((self.jk[0], self.jk[1]), p)
                 x_line = G[0]
         dx, dy = G[0] - pose.x, G[1] - pose.y
         dist = math.hypot(dx, dy)
+        c, sn = math.cos(pose.yaw), math.sin(pose.yaw)
+        ahead = (G[0] - pose.x - (c * self.out.vx - sn * self.out.vy) * p["act_lag_s"],
+                 G[1] - pose.y - (sn * self.out.vx + c * self.out.vy) * p["act_lag_s"])  # hold error, act_lag_s on
         self.returning = dist > (0.12 if self.returning else p["goalie_reach"])
         if gm > 0 and abs(pose.x - x_line) < (gm if self.returning else 1.5 * gm) and abs(pose.y) < lim + 0.1:
             self.returning = False  # on the line already: slide along it (guard), don't turn and walk
@@ -1322,7 +1330,7 @@ class Brain:
         if jockey:  # face the ball, mirror it sideways, stay in the trot; a 10 deg deadband
             herr = wrap(math.atan2(B[1] - pose.y, B[0] - pose.x) - pose.yaw)
             herr = math.copysign(max(0.0, abs(herr) - math.radians(10)), herr)
-            bx, by = to_body(pose, p["k_goalie"] * dx, p["k_goalie"] * dy)
+            bx, by = to_body(pose, *self._hold(*ahead, False, p))
             vm = min(p["goalie_vmax"], p["gait_lo"])
             return Cmd(clamp(bx, -vm, vm), by, p["k_turn"] * herr, "jockey"), {"phase": "jockey", "target": tgt}
         # body parallel to the goal line: forward/back walking slides along it
@@ -1331,20 +1339,29 @@ class Brain:
             if self.guard_yaw and abs(wrap(pose.yaw - self.guard_yaw)) < math.pi / 2 + 0.5:
                 yaw_des = self.guard_yaw
             self.guard_yaw = yaw_des
-        bx, by = to_body(pose, p["k_goalie"] * dx, p["k_goalie"] * dy + ff)
+        bx, by = to_body(pose, *self._hold(*ahead, shot, p))
         bx = clamp(bx, -p["goalie_vmax"], p["goalie_vmax"])
         herr = wrap(yaw_des - pose.yaw)
         if gm > 0:  # wide mouth: a heading deadband (15 deg) so gait wobble is not chased with turn reversals
             herr = math.copysign(max(0.0, abs(herr) - math.radians(15)), herr)
         return Cmd(bx, by, p["k_turn"] * herr, "guard"), {"phase": "guard", "target": tgt}
 
+    @staticmethod
+    def _hold(dx: float, dy: float, shot: bool, p: dict) -> tuple[float, float]:
+        """World velocity holding a point (dx, dy) away: k_hold outside the hold_db_m deadband, zero below hold_vmin
+        (k_goalie, no deadband, while a shot comes)."""
+        if shot:
+            return p["k_goalie"] * dx, p["k_goalie"] * dy
+        d = math.hypot(dx, dy)
+        v = p["k_hold"] * max(0.0, d - p["hold_db_m"])
+        k = v / d if d > 1e-9 and v >= p["hold_vmin"] else 0.0
+        return k * dx, k * dy
+
     def _gk_target(self, B, bv, x_line: float, approach: float, t: float, p: dict, pose: Pose | None = None):
-        """Guard point (x_line, y) and the shuffle's feed-forward world vy. At rest in the middle of the mouth,
-        shuffling +-gk_shuffle_m at gk_shuffle_hz (looks alive); shifted toward the ball (its predicted crossing of
-        the guard line when it comes at goal, else toward the ball-goal-centre line) by a weight w that grows as the
-        ball gets closer (gk_far_m ->
-        gk_near_m from the goal centre) or sooner (time to the line gk_tgoal_s -> 0.8 s); the shuffle fades out by
-        the same weight. Before a shot (no crossing predicted) the point sits gk_asym_m * (1 - w)^2 * sin(yaw) toward
+        """(guard point (x_line, y), a shot is coming). At rest in the middle of the mouth; shifted toward the ball
+        (its predicted crossing of the guard line when it comes at goal, else toward the ball-goal-centre line) by a
+        weight w that grows as the ball gets closer (gk_far_m -> gk_near_m from the goal centre) or sooner (time to
+        the line gk_tgoal_s -> 0.8 s). Before a shot (no crossing predicted) the point sits gk_asym_m * (1 - w)^2 * sin(yaw) toward
         the keeper's backward side: it walks back at ~half its forward speed (max_vx_back), so this evens out the
         time to either post. Clamped to the mouth less gk_edge_m."""
         f = self.f
@@ -1364,15 +1381,12 @@ class Brain:
             w = max(w, clamp((p["gk_tgoal_s"] - T) / max(1e-3, p["gk_tgoal_s"] - 0.8), 0.0, 1.0))
         if self.hold_goal:
             w = 0.0
-        ph = 2 * math.pi * p["gk_shuffle_hz"] * t
-        A = p["gk_shuffle_m"] * (1.0 - w)
         hw = f.goal_width / 2 - p["gk_edge_m"]
         sh = 0.0
         if pose is not None and T == math.inf:  # (also with the ball hidden) forward = +y at yaw +90 deg
             sh = -p["gk_asym_m"] * math.sin(pose.yaw) * (1.0 - w) ** 2
-        y = clamp(w * y_aim + sh + A * math.sin(ph), -hw, hw)
-        ff = A * 2 * math.pi * p["gk_shuffle_hz"] * math.cos(ph) if abs(y) < hw else 0.0
-        return (x_line, y), ff
+        y = clamp(w * y_aim + sh, -hw, hw)
+        return (x_line, y), T < 3.0
 
     def _block(self, pose: Pose, B, bv, p: dict):
         """Earliest point on the ball's path to our goal that we reach before the ball, if the guard line

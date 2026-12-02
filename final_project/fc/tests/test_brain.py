@@ -557,7 +557,7 @@ def test_hidden_ball_keeps_the_estimate_then_guards_the_goal_centre():
     _c, d = b.decide(w(tl + 1.5, tl), q)
     assert d["ball_state"] == "occluded" and d["occluded"] == "ball" and d["ball"][0] > 0.4  # rolled on
     _c, d = b.decide(w(tl + 2.5, tl), q)
-    assert d["phase"] == "hold_goal" and d["role"] == "defend" and abs(d["target"][1]) <= q["gk_shuffle_m"] + 1e-9
+    assert d["phase"] == "hold_goal" and d["role"] == "defend" and abs(d["target"][1]) <= 1e-9
     _c, d = Brain(BLUE, F).decide(w(1.5, 0.0), {**q, **TASK})
     assert d["phase"].startswith("ball_lost")
 
@@ -633,20 +633,19 @@ def test_fence_guard_in_decide_with_dribble_preset_near_wall():
     assert res[-1][1].get("fence") == 1
 
 
-def test_gk_track_shuffles_in_the_middle_and_aligns_with_a_near_ball():
+def test_gk_track_holds_the_middle_still_and_aligns_with_a_near_ball():
     q = {**P, "role_mode": "defend", "gk_track": 1, "guard_line_m": 0.2, "gk_near_m": 1.0, "gk_far_m": 2.2}
     gx = -WF.length / 2 + q["goalie_dist"]
     for yaw in (math.pi / 2, -math.pi / 2):  # facing +y (forward = +y) or -y
         ys = []
         b = Brain(BLUE, WF)
         mid = -math.copysign(q["gk_asym_m"], math.sin(yaw))
-        for i in range(90):  # 3 s, ball far upfield and still: shuffling +- gk_shuffle_m about the middle
+        for i in range(90):  # 3 s, ball far upfield and still: a still point (no shuffle) near the middle
             t = i / 30       # moved gk_asym_m toward the backward (slower) side
             _, d = b.decide(world(t, (gx, mid, yaw), (1.2, 0.8)), q)
             assert d["phase"] == "guard"
             ys.append(d["target"][1])
-        assert max(ys) > mid + 0.04 and min(ys) < mid - 0.04
-        assert max(abs(y - mid) for y in ys) <= q["gk_shuffle_m"] + 0.02
+        assert max(abs(y - mid) for y in ys) < 1e-6
     b = Brain(BLUE, WF)
     _, d = b.decide(world(0.0, (gx, 0.0, math.pi / 2), (gx + 0.6, 0.3)), q)  # ball close: on the ball-goal line
     assert abs(d["target"][1] - 0.3 * q["gk_line_min"]) < 0.02   # (not its y: Nov 29)
@@ -923,3 +922,15 @@ def test_small_vx_reversal_hold_flag_and_guards_only_slow():
     assert b._smooth(Cmd(-0.3, 0.0, 0.0), 1 / 30, q, 1 / 30).vx < 0.0   # a big reversal is not held
     g = b._opp_guard(Pose(0.0, 0.0, 0.5), Cmd(0.3, 0.1, 0.0), [Pose(0.4, 0.0, 0.0)], {**P, **TASK})
     assert 0.0 <= g.vx <= 0.3
+
+
+def test_defender_hold_is_calm_in_a_deadband_and_sharp_for_a_shot():
+    """Dec 1 floor: the shadow / keeper hold chattered (gain 6, no deadband, sway / shuffle). Now k_hold outside
+    hold_db_m; a shot coming: k_goalie."""
+    assert Brain._hold(TUNE["hold_db_m"], 0.0, False, P) == (0.0, 0.0)
+    small = TUNE["hold_db_m"] + 0.5 * TUNE["hold_vmin"] / TUNE["k_hold"]   # under the walker's minimum speed: 0
+    assert Brain._hold(small, 0.0, False, P) == (0.0, 0.0)
+    vx, _ = Brain._hold(0.16, 0.0, False, P)
+    assert abs(vx - TUNE["k_hold"] * (0.16 - TUNE["hold_db_m"])) < 1e-9
+    assert TUNE["k_hold"] * 0.3 <= 0.6   # gain x worst-case loop delay (camera 0.15 + walker 0.15 s)
+    assert Brain._hold(0.05, 0.0, True, P)[0] == TUNE["k_goalie"] * 0.05
