@@ -5,6 +5,7 @@ corner tags sit on a flexible fence) and recovery needed all four corner tags in
 lens each time (53-68.5 deg, field 3.38 -> 3.21 m mid-match). Here: one tag moved -> play on; camera moved ->
 camera pose re-solved (lens and field frozen); restart -> eye_cal.json gives poses at once; a bad full re-fit
 is rejected and the old calibration kept."""
+import dataclasses
 import importlib.util
 import json
 import math
@@ -339,14 +340,17 @@ def test_uneven_tag_heights_fit_and_pose_re_solve(tmp_path):
 
 
 # ---- fit to the measured field (Dec 1: the free survey layout leaves the lens angle / camera height open) ------
-def _dec1_setup(tmp_path, params):
-    """The Dec 1 rig: 103 deg lens 2.44 m up, tilted 24.5 deg, corner tags 0.311 m up, detected with ~1 px noise."""
-    e = Eye(load_field(TEST_FIELD), [BLUE], dict({"eye_field_tag_height": 0.311}, **params), source="synthetic",
+def _dec1_setup(tmp_path, params, typed_scale=1.0):
+    """The Dec 1 rig: 103 deg lens 2.44 m up, tilted 24.5 deg, corner tags 0.311 m up, detected with ~1 px noise.
+    typed_scale: the Eye's field.json is the real field x this (a mis-measured field)."""
+    real = load_field(TEST_FIELD)
+    typed = dataclasses.replace(real, length=real.length * typed_scale, width=real.width * typed_scale)
+    e = Eye(typed, [BLUE], dict({"eye_field_tag_height": 0.311}, **params), source="synthetic",
             cal_path=tmp_path / "eye_cal.json")
     e._open_source = lambda: types.SimpleNamespace(width=W, height=H, latency=False, close=lambda: None)
     e._setup()
     cam = _camera(hfov=103.0, centre=(-0.13, -1.3, 2.44), tilt_deg=(-24.5, 0.0, 0.0))
-    poses = _tag_poses(e.field)
+    poses = _tag_poses(real)
     tags = _observe_raised(cam, poses, dict.fromkeys(poses, 0.311), size=e.perc.cfg["tags"]["floor_size"])
     rng = np.random.default_rng(0)
     return e, cam, {i: c + rng.normal(0.0, 1.0, c.shape).astype(np.float32) for i, c in tags.items()}
@@ -367,3 +371,43 @@ def test_free_survey_fit_misses_the_lens_and_measured_field_fit_recovers_it(tmp_
     assert (e.cal.length, e.cal.width) == (e.field.length, e.field.width)     # the field is the measured one
     assert e.cal.err < 3.0
     assert _floor_err(e.perc.cam, cam, SPOTS, 0.267) < 0.03 and _floor_err(e.perc.cam, cam, SPOTS, 0.0) < 0.04
+
+
+# ---- field size check: the measured fit trusts field.json; the tags' own size is the second opinion ------------
+def test_size_check_agrees_when_field_json_is_right(tmp_path):
+    e, cam, tags = _dec1_setup(tmp_path, {"eye_cal_max_px": 20.0, "eye_fit_measured_field": True})
+    ok, why = e._fit(np.zeros((H, W, 3), np.uint8), "full fit", tags=tags)
+    assert ok, why
+    sc = e.cal_status()["size_check"]
+    assert sc["ok"] is True and sc["off_pct"] <= eye_mod.SIZE_CHECK_PCT and sc["typed"] == [2.68, 2.19]
+    assert "field size check" not in why and not any("field size check" in t for _, t in e.cal_status()["events"])
+    saved = json.loads((tmp_path / "eye_cal.json").read_text())["size_check"]   # kept across a restart
+    assert saved == sc and eye_mod.load_cal(tmp_path / "eye_cal.json", W, H, e.cfg["tags"]["floor_size"])[0].size_check == sc
+
+
+def test_size_check_flags_a_field_json_10_percent_off_but_never_blocks_the_fit(tmp_path):
+    e, cam, tags = _dec1_setup(tmp_path, {"eye_cal_max_px": 20.0, "eye_fit_measured_field": True}, typed_scale=1.1)
+    ok, why = e._fit(np.zeros((H, W, 3), np.uint8), "full fit", tags=tags)
+    assert ok, why                                                   # advice only: the fit is installed
+    sc = e.cal_status()["size_check"]
+    assert sc["ok"] is False and sc["off_pct"] > eye_mod.SIZE_CHECK_PCT
+    assert sc["tags_say"] == pytest.approx([2.68, 2.19], rel=0.03)   # the tags see the real field
+    assert "field size check: tags say" in why and "re-measure tag centres" in why
+    assert "field size check" in e.cal_status()["events"][-1][1]
+
+
+def test_free_fit_has_no_size_check(tmp_path):
+    e, cam, tags = _dec1_setup(tmp_path, {"eye_cal_max_px": 20.0})
+    ok, why = e._fit(np.zeros((H, W, 3), np.uint8), "full fit", tags=tags)
+    assert ok, why
+    assert e.cal_status()["size_check"] is None                     # its field size IS the tags' own
+
+
+def test_size_advice_wording():
+    sc = eye_mod.size_check((3.25, 2.87), (3.10, 2.75), 0.02, 2.4, 3.0)
+    assert sc["ok"] is False and eye_mod.size_advice(sc) == (
+        "field size check: tags say 3.10 x 2.75 m, field.json 3.25 x 2.87 (4.6 % off): re-measure tag centres")
+    assert eye_mod.size_check((3.25, 2.87), (3.10, 2.75), 0.4, 2.4, 3.0)["ok"] is None   # unsteady survey: no verdict
+    assert eye_mod.size_advice(eye_mod.size_check((3.25, 2.87), (3.10, 2.75), 0.4, 2.4, 3.0)) == ""
+    bad_err = eye_mod.size_check((3.25, 2.87), (3.24, 2.86), 0.02, 6.0, 1.5)
+    assert bad_err["ok"] and not bad_err["err_ok"] and "fit err 6.0 px vs 1.5 px" in eye_mod.size_advice(bad_err)

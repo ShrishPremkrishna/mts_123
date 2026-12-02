@@ -142,6 +142,43 @@ READOPT_STILL_PX = 1.5  # ...steady = every sighting within this of their mean
 RECENT_S = 0.6         # the monitor judges each floor tag's latest sighting this recent (a scan often decodes
                        # only 1-2 of the edge-of-frame corner tags: Nov 27 recordings)
 REFIT_S = 8.0          # an operator re-fit keeps trying this long (all four corner tags in one frame)
+# Field size check (advice only, never blocks a fit). The measured fit takes field.json's tag-centre rectangle as
+# truth. A mis-measured side is absorbed by the lens sweep (synthetic, Dec 1 camera, 0.5 px corner noise; length /
+# width off by 2.5, 5, 10 cm: lens 104 / 99, 106.5 / 97, 112 / 92.5 deg vs 101.5; camera height -6 / +8, -12 / +14,
+# -26 / +29 cm; fit error 0.55 px -> 0.9-1.1, 1.6-1.9, 3.1-3.5 px). Floor points then read ~1.3 / 2.5 / 5 cm off at
+# the goal lines and fence against the field the brain believes (2.3 / 4.6 / 10 cm in absolute metres). So an inch
+# is harmless and invisible: the fit error rises ~0.1 px over the floor's 2.5 px. The second opinion is the free
+# fit's survey (field size from the four small tags' own printed size) at the same lens. Its noise: Dec 1 floor
+# 3.196 x 2.864 for a taped 3.25 x 2.87 (1.7 %); synthetic 0.5 px noise max 1.2 %, 1 px up to 2.5 % while the
+# tags' layout stays a rectangle (beyond SIZE_CHECK_RECT_M it diverges: no verdict). So only > SIZE_CHECK_PCT is
+# called wrong (~10 cm on 3.25 m). The free fit's own error is no noise floor (its free layout fits a fixed-lens
+# camera worse: 2.6-8 px where the measured fit has 0.5-1.5), so the error comparison never fired in synthetic runs.
+SIZE_CHECK_PCT = 3.0
+SIZE_CHECK_RECT_M = 0.10   # the tags' own layout further than this off a rectangle: survey unsteady, no verdict
+SIZE_CHECK_ERR_X, SIZE_CHECK_ERR_PX = 2.0, 1.5   # measured fit err > 2x and > 1.5 px over the tags' own layout
+
+
+def size_check(typed, tags_say, off_rect: float, fit_err: float, tags_err: float, w: int = 1920) -> dict:
+    """The measured fit's field size (field.json) against what the tags alone say, and its fit error against
+    the tags' own layout at the same lens. ok None = no verdict: the tags' layout is no rectangle (unsteady)."""
+    off = float(max(abs(t - s) / t for t, s in zip(typed, tags_say)) * 100.0)
+    steady = float(off_rect) <= SIZE_CHECK_RECT_M
+    err_ok = not (fit_err > SIZE_CHECK_ERR_X * tags_err and fit_err - tags_err > SIZE_CHECK_ERR_PX * w / 1920.0)
+    return {"typed": [round(float(v), 3) for v in typed], "tags_say": [round(float(v), 3) for v in tags_say],
+            "off_pct": round(off, 1), "ok": bool(off <= SIZE_CHECK_PCT) if steady else None,
+            "off_rect_m": round(float(off_rect), 3),
+            "fit_err_px": [round(float(fit_err), 2), round(float(tags_err), 2)], "err_ok": bool(err_ok)}
+
+
+def size_advice(sc: dict | None) -> str:
+    """One line for the operator when the size check fails, else ""."""
+    if not sc or (sc["ok"] is not False and sc.get("err_ok", True)):
+        return ""
+    (L, W), (l, w), (fe, te) = sc["typed"], sc["tags_say"], sc["fit_err_px"]
+    msg = f"field size check: tags say {l:.2f} x {w:.2f} m, field.json {L:.2f} x {W:.2f} ({sc['off_pct']:.1f} % off)"
+    if not sc.get("err_ok", True):
+        msg += f", fit err {fe:.1f} px vs {te:.1f} px on the tags' own layout"
+    return msg + ": re-measure tag centres"
 # Raised floor tags (Dec 1): the corner tags now sit on the fence corners, above the floor. Param
 # eye_field_tag_height (m, default 0 = on the floor) is every floor tag's height; eye_field_tag_height_<id> (only
 # if present in params.json) overrides one tag. Tags lie flat, facing up. The heights are each tag's world z in the
@@ -203,6 +240,7 @@ class FieldCal:
     how: str = ""
     saved: str = ""
     tag_heights: dict = dataclasses.field(default_factory=dict)   # {id: m} the floor tags' heights used (missing: 0)
+    size_check: dict | None = None   # measured fit only: field.json vs the tags' own size (see size_check())
 
     def tag_height(self, i: int) -> float:
         return float(self.tag_heights.get(i, 0.0))
@@ -233,7 +271,8 @@ class FieldCal:
                 "field": {"length": round(self.length, 4), "width": round(self.width, 4)}, "floor_size": self.floor_size,
                 "tags": {str(i): [round(float(v), 5) for v in p] for i, p in sorted(self.tags.items())},
                 "ref_px": {str(i): r(v) for i, v in sorted(self.ref.items())},
-                "tag_heights_m": {str(i): round(float(v), 4) for i, v in sorted(self.tag_heights.items())}}
+                "tag_heights_m": {str(i): round(float(v), 4) for i, v in sorted(self.tag_heights.items())},
+                "size_check": self.size_check}
 
     @staticmethod
     def from_json(d: dict) -> "FieldCal":
@@ -246,7 +285,8 @@ class FieldCal:
                         ref={int(i): np.array(v, float) for i, v in d["ref_px"].items()},
                         size=(int(d["width"]), int(d["height"])), hfov=d.get("hfov_deg"),
                         err=float(d.get("fit_err_px", 0.0)), how=str(d.get("how", "")), saved=str(d.get("saved", "")),
-                        tag_heights={int(i): float(v) for i, v in d.get("tag_heights_m", {}).items()})
+                        tag_heights={int(i): float(v) for i, v in d.get("tag_heights_m", {}).items()},
+                        size_check=d.get("size_check"))
 
 
 def load_cal(path: Path, w: int, h: int, floor_size: float) -> tuple[FieldCal | None, str]:
@@ -1749,19 +1789,27 @@ class Eye:
             if r is None:
                 return None, sp.calib_fail or fail
             cam, poses, ids, err = r
+            check = None
+            if measured:   # second opinion: the tags' own layout and size (the free fit's survey) at this lens
+                free = fit()
+                if free is not None:
+                    fs = sp.survey["field"]
+                    check = size_check((L0, W0), (fs["length"], fs["width"]), fs["off_rectangle"], err, free[3], w)
+                set_field_size(cfg, L0, W0)
         finally:
             pipeline.CALIBRATION_DRIFT_LIMIT_PX = limit
         lim = float(self.params.get("eye_cal_max_px", FIT_MAX_PX)) * w / 1920.0
         f = cfg["field"]
         if not err <= lim:
             return None, (f"fit error {err:.1f} px > {lim:.1f} px (eye_cal_max_px): rejected (field {f['length']:.2f} x "
-                          f"{f['width']:.2f} m, lens {hfov or 0:.1f} deg)")
+                          f"{f['width']:.2f} m, lens {hfov or 0:.1f} deg)" +
+                          (f". {size_advice(check)}" if size_advice(check) else ""))
         return FieldCal(K=sp.K.copy(), dist=sp.dist.copy(), rvec=cam.rvec.reshape(3, 1).copy(),
                         tvec=cam.tvec.reshape(3, 1).copy(), length=float(f["length"]), width=float(f["width"]),
                         floor_size=float(cfg["tags"]["floor_size"]), tags=poses,
                         ref={int(i): _quad_center(np.asarray(c, float)) for i, c in floor.items() if int(i) in poses},
                         size=(w, h), hfov=hfov, err=err, how="full fit", saved=_now_iso(),
-                        tag_heights={i: hs[i] for i in ids}), ""
+                        tag_heights={i: hs[i] for i in ids}, size_check=check), ""
 
     def _field_tag_height(self, i: int) -> float:
         """Floor tag i's height above the floor, m: eye_field_tag_height_<i>, else eye_field_tag_height, else 0."""
@@ -1862,6 +1910,8 @@ class Eye:
                f"{self._cfg_size[1]:.2f}), lens {cal.hfov or 0:.1f} deg, fit err {cal.err:.1f} px")
         if old is not None:
             msg += (f" (was {old.length:.2f} x {old.width:.2f} m, lens {old.hfov or 0:.1f} deg)")
+        if size_advice(cal.size_check):   # advice only: the fit is installed either way
+            msg += f". {size_advice(cal.size_check)}"
         self._cal_state("ok", msg, log=True)
         return True, msg
 
@@ -2023,6 +2073,7 @@ class Eye:
                 "lens_deg": cal.hfov if cal else None, "fit_err_px": round(cal.err, 2) if cal else None,
                 "tag_heights_m": {str(i): round(v, 3) for i, v in sorted(cal.tag_heights.items())} if cal else None,
                 "camera_height_m": round(float(cal.camera().center[2]), 3) if cal else None,
+                "size_check": cal.size_check if cal else None,
                 "tag_shift_px": {str(i): v for i, v in dict(m["shift"]).items()},
                 "ignored": sorted(dict(m["ignored"])), "pose_resolves": m["resolves"],
                 "refit_pending": self._refit is not None, "events": list(m["events"])[-5:]}
