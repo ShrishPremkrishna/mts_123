@@ -688,6 +688,8 @@ def find_device(source: str, lock: str | None = None, cameras: list[dict] | None
     Without a lock a name is matched as fieldcam.capture.find_camera does ("phone" = a phone-looking camera, else
     any non-built-in one); iPhone "Desk View" cameras are left out unless asked for by name."""
     source = str(source)
+    if "desk view" in _plain(source) and cameras is None and sys.platform == "darwin":
+        return _find_deskview(source, lock)
     if source.startswith("fake:"):
         return FakeCamera.find(source, lock)
     if source.isdigit():
@@ -707,7 +709,128 @@ def find_device(source: str, lock: str | None = None, cameras: list[dict] | None
     return (found, "") if found else (None, f"no camera matches {source!r}.{seen} {HELP}")
 
 
+DESKVIEW_SIZE = (1920, 1440)   # the Desk View camera's only format (4:3)
+
+
+def _deskview_devices() -> list:
+    import AVFoundation as AV  # pyobjc-framework-AVFoundation
+    ds = AV.AVCaptureDeviceDiscoverySession.discoverySessionWithDeviceTypes_mediaType_position_(
+        [AV.AVCaptureDeviceTypeDeskViewCamera], AV.AVMediaTypeVideo, AV.AVCaptureDevicePositionUnspecified)
+    return list(ds.devices())
+
+
+def _find_deskview(source: str, lock: str | None) -> tuple[dict | None, str]:
+    """A Continuity iPhone's Desk View camera (ultra-wide, corrected to look straight down). OpenCV's macOS backend
+    lists cameras with devicesWithMediaType:, which leaves Desk View out, so DeskViewCapture reads it instead."""
+    try:
+        import libdispatch  # noqa: F401  (DeskViewCapture's frame queue)
+        devs = _deskview_devices()
+    except Exception as error:  # noqa: BLE001
+        return None, (f"Desk View needs pip install pyobjc-framework-AVFoundation pyobjc-framework-libdispatch "
+                      f"({type(error).__name__})")
+    names = [str(d.localizedName()) for d in devs]
+    want = _plain(lock) if lock else _plain(source)
+    name = next((n for n in names if (_plain(n) == want if lock else want in _plain(n))), None)
+    if name is None:
+        return None, f"no Desk View camera matches {lock or source!r}; macOS has: {', '.join(names) or 'none'}"
+    return {"deskview": True, "index": name, "name": name}, ""
+
+
+_DV_DELEGATE = None
+
+
+def _deskview_delegate():
+    global _DV_DELEGATE
+    if _DV_DELEGATE is None:
+        import objc
+        from Foundation import NSObject
+
+        class FCDeskViewDelegate(NSObject, protocols=[objc.protocolNamed("AVCaptureVideoDataOutputSampleBufferDelegate")]):
+            def captureOutput_didOutputSampleBuffer_fromConnection_(self, output, buf, connection):
+                self.owner._push(buf)
+
+        _DV_DELEGATE = FCDeskViewDelegate
+    return _DV_DELEGATE
+
+
+class DeskViewCapture:
+    """Desk View frames through AVFoundation, as BGR numpy pictures, with the cv2.VideoCapture read() the child uses."""
+
+    def __init__(self, name: str):
+        import AVFoundation as AV
+        import CoreMedia
+        import libdispatch
+        import numpy as np
+        import Quartz
+        self.np, self.Q, self.CM = np, Quartz, CoreMedia
+        self._cv = threading.Condition()
+        self._frame, self._seq, self._got = None, 0, 0
+        dev = next((d for d in _deskview_devices() if _plain(str(d.localizedName())) == _plain(name)), None)
+        self.ok = False
+        if dev is None:
+            return
+        inp, err = AV.AVCaptureDeviceInput.deviceInputWithDevice_error_(dev, None)
+        if inp is None:
+            print(f"[eye] Desk View open failed: {err}", file=sys.stderr, flush=True)
+            return
+        out = AV.AVCaptureVideoDataOutput.alloc().init()
+        out.setVideoSettings_({Quartz.kCVPixelBufferPixelFormatTypeKey: Quartz.kCVPixelFormatType_32BGRA})
+        out.setAlwaysDiscardsLateVideoFrames_(True)
+        self._delegate = _deskview_delegate().alloc().init()
+        self._delegate.owner = self
+        self._queue = libdispatch.dispatch_queue_create(b"fc.deskview", None)
+        out.setSampleBufferDelegate_queue_(self._delegate, self._queue)
+        self.session = AV.AVCaptureSession.alloc().init()
+        if not (self.session.canAddInput_(inp) and self.session.canAddOutput_(out)):
+            print("[eye] Desk View session refused the input or output", file=sys.stderr, flush=True)
+            return
+        self.session.addInput_(inp)
+        self.session.addOutput_(out)
+        self.session.startRunning()
+        self.ok = True
+
+    def _push(self, buf) -> None:
+        Q, np = self.Q, self.np
+        img = self.CM.CMSampleBufferGetImageBuffer(buf)
+        if img is None:
+            return
+        Q.CVPixelBufferLockBaseAddress(img, Q.kCVPixelBufferLock_ReadOnly)
+        try:
+            w, h = Q.CVPixelBufferGetWidth(img), Q.CVPixelBufferGetHeight(img)
+            bpr = Q.CVPixelBufferGetBytesPerRow(img)
+            raw = np.frombuffer(Q.CVPixelBufferGetBaseAddress(img).as_buffer(bpr * h), np.uint8)
+            bgr = raw.reshape(h, bpr)[:, : w * 4].reshape(h, w, 4)[:, :, :3].copy()
+        finally:
+            Q.CVPixelBufferUnlockBaseAddress(img, Q.kCVPixelBufferLock_ReadOnly)
+        with self._cv:
+            self._frame, self._seq = bgr, self._seq + 1
+            self._cv.notify_all()
+
+    def isOpened(self) -> bool:  # noqa: N802 (cv2.VideoCapture name)
+        return self.ok
+
+    def set(self, *_a) -> bool:
+        return False
+
+    def read(self, dst=None):
+        with self._cv:
+            if not self._cv.wait_for(lambda: self._seq != self._got, timeout=1.0):
+                return False, None
+            self._got, img = self._seq, self._frame
+        if dst is not None and dst.shape == img.shape:
+            dst[...] = img
+            return True, dst
+        return True, img
+
+    def release(self) -> None:
+        if self.ok:
+            self.session.stopRunning()
+
+
 def _open_device(dev: dict, w: int, h: int, fps: int):
+    if "deskview" in dev:
+        cap = DeskViewCapture(dev["name"])
+        return cap if cap.isOpened() else None
     if "fake" in dev:
         if FakeCamera.control(dev["fake"]).get("mode") == "denied":   # what OpenCV prints without camera access
             print("OpenCV: not authorized to capture video (status 0), requesting...", file=sys.stderr, flush=True)
@@ -1402,6 +1525,8 @@ class Eye:
         self._seen: dict = {}
         self.stage_ms: dict[str, float] = {}                      # smoothed per-stage ms
         self.trace: collections.deque = collections.deque(maxlen=900)  # per-frame timing records
+        if "desk view" in _plain(str(source)) and (width, height) == (1920, 1080):
+            width, height = DESKVIEW_SIZE                # Desk View is 4:3 only; the child refuses another aspect
         self.src_size = (width, height)
         self._src_reconnects = 0                      # live camera reconnects seen (see _after_reconnect)
         self._frame, self._frame_n = None, 0          # latest raw frame (recorder, Play view)
