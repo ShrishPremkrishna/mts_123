@@ -26,6 +26,8 @@ The user's current request sets the task; older plans are history.
 - Challenge the premise when the evidence says so. Verify consequential claims against code, logs or run folders,
   and label them **robot** / **device-free** / **sim** as STATUS does.
 - Parallel agents get explicit file ownership; edit and `git add` only your files.
+- While the operator has the app running for a floor session, run no sims, sweeps or full test suites on this Mac
+  (they slow the live camera pipeline); anything unavoidable runs under `taskpolicy -b nice -n 19`.
 
 ## Git
 
