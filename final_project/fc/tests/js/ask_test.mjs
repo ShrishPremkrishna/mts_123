@@ -143,6 +143,87 @@ dlg.find("no").click();
 await press;
 await wait(250);
 
+// ---- the operator's Yes is the confirm point (B1), the card re-read after the waits (S1), G never offers "Which robot
+// fell?" while a robot is latched / busy and that question starts on Cancel (S2), Home all names both results (S6) ----
+const { getUpOp, setupAll } = await import(pathToFileURL(KIT + "robots.js").href);
+const off = (age) => ({ phase: "off", phase_age: age, setup: { state: "OFF", say: "PUT ON THE STAND, THEN HOME",
+  primary: { k: "home", op: "robot.ready", label: "Home", args: { home: true }, ask: "On the stand?" }, more: [] } });
+const readyCard = () => ({ phase: "ready", phase_age: 1, setup: { state: "READY", say: "IS READY", primary: null, more: [] } });
+const sent = [], notes2 = [], land = {};
+let seq2 = 100, reply = () => ({ ok: true });
+const s2 = { t: 100, ops: {}, estop: {}, active: ["blue", "red"], source: "camera",
+  robots: [{ id: "blue", team: "blue" }, { id: "red", team: "red" }], play: { robots: { blue: homed(1), red: readyCard() } } };
+const ops2 = {
+  store: { get: () => s2 }, toast: (t) => notes2.push(t),
+  get: (n) => ({ params: ["robot.ready", "robot.getup"].includes(n) ? { confirm: {}, seen_t: {} } : {} }),
+  async run(name, args) {
+    sent.push({ name, ...args });
+    if (name !== "robot.status") return reply(name, args);
+    const my = ++seq2, rid = args.robot;
+    s2.ops[rid] = { seq: my, running: true, op: "status" };
+    setTimeout(() => { s2.play.robots[rid] = land[rid](); s2.ops[rid] = { seq: my, running: false, op: "status" }; }, 100);
+    return { ok: true, seq: my };
+  },
+};
+const names = () => sent.map((x) => x.name);
+
+// B1: old phase, status runs while the question is open; an E-STOP lands after Yes: nothing moves, the toast says why
+s2.play.robots.blue = homed(300); land.blue = () => homed(1);
+press = setupPress(ops2, blue);
+await wait(5);
+dlg.find("yes").click();
+await wait(1);                                              // the store's next poll, after the Yes
+s2.estop.blue = { by: "operator", wall: "20:00:01", confirmed: false }; s2.t = 101;
+await press;
+assert.deepEqual(names(), ["robot.status"], "E-STOP after Yes: no Ready");
+assert.match(notes2.at(-1), /E-STOP pressed after you confirmed: nothing moved/);
+// ...and without it, Ready carries seen_t = the server state time of the screen the operator said Yes on
+delete s2.estop.blue; s2.t = 200; s2.play.robots.blue = homed(1); sent.length = 0;
+press = setupPress(ops2, blue);
+await wait(5);
+dlg.find("yes").click();
+await wait(1);
+s2.t = 205;
+await press;
+assert.deepEqual(sent.map((x) => [x.name, x.seen_t]), [["robot.ready", 200]]);
+
+// S1: fresh when asked, old by the time of Yes (a long question): the CURRENT card is checked, a new status runs
+s2.play.robots.blue = homed(1); sent.length = 0;
+press = setupPress(ops2, blue);
+await wait(5);
+s2.play.robots.blue = homed(20);
+dlg.find("yes").click();
+await press;
+assert.deepEqual(names(), ["robot.status", "robot.ready"], "old phase after a long question: status, then Ready");
+
+// S2: BLUE latched and BUSY (its Get up runs), RED ready: G says so, no "Which robot fell?" that Enter would answer RED
+s2.estop.blue = { by: "robot", wall: "20:01:00", confirmed: true }; notes2.length = 0; sent.length = 0;
+s2.play.robots.blue = { phase: "homed", phase_age: 1, setup: { state: "BUSY", say: "BLUE STANDING UP", primary: null, more: [] } };
+await getUpOp(ops2).run(s2);
+assert.equal(dlg.open, false, "no question while a robot is latched / busy");
+assert.match(notes2.at(-1), /Blue standing up/);
+assert.deepEqual(sent, []);
+// nobody latched, both READY: the question opens with Cancel focused; Enter marks nobody fallen
+delete s2.estop.blue; s2.play.robots.blue = readyCard();
+p = getUpOp(ops2).run(s2);
+await wait(5);
+assert.equal(dlg.dataset.title, "Which robot fell?");
+assert.equal(doc.activeElement, dlg.find("no"), "Which robot fell? starts on Cancel");
+enter(doc.activeElement);
+await p;
+assert.deepEqual(sent, [], "Enter on the default focus marks nobody fallen");
+await wait(5);
+
+// S6: Home all, both refused by the server: one toast names both robots' results (not the last one only)
+s2.play.robots.blue = off(1); s2.play.robots.red = off(1); land.blue = () => off(1); land.red = () => off(1);
+reply = (name, a) => ({ ok: false, error: `refused ${a.robot}` }); notes2.length = 0; sent.length = 0;
+press = setupAll(ops2, s2.robots, "home");
+await wait(5);
+dlg.find("yes").click();
+await press;
+assert.deepEqual(sent.filter((x) => x.name === "robot.ready").map((x) => [x.robot, x.home, x.seen_t]), [["blue", true, 205], ["red", true, 205]]);
+assert.match(notes2.at(-1), /BLUE: refused blue · RED: refused red/);
+
 // the card: exactly one big primary button when the state has one, none otherwise; E-stop always; More collapsed
 const all = (el, pred, out = []) => { if (el.nodeType === 1 && pred(el)) out.push(el); for (const c of el.childNodes || []) all(c, pred, out); return out; };
 for (const [state, primary] of [["UNKNOWN", "check"], ["OFF", "home"], ["HOMED", "ready"], ["BUSY", null], ["READY", null], ["DOWN", "getup"], ["ERROR", "check"]]) {

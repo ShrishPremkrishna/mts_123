@@ -1114,6 +1114,8 @@ def robot_state(source: str, host: str, dry_run: bool, phase: str | None, age: f
     if phase in ("homed", "standing"):
         return {**out, "state": "HOMED", "say": f"MOVE {n} TO THE FLOOR, THEN READY",
                 "primary": _act("robot.ready", "Ready", ask=STAND_ASK, k="ready"), "more": [STACK_OFF, BATTERY]}
+    if phase != "ready":   # an old phase that is none of the above (lowering, down, error...): acks alone never make READY
+        return {**out, "say": f"{n}: PHASE {str(phase).upper()} IS OLD: CHECK", "primary": CHECK}
     if linked:   # phase ready: bridge acks are live evidence, however old the phase is
         return {**out, "state": "READY", "say": f"{n} IS READY",
                 "more": [_act("estop", "Mark fallen", {"fell": True}, FELL_ASK, k="fell"),

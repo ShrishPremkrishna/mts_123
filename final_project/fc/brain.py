@@ -862,7 +862,9 @@ class Brain:
         """The other robots now: ([Pose], [(vx, vy)]), each last fix rolled forward (<= 0.5 s) by its low-passed
         velocity (time constant 0.2 s), so the guard sees closing speed, not only our own. A robot seen within
         opp_keep_s counts: a lost robot stops itself within blind_max_m, so its last fix stays a fair obstacle
-        (sim 1v1 at max_vx 1.4: bumps over 0.5 m/s 20 -> 12 per 72 matches)."""
+        (sim 1v1 at max_vx 1.4: bumps over 0.5 m/s 20 -> 12 per 72 matches). Its velocity counts only while the fix
+        is fresh (< 0.5 s, the roll-forward cap): after that it is a standing obstacle where the roll ended (a lost
+        robot's last velocity held for opp_keep_s was a phantom closing speed that froze us ~0.9 m away)."""
         poses, vels = [], []
         for k, o in world.robots.items():
             if k == self.cfg.id or t - o.t >= p["opp_keep_s"]:
@@ -878,7 +880,7 @@ class Brain:
                 last = self.ot[k] = (o.t, o.pose.x, o.pose.y, vx, vy)
             h = min(0.5, t - o.t)
             poses.append(Pose(o.pose.x + last[3] * h, o.pose.y + last[4] * h, o.pose.yaw))
-            vels.append((last[3], last[4]))
+            vels.append((last[3], last[4]) if t - o.t < 0.5 else (0.0, 0.0))
         return poses, vels
 
     def _shadow(self, B, p: dict):

@@ -314,6 +314,61 @@ def test_getup_failure_keeps_the_latch(tmp_path, monkeypatch):
         app.close()
 
 
+def test_motion_op_refused_for_a_latch_set_after_the_operator_confirmed(tmp_path, monkeypatch):
+    """The operator's intent time is the Yes, not the op start: the UI waits 1-70 s for a fresh fcctl status after Yes.
+    An E-STOP (or R3 / the robot's own latch) that lands in that wait refuses every motion op (Home, Ready, Re-arm,
+    Get up): nothing moves, and the latch stays. A latch from before the Yes is what the operator re-arms: allowed."""
+    gate = threading.Event()
+    _fake_rearm_proc(monkeypatch, gate)
+    app = App("sim", runs_root=tmp_path / "runs", presets_dir=tmp_path / "presets")
+    try:
+        seen = time.monotonic()                                         # the screen the operator said Yes on
+        app.estop("blue")                                               # then Esc, while the status ran
+        for body in ({"op": "ready", "home": True}, {"op": "ready"}, {"op": "getup"}, {"op": "start"}):
+            r = app.robot_op({"robot": "blue", "confirm": True, "seen_t": seen, **body})
+            assert not r["ok"] and "pressed after you confirmed" in r["error"] and "nothing moved" in r["error"], body
+        assert "blue" not in app.ops and app.estops["blue"]["by"] == "operator"
+        for bad in ("1", True, float("nan")):
+            assert "seen_t" in app.robot_op({"robot": "blue", "op": "getup", "confirm": True, "seen_t": bad})["error"]
+        assert app.robot_op({"robot": "blue", "op": "status", "seen_t": seen})["ok"]   # reading never refused
+        assert wait(lambda: not app.ops["blue"]["running"], 2)
+        r = app.robot_op({"robot": "blue", "op": "getup", "confirm": True, "seen_t": time.monotonic()})
+        assert r["ok"]                                                  # Yes after the press: re-arming it is the point
+        gate.set()
+        assert wait(lambda: not app.ops["blue"]["running"], 2) and "blue" not in app.estops
+    finally:
+        app.close()
+
+
+def test_success_clears_only_a_latch_from_before_the_yes(tmp_path, monkeypatch):
+    """The latch-clear rule compares against the confirm point (seen_t), not the op start t0: a latch set between the
+    Yes and t0 survives the op's success. A future seen_t is clamped to the request time (never widens the rule)."""
+    gate = threading.Event()
+    _fake_rearm_proc(monkeypatch, gate)
+    app = App("sim", runs_root=tmp_path / "runs", presets_dir=tmp_path / "presets")
+    try:
+        with app.lock:
+            app._latch("blue", "robot", confirmed=True, reason="fallen")
+        seen = time.monotonic()
+        time.sleep(0.01)
+        assert app.robot_op({"robot": "blue", "op": "getup", "confirm": True, "seen_t": seen})["ok"]
+        st = app.ops["blue"]
+        assert st["t_confirm"] == seen < st["t0"]
+        with app.lock:                                                  # a latch that landed after the Yes, before t0
+            app.estops["blue"].update(by="operator", t=(seen + st["t0"]) / 2)
+        gate.set()
+        assert wait(lambda: not app.ops["blue"]["running"], 2)
+        assert "blue" in app.estops and app.halted("blue") == "estopped"
+        gate.clear()
+        with app.lock:
+            app.estops.pop("blue")
+        assert app.robot_op({"robot": "red", "op": "getup", "confirm": True, "seen_t": time.monotonic() + 999})["ok"]
+        assert app.ops["red"]["t_confirm"] <= app.ops["red"]["t0"]
+        gate.set()
+    finally:
+        app.close()
+
+
 # ---- 9: default preset ---------------------------------------------------------------------------------
 def test_start_preset_defaults_to_play():
     assert start_preset(None, ["play", "slow"]) == "play"
@@ -732,8 +787,65 @@ def test_short_link_gap_ramps_from_zero_like_the_robot(tmp_path):
         assert abs(after[0].vx) <= 0.15 and abs(after[0].wz) <= 0.4, after[:3]    # from zero, not the old speed
         assert app.mode == "push_ball" and app.brains["blue"].role == role and "blue" not in app.link_lost
         assert not any("NO LINK" in e["msg"] for e in app.events)
+        said = [e["msg"] for e in app.events if "ramp restarted from zero" in e["msg"]]
+        assert said == ["BLUE: no acks 0.5 s: ramp restarted from zero"]       # visible, once (throttled, moving only)
     finally:
         app.close()
+
+
+class _CountLink(_AckLink):
+    def __init__(self):
+        super().__init__()
+        self.stops = 0
+
+    def stop_all(self, burst=3):
+        self.stops += 1
+
+
+def _zero(c):
+    return (c.vx, c.vy, c.wz) == (0, 0, 0)
+
+
+def test_a_player_down_stops_every_robot_hard_but_p_ramps(idle):
+    """A fall / Mark fallen / robot latch / E-STOP pausing a match is an emergency: zero burst and every robot's ramp
+    memory at zero (the paused zero bypasses the guards; a fallen robot lost > opp_keep_s is no obstacle). The
+    operator's P is an ordinary stop: no burst, the ramp memory kept, so the paused zero ramps down."""
+    app = idle
+    link = app.link = _CountLink()
+    app.link_status = link.status
+    with app.lock:
+        assert app._play_action("play_here", {})["ok"]
+        app.flow._set("play", time.monotonic())
+        app.prev["red"] = fcapp.Cmd(0.5, 0.0, 0.3)
+        assert app._play_action("pause", {})["ok"]
+        assert link.stops == 0 and app.prev["red"].vx == 0.5                     # P: ramped
+        assert app._play_action("resume", {})["ok"]
+        app.flow._set("play", time.monotonic())
+        app._latch("blue", "robot", confirmed=True, reason="fallen")
+        assert app.flow.phase == "paused" and link.stops == 1
+        assert _zero(app.prev["red"]) and _zero(app.prev["blue"])                 # nothing coasts
+    app.tick(1 / 30)
+    assert _zero(app.cmds["red"])
+
+
+def test_mode_switch_and_edge_abort_are_hard_stops(idle):
+    app = idle
+    link = app.link = _CountLink()
+    app.link_status = link.status
+    with app.lock:
+        assert app._play_action("play_here", {})["ok"]
+        app.prev["blue"] = fcapp.Cmd(0.6, 0.0, 0.0)
+        r = app.start_mode("goalie", "blue", None, True)
+        assert r["ok"] and r["ended"] and link.stops == 1 and _zero(app.prev["blue"])   # new mode ramps from zero
+        app._finish("done")
+        assert app._start_test({"test": "step", "robot": "blue", "vx": 0.2, "seconds": 1.5})["ok"]
+        app.test["phase"] = "cmd"
+        app.prev["blue"] = fcapp.Cmd(0.2, 0.0, 0.0)
+        now = time.monotonic()
+        past = RobotObs("blue", Pose(app.field.length / 2 + 0.2, 0.0, 0.0), now)
+        app._check_test(World(now, None, {"blue": past}), now)
+        assert link.stops == 2 and _zero(app.prev["blue"]) and app.test is None   # past the edge: hard, run over
+        assert app.last_summary["result"] == "edge"
 
 
 def test_ordinary_stops_ramp_down_and_the_operator_stop_is_instant(tmp_path):

@@ -36,36 +36,46 @@ async function freshStatus(ops, rid) {
   return null;
 }
 const isFresh = (pr) => pr.phase_age != null && pr.phase_age <= FRESH_OK_S;
+// the operator's Yes: the server state time (s.t, server clock) of the screen they confirmed on and each robot's latch
+// then. robot.ready / getup send it as seen_t: the server refuses the op if a latch landed after it (E-STOP / R3 while
+// the fresh status ran), and its success never clears such a latch. Here: the same check, for a clear toast.
+const latchKey = (s, rid) => { const e = (s.estop || {})[rid]; return e ? `${e.by}@${e.wall}` : ""; };
+const yesPoint = (ops, rids) => { const s = ops.store.get(); return { t: s.t, latch: Object.fromEntries(rids.map((q) => [q, latchKey(s, q)])) }; };
+const latchedSince = (ops, rid, yes) => { const k = latchKey(ops.store.get(), rid); return k && k !== yes.latch[rid] ? k : null; };
 const question = (r, p) => ask({ title: `${p.label} ${NAME(r.id)}`, lines: p.ask.split(/(?<=[.?:])\s+/), yes: `${p.label} ${NAME(r.id)}`, team: r.team });
 
 // run one card action ({op, label, args}); afterwards say what it led to (the checks the server makes: Home ends
-// homed, Ready / Get up end ready WITH link acks, a status answers), so a press never ends in silence
-async function runAction(ops, rid, p) {
-  const o = ops.get(p.op);
-  if (!o) { ops.toast(`${p.label}: unknown op ${p.op}`, "bad"); return; }
-  const r = await ops.run(p.op, { robot: rid, ...(p.args || {}), ...(o.params && o.params.confirm ? { confirm: true } : {}) }, { confirmed: true });
-  if (!r || !r.ok || r.seq == null) return;
+// homed, Ready / Get up end ready WITH link acks, a status answers), so a press never ends in silence. seenT: the
+// operator's Yes (yesPoint). quiet: return {text, bad} instead of toasting (Home all / Ready all: one toast for all).
+async function runAction(ops, rid, p, seenT, quiet) {
+  const o = ops.get(p.op), prm = (o && o.params) || {};
+  const out = (text, bad) => { if (!quiet) ops.toast(text, bad ? "bad" : null); return { text, bad }; };
+  if (!o) return out(`${p.label}: unknown op ${p.op}`, true);
+  const r = await ops.run(p.op, { robot: rid, ...(p.args || {}), ...(prm.confirm ? { confirm: true } : {}),
+                                  ...(prm.seen_t && seenT != null ? { seen_t: seenT } : {}) }, { confirmed: true });
+  if (!r || !r.ok || r.seq == null) return { text: `${NAME(rid)}: ${(r && r.error) || "refused"}`, bad: true };   // ops.run toasted it
   for (const t0 = performance.now(); performance.now() - t0 < 330000;) {
     await sleep(250);
     const s = ops.store.get(), op = s && s.ops[rid], pr = s && s.play.robots[rid];
-    if (!op || op.seq !== r.seq) return;                          // another op took over: it reports itself
+    if (!op || op.seq !== r.seq) return null;                     // another op took over: it reports itself
     if (op.running || !pr || (pr.setup || {}).state === "BUSY") continue;
-    const su = pr.setup || {}, bad = su.fail || ["UNKNOWN", "ERROR", "DOWN"].includes(su.state);
-    ops.toast(`${NAME(rid)}: ${su.fail || cap(say(pr)) || su.state}`, bad ? "bad" : null);
-    return;
+    const su = pr.setup || {};
+    return out(`${NAME(rid)}: ${su.fail || cap(say(pr)) || su.state}`, su.fail || ["UNKNOWN", "ERROR", "DOWN"].includes(su.state));
   }
+  return null;
 }
 
 // The card's primary button (and G): ONE question, the robot's state confirmed meanwhile. robot.ready (Home / Ready /
 // Re-arm) needs a fresh phase: with an old one the fcctl status runs WHILE the question is open, and after Yes it acts
-// only if the fresh state is still the one asked about. Get up needs no status (it never homes; fcctl refuses a dead
-// stack and a robot on its side). Every early return says why in a toast: no silent lost clicks.
+// only if the fresh state is still the one asked about (re-read from the CURRENT card after the waits) and no latch
+// landed since Yes. Get up needs no status (it never homes; fcctl refuses a dead stack and a robot on its side). Every
+// early return says why in a toast: no silent lost clicks.
 export async function setupPress(ops, r) {
   if (busy.has(r.id)) { ops.toast(`${NAME(r.id)}: still checking the last press, wait`, "bad"); return; }
   const pr0 = card(ops, r.id), p0 = (pr0.setup || {}).primary;
   if (!p0) { ops.toast(`${NAME(r.id)}: ${cap(say(pr0)) || "nothing to press now"}`, "bad"); return; }
   busy.add(r.id);
-  let go = null;
+  let go = null, yes = null;
   try {
     if (p0.op === "robot.status") {
       const pr = await freshStatus(ops, r.id), ok = pr && (pr.setup || {}).state !== "UNKNOWN";
@@ -76,9 +86,12 @@ export async function setupPress(ops, r) {
     // an old phase, or a status already running (the server refuses any op meanwhile): wait for its answer
     const pending = (needFresh && !isFresh(pr0)) || (o.running && o.op === "status") ? freshStatus(ops, r.id) : null;
     if (p0.ask && !await question(r, p0)) return;      // Cancel, or not asked (kit's toast says why)
+    yes = yesPoint(ops, [r.id]);
     let pr = pending ? await pending : card(ops, r.id);
-    if (pr && needFresh && !isFresh(pr)) pr = await freshStatus(ops, r.id);   // the answer took a while: check again
+    if (pr) pr = card(ops, r.id);                       // the card NOW (a question may have been open for minutes)
+    if (pr && needFresh && !isFresh(pr)) pr = (await freshStatus(ops, r.id)) && card(ops, r.id);   // it took a while: check again
     if (!pr) { ops.toast(`${NAME(r.id)}: no answer from fcctl status (power, Wi-Fi). Nothing moved`, "bad"); return; }
+    if (latchedSince(ops, r.id, yes)) { ops.toast(`${NAME(r.id)}: E-STOP pressed after you confirmed: nothing moved`, "bad"); return; }
     const p = (pr.setup || {}).primary;
     if (!p || p.op !== p0.op || pr.setup.state !== pr0.setup.state || !!(p.args || {}).home !== !!(p0.args || {}).home) {
       ops.toast(`${NAME(r.id)} changed: ${cap(say(pr))}. Nothing moved: press again`, "bad");
@@ -86,11 +99,12 @@ export async function setupPress(ops, r) {
     }
     go = p;
   } finally { busy.delete(r.id); }
-  await runAction(ops, r.id, go);
+  await runAction(ops, r.id, go, yes.t);
 }
 
 // "Home all" (robots in OFF: on the stand?) / "Ready all" (robots in HOMED: on the floor?): ONE question for all, their
-// statuses run meanwhile, then each robot whose fresh state is still that one runs it, in parallel (others are named).
+// statuses run meanwhile, then each robot whose CURRENT state is still that one (no latch since Yes) runs it, in
+// parallel; one toast at the end names every robot's result (refusals included).
 const ALL = { home: { state: "OFF", word: "Home" }, ready: { state: "HOMED", word: "Ready" } };
 export async function setupAll(ops, robots, which) {
   const { state, word } = ALL[which], s = ops.store.get();
@@ -99,7 +113,8 @@ export async function setupAll(ops, robots, which) {
   const why = (r) => `${NAME(r.id)} skipped: ${busy.has(r.id) ? "busy" : say(s.play.robots[r.id] || {}) || "not at this step"}`;
   if (!go.length) { ops.toast(skip.map(why).join(" · ") || "nothing to do", "bad"); return; }
   for (const r of go) busy.add(r.id);
-  const todo = [];
+  const todo = [], notes = [];
+  let yes = null;
   try {
     const pending = go.map((r) => freshStatus(ops, r.id));
     const names = go.map((r) => NAME(r.id)).join(" + "), are = go.length > 1 ? "Are" : "Is";
@@ -108,14 +123,22 @@ export async function setupAll(ops, robots, which) {
       : [`${are} ${names} ON THE FLOOR (off the stand)?`, "Each stands up and starts its link.", "Area clear, R3 in reach?"];
     if (!await ask({ title: `${word} ${names}`, lines: [...lines, ...skip.map(why)], yes: `${word} ${names}`,
                      team: go.length === 1 ? go[0].team : null })) return;
+    yes = yesPoint(ops, go.map((r) => r.id));
     const prs = await Promise.all(pending);
+    // the card NOW; a phase gone old while the question was open is checked again (the server wants <= 15 s)
+    const now = await Promise.all(go.map(async (r, i) => !prs[i] ? null
+      : isFresh(card(ops, r.id)) ? card(ops, r.id) : (await freshStatus(ops, r.id)) && card(ops, r.id)));
     go.forEach((r, i) => {
-      const pr = prs[i], su = (pr && pr.setup) || {};
-      if (pr && su.state === state && su.primary) todo.push([r.id, su.primary]);
-      else ops.toast(`${NAME(r.id)}: ${pr ? `changed: ${say(pr)}` : "no answer from fcctl status"}. Nothing moved`, "bad");
+      const pr = now[i], su = (pr && pr.setup) || {};
+      if (!pr) notes.push(`${NAME(r.id)}: no answer from fcctl status. Nothing moved`);
+      else if (latchedSince(ops, r.id, yes)) notes.push(`${NAME(r.id)}: E-STOP pressed after you confirmed: nothing moved`);
+      else if (su.state === state && su.primary) todo.push([r.id, su.primary]);
+      else notes.push(`${NAME(r.id)} changed: ${say(pr)}. Nothing moved`);
     });
   } finally { for (const r of go) busy.delete(r.id); }
-  await Promise.all(todo.map(([rid, p]) => runAction(ops, rid, p)));
+  if (notes.length) ops.toast(notes.join(" · "), "bad");
+  const res = (await Promise.all(todo.map(([rid, p]) => runAction(ops, rid, p, yes.t, true)))).filter(Boolean);
+  if (res.length) ops.toast([...notes, ...res.map((m) => m.text)].join(" · "), notes.length || res.some((m) => m.bad) ? "bad" : null);
 }
 
 // The bar above the cards: Home all / Ready all, each on only while some robot is in its state.
@@ -136,7 +159,9 @@ export function setupAllBar(s, ops) {
 // G (Home and Play screens): Get up (or Re-arm) the robot that is down, first one if both. Nobody down: "Which robot
 // fell?" marks it fallen (estop fell=true: the bridge does R3 and latches, so the next Get up really cycles the
 // walker) - for a fall the robot did not report (the walker's own fall stop keeps its controller "active", so fcctl
-// still says ready). Sim: clears the emulated latch.
+// still says ready). Sim: clears the emulated latch. A latched robot that is not DOWN (its Get up running: BUSY; stack
+// off: OFF) or any robot BUSY: G says so and stops; it never opens "Which robot fell?" (Enter there would drop the
+// healthy one), and that question's focus starts on Cancel.
 const stateOf = (s, rid) => ((s.play.robots[rid] || {}).setup || {}).state;
 const downOf = (s) => s && s.active.find((rid) => stateOf(s, rid) === "DOWN" || (s.source === "sim" && s.estop[rid]));
 export function getUpOp(ops) {
@@ -152,11 +177,16 @@ export function getUpOp(ops) {
       const rid = downOf(s);
       if (rid && s.source === "sim") return ops.run("estop.clear", { robot: rid }, { done: `${NAME(rid)} back up (sim)` });
       if (rid) return setupPress(ops, s.robots.find((q) => q.id === rid));
+      const held = s.active.find((q) => s.estop[q] || stateOf(s, q) === "BUSY");
+      if (held) {
+        ops.toast(`${NAME(held)}: ${cap(say(s.play.robots[held] || {})) || "busy"}. To mark another robot fallen: its card, More`, "bad");
+        return;
+      }
       const up = s.active.filter((q) => s.source === "sim" || stateOf(s, q) === "READY");
       if (!up.length) { ops.toast("No robot is down, and none is standing (READY) to mark fallen", "bad"); return; }
       const team = (q) => (s.robots.find((x) => x.id === q) || {}).team;
       const pick = await ask({ title: "Which robot fell?", lines: ["Marks it down: legs off (the bridge does R3); a match pauses.",
-        "Then set it on its belly or feet and press G (Get up)."], choices: up.map((q) => ({ label: `${NAME(q)} fell`, value: q, team: team(q) })) });
+        "Then set it on its belly or feet and press G (Get up)."], choices: up.map((q) => ({ label: `${NAME(q)} fell`, value: q, team: team(q) })), focus: "no" });
       if (!pick) return;
       return ops.run("estop", { robot: pick, fell: true }, { confirmed: true, done: `${NAME(pick)} marked fallen: set it on its belly or feet, then G`, level: "bad" });
     } };
