@@ -40,7 +40,7 @@ ALL ROBOTS E-STOPPED banner, Robots drawer, setup steps with injected phases, st
 sim robot's-eye view and the 1/2 swap. Screenshots: [play-screenshots/](play-screenshots/).
 
 ## Known gaps / next
-1. Real robot setup flow on mts: Check → Home legs → Stand up → Ready, and Re-arm after an E-stop.
+1. Robot card: one state machine since Dec 1 (`play.robot_state`, README Screens); floor walk-through in HANDOFF "Test next".
 2. Projector check from the back row (contrast of soft kit colours, type sizes).
 3. Onboard cameras: `robot/camstream.py` never run on a Pi; measure heat (`robot/heat.py`) and link RTT with it
    on before setting `cam_url`.

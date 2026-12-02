@@ -74,7 +74,7 @@ def inspect(root=ROOT, verify_inputs=False):
             "automation": state["activity"]["automation"],
             "robot_last_observation": state["hardware_session"]["status"],
             "robot_status_is_live": False, "test_python": str(py),
-            "next": state["next"], "activity": state["activity"],
+            "pointers": state.get("pointers", {}), "activity": state["activity"],
             "errors": errors, "local_references_ok": not errors,
             "missing_local": missing_local, "missing_local_artifacts": missing_local_artifacts,
             "verify_inputs_requested": verify_inputs,
@@ -111,9 +111,10 @@ def main():
             print(f"Saved owners/activity ({r['updated_utc']}; verify actual agents and exits before resuming):")
             for owner, activity in owners.items():
                 print(f"  {owner}: {activity}")
-        print("Next actions:")
-        for i, action in enumerate(r['next'], 1):
-            print(f"  {i}. [{action['id']}] {action['action']}")
+        if r['pointers']:
+            print("Where things are (open threads and floor steps live there, not here):")
+            for name, path in r['pointers'].items():
+                print(f"  {name}: {path}")
         for error in r['errors']:
             print(f"ERROR: {error}")
         print("Details: foundation/results/interruption-recovery.json")

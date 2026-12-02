@@ -1,6 +1,6 @@
 # Pupper FC handoff
 
-Read this first, then [AGENTS.md](../../AGENTS.md) (rules: git, docs, robot safety). Updated Dec 1, 2026.
+Read this first, then [AGENTS.md](../../AGENTS.md) (rules: git, docs, robot safety). Updated Dec 1, 2026 (night).
 
 ## Project
 
@@ -29,29 +29,38 @@ Read this first, then [AGENTS.md](../../AGENTS.md) (rules: git, docs, robot safe
 - **Run folders** before Dec 1 night were deleted on purpose (disk space); new runs start tonight.
 - Ground truth is updated here as the owner gives it.
 
-## Current state (Dec 1 night, main = fc-v1)
+## Current state (Dec 1 night)
 
-Landed since the last floor session — all **sim / device-free only, not yet on the floor**:
-- **Brain:** one boundary model (fence keep-off `wall_margin_m` 0.20; goal mouths open, robots up to 4 cm past the
-  line; body 8 cm off posts/nets); robots ≥ 6 cm apart in every role; dribble walks 9 cm beside the ball
-  (`dribble_side_m`); guards only cap speed (never reverse — the fence push-away caused 27 of 53 reversals/min);
-  calm hold sized from the measured 0.3 s loop delay (gain 2, 5 cm deadband); Coach 2 tasks (attack / defend);
-  deleted wall-wait, challenge, long shots; `vx_reversal_hold_s` stopgap flag exists, default off.
-- **Referee:** a goal = whole ball behind the line, entered through the mouth (replays: 0 → 2 real goals).
-- **Camera:** raised corner tags (`eye_field_tag_height` 0.311 in params.json); measured-rectangle fit available
-  (`eye_fit_measured_field`, needs field.json = measured 3.25 × 2.87 m — not committed: some tests read field.json);
-  fit limits 6 px for the 0.5× lens. `config/eye_cal.json` (local, gitignored) holds the current fit.
-- **UI:** field lines (F), Edit goals (L, arrows, Enter), orange/purple ball + radius on the camera card, one
-  question at a time, Home all / Ready all, Battery. **Robot code** unchanged since Dec 1 (staged on both robots).
+- **Robots (robot):** staged, `sha_check` MATCH (47 files) on mts and pupper-red; Visitor hook installed on both.
+- **Camera (robot, observed):** phone on USB, 0.5× lens; Fit field on the measured rectangle (raw field.json, not the
+  goal-edited field): lens 101.5°, camera 2.48 m (taped 2.46), fit error 2.5 px, overlay on the real fence, no visible
+  bowing. Fit limits 6 px. Start `fc/run.sh camera` from Terminal: a camera refusal now stops with a message.
+- **Brain (sim / device-free):** one boundary model (fence keep-off `wall_margin_m` 0.20, open goal mouths); bodies
+  ≥ 6 cm apart; Coach 2 tasks. Guards only cap speed toward an obstacle, never add a reverse (the fence push-away made
+  27 of 53 reversals/min); unstick judges the command sent (~17 useless flips/min gone). Useful reversing stays.
+- **Motion safety (device-free / sim):** a lost robot stays an obstacle 4 s (`opp_keep_s`), in the Coach's plan but
+  never attacking. Kickoff / celebrate / warm-up walks at `play.WALK_VX` 0.35 under the guards. Link `zeroed` → ramp
+  restarts from zero. **Instant** stops: Space, Esc, Mark fallen, halts, no link, fall / E-STOP pause (all robots),
+  step/deadman edge abort, mode switch. **Ramped** (~0.7 s from 0.8): full time, P pause, tag lost, camera stale.
+- **UI (device-free + dry-run):** robot card states UNKNOWN (Check) → OFF (Home, on the stand) → HOMED (Ready, on the
+  floor) → READY; DOWN (Get up / G; Re-arm for IMU); ERROR (Check again); BUSY. One primary button, More, E-stop. A
+  playing robot's fall pauses the match (G, then P; or "Resume without BLUE"); Mark fallen = E-STOP for a fall the app
+  missed; K / P / tiles need READY (link acks); an E-STOP after a confirm cancels the command.
+- **Run summary** per robot (ctl prints it): `vx_rev_per_min`, `vx_rev_useless`, `tilt20_frac`, `tilt_max_deg`.
 
 ## Test next (floor, in this order)
 
-1. `fc/run.sh camera` → Fit field (all 4 corner tags visible) → Edit goals: put each goal line on its real mouth.
-2. Home all (stand) → Ready all (floor) → Pupper vs Pupper, 10 min: 0 falls, no robot contact, robots reach fence
-   balls and the goal mouth, keeper steps onto its line; goals counted on the scoreboard.
-3. Watch: forward/back chatter (should be far below the Dec 1 84/min), dribble keeps the ball beside the nose.
-4. If anything fails: record the run folder (`fc/runs/<id>`), find the cause in its events.jsonl/video, fix the
-   cause, re-test. No sim variant sweeps.
+1. Restart the app **from Terminal** (`fc/run.sh camera`); Fit field passes (RUNBOOK step 3).
+2. **Robot-card walk-through on blue** (preset `slow`, R3 in hand): stack off → OFF, Home → HOMED → on the floor
+   Ready → READY → Lie down → K refused → Ready → Start Human vs Pupper → Space, P → Mark fallen pauses "BLUE DOWN" →
+   on its side G refused → flat G stands → P resumes → Esc: STOPPED stays latched → restart the app with the robot
+   standing: READY, no Home → Lie down + stack off → OFF. Note anything confusing.
+3. **Pupper vs Pupper** at `play` 0.8, 10 min (red's own R3 first: DEMO test 0). Read the run summary: 0 falls,
+   `tilt20_frac` < 0.005, `vx_rev_per_min` and `vx_rev_useless` vs the 84/min baseline (DEMO test 1).
+4. **Motion checks:** cover the keeper's tag ~3 s: the attacker stops ≥ 0.45 m away and the keeper stays DEFEND;
+   kickoff walks calm (~0.35 m/s) and stops short; block Wi-Fi < 1 s: gentle restart, no jump; full time or P slows
+   over ~0.7 s, Space stops dead.
+5. Anything fails: keep the run folder, find the cause in its events.jsonl / video, fix it, re-test. No sim sweeps.
 
 Open threads, physical tasks and decisions before Dec 3: **[DEMO.md → Open threads to Dec 3](DEMO.md#open-threads-to-dec-3)**.
 
@@ -65,17 +74,15 @@ Open threads, physical tasks and decisions before Dec 3: **[DEMO.md → Open thr
 | App, UI, presets, CLI (`fc.ctl`), network commands | [README.md](README.md) |
 | Robot side (fcctl, bridge, IMU driver, staging) | [robot/README.md](robot/README.md) |
 | Design notes and sim numbers | [notes/](notes/) (brain.md, imu-filter.md, …) |
-| Dated checkpoint: owners, access, next actions | `python3 foundation/scripts/session_status.py` |
+| Dated checkpoint: owners, access (points back here) | `python3 foundation/scripts/session_status.py` |
 | Code | `brain.py` (decisions, `shape()` limits), `app.py` (loop, ops, show flow), `eye.py` (camera), `ui/`, `robot/` |
 
 ## Principles
 
-- **First principles.** Find the mechanism before the fix: read the logs, run folders and video; measure.
-- **Root cause, not patches.** Fix why it broke (e.g. fsync the state file, don't just delete it).
-  Break a symptom down by cause from floor logs before fixing; any stopgap (rate limit, hold, hysteresis) is a
-  flag that defaults off, used only when truly necessary.
-- **Iterate on the floor.** Root-cause the issue from floor logs → one principled fix → test it for real → next.
-  Tight cycles. Don't sweep sim variants (Dec 1: hours lost to that); a sim run is only a quick sanity check.
+- **Root cause, not patches.** Break a symptom down by cause from floor logs, fix why it broke; any stopgap (rate
+  limit, hold, hysteresis) is a flag that defaults off.
+- **First principles, on the floor.** Find the mechanism in logs, run folders and video → one principled fix → test
+  it for real → next. Don't sweep sim variants (Dec 1: hours lost); a sim run is only a quick sanity check.
 - **Simplicity.** Deletions over rewrites; reuse what exists; no new layers, modes or params without a measured gain.
   Owner dislikes bloat and preset layering.
 - **Adversarial verification.** Don't trust claims (including agents' and docs'): check code and data. Label every
@@ -91,7 +98,7 @@ Open threads, physical tasks and decisions before Dec 3: **[DEMO.md → Open thr
   Every safety-path change gets an independent review.
 - The owner runs all physical tests; agents prepare software, sim and the exact floor checks.
 - Test: `cd final_project && ../.venv-fc/bin/python -m pytest -q fc/tests fc/robot/tests overhead_perception/tests`
-  (one timing test may flake under load — rerun alone). Before a floor session: `fc/robot/stage.sh mts` and
+  (837 passed Dec 1 night; two wall-clock sim tests may flake under load: rerun alone). When robot files change: `fc/robot/stage.sh mts` and
   `fc/robot/stage.sh pupper-red`, then `fc/robot/sha_check.sh` each.
 - Communicate with the owner short and plain; explain the "why"; push back when the evidence says so; when he says
   "let's talk", discuss — don't build.

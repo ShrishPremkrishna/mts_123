@@ -1,5 +1,11 @@
 # Brain and sim design notes (from 2026-11-23)
 
+**Superseded since (Dec 1 night): `brain.py`'s module doc is the current map; the sections below are dated history.**
+Deleted Dec 1: `wall_wait` (the stuck-fence-ball wait), the Coach challenge task (Coach tasks now attack / defend), the
+dribble shot and long shot, the keeper shuffle and jockey sway. `shape(ramp_stop=…)` is gone: every zero ramps at
+decel except the app's instant stops (`App._decide`). Fence stop line = min(robot_radius, margin), no push-away; guards
+never flip vx. A lost robot stays an obstacle for `opp_keep_s` 4 s (eye `KEEP_ROBOT_S` 4, was 1 s).
+
 ## The brain now (2026-11-27)
 
 One brain, two presets. `brain.py`'s module doc is the map (system overview, the ~13 settings that matter); every other
@@ -634,7 +640,8 @@ Changes: `play` max_wz 2 -> 1.2, accel_wz 4 -> 1.5, decel_wz 2 -> 1.5, accel_vx 
 the owner's). TUNE: **`max_alat` 0.4** (shape: |vx wz| <= 0.4 m/s^2; the vx target shrinks to 0.4 / |wz| and ramps at
 decel_vx while wz is held to 0.4 / |vx|, so a turn at speed slows first; the dribble plans its curve speed with
 min(dribble_alat, max_alat)), **`pose_turn_s` 0.3** (own pose older than 0.3 s: wz decays to 0 at decel_wz, vx and vy
-only hold or shrink), brain-made zeros ramp (`shape(ramp_stop=True)`; app stops still pass at once), `gk_accel_vx`
+only hold or shrink), brain-made zeros ramp (`shape(ramp_stop=True)`; app stops still pass at once; superseded Dec 1 night: no
+`ramp_stop`, every zero ramps except the app's instant stops), `gk_accel_vx`
 2.2 -> 1.2, `goalie_vmax` 0.75 -> 0.45 (guard stays in the slow gait: keeper gait-band steps 18 -> 3 /min).
 
 Events per robot-minute of play (onsets): dwz = |dwz/dt| > 2 rad/s^2, alat = |vx wz| > 0.4 m/s^2, dvx = |dvx/dt| >
@@ -712,7 +719,7 @@ Owner rules (Dec 1): margin from the fence only, 0.14 m; mouth and goal interior
 nets; bodies >= 6 cm apart in every role, no creeping. Change: `_walls` = side fences, end fences beside each mouth
 (margin `wall_margin_m`), each goal's side and back nets (margin robot_radius + `goal_clear_m` 0.08 = 0.26); posts are
 segment ends (the larger margin, walked round radially). `_clamp_field` / `_out` / `_fence_guard` use it for every role
-(stop line min(robot_radius, margin - 4 cm)); `wall_mouth_m` and the post-wall special case are gone. With depth 0.3 the
+(stop line min(robot_radius, margin - 4 cm); superseded by 2033652: min(robot_radius, margin), no push-away); `wall_mouth_m` and the post-wall special case are gone. With depth 0.3 the
 deepest centre is line + 0.04 m (not under the frame). `_opp_guard`: stop >= 2 robot_radius + `opp_gap_m` 0.06 for
 every role, no walking-pace allowance. 1v1 within `blind_goal_m` 0.5 of a goal line by the mouth with our tag or the ball
 older than 0.3 s: ramped hold. Sim: robots may enter goal boxes, fence/net/post contacts by segment, posts stop the ball.

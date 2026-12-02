@@ -1,7 +1,7 @@
 # Pupper FC demo plan (Thu Dec 3, 2026)
 
-Updated Tue Dec 1. Current state: [STATUS.md](STATUS.md). Floor procedure: [RUNBOOK.md](RUNBOOK.md). On stage the robot
-**shoots by running through the ball**: no kick policy in this demo.
+Updated Dec 1 night. Current state: [HANDOFF.md](HANDOFF.md#current-state-dec-1-night), [STATUS.md](STATUS.md). Floor
+procedure: [RUNBOOK.md](RUNBOOK.md). On stage the robot **shoots by running through the ball**: no kick policy.
 
 ## The show: a 1v1 exhibition match
 
@@ -11,13 +11,14 @@ operator drives the whole show from the UI (robot cards, modes strip, keys).
 1. **Warm-up (W)** while Shrish talks: each robot trots, circles, shuffles and spins at its kickoff spot. **W** again:
    both walk to their spots facing the field.
 2. **Kickoff (K)**: robots on the 25 % / 75 % lines, referee puts the ball on the centre spot, big **3-2-1**, play.
-3. **90 s match** (`match_s`), the Coach assigning tasks (one on the ball, the other shadows goal-side or keeps goal).
+3. **Match** (length set on the tile), the Coach assigning tasks (one on the ball, the other shadows goal-side or keeps goal).
 4. **Goal**: the scorer spins; both walk back to their spots; referee re-spots the ball; 3-2-1. **P** starts play if
-   the flow waits on a misread ball or spot. **Space** stops everything at once.
+   the flow waits on a misread ball or spot, or a halted robot near the other's spot blocks the kickoff. **Space** stops
+   everything at once.
 5. Full time: end card (score, time played, referee touches).
 
-**Target: ≥ 2 goals per 90 s.** Floor: one robot vs Shrish 5–1 (Nov 27); two robots 1–0 (Nov 30, 1 of 3 matches
-reached full time). Sim show with today's `play`: ~1.1–1.3 goals per 90 s; the biggest lever is fewer corner traps.
+**Target: ≥ 2 goals per game**, judged on the floor. Floor: one robot vs Shrish 5–1 (Nov 27); two robots 1–0 (Nov 30,
+1 of 3 matches reached full time).
 Robots wear their AprilTags as jerseys (blue 10, red 11).
 
 What the show must prove: **nobody is driving** (hands visible), **glass box** (target, path, task on screen),
@@ -32,7 +33,7 @@ retiring `/ops`, jersey plate, kick, self-righting.
 **Decided Dec 1 (owner):**
 - **Slot: 5 min.** ~30 s of introduction/walk-on music, then the game. Everything is set up (robots READY, field
   fitted) before the spotlight shifts; Shrish starts the game from the UI, projected, and talks about the project while
-  the robots play. Match length: ~3 min (`match_s` 180) fits with goal resets — confirm in rehearsal.
+  the robots play. Match length: set per tile on the modes strip (owner's call).
 - **Fallback:** if a robot doesn't work, switch to a film of a good 1v1 (a video file opened full screen), then a
   one-Pupper game (Human vs Pupper tile, a referee playing the ball). The film must be recorded in rehearsal.
 - **Roles:** Shrish presents and runs the laptop; friends referee (ball, stick, push-offs after ~3 s, gamepad R3s).
@@ -44,7 +45,8 @@ retiring `/ops`, jersey plate, kick, self-righting.
 
 ## Calendar
 
-- **Tue Dec 1 (today)**: restage both robots, floor tests below (stability first), film one clean 1v1 for the fallback.
+- **Tue Dec 1 night (now)**: both robots staged (MATCH) and the camera fitted on the floor. Floor tests: HANDOFF
+  "Test next" (card walk-through, then stability); film one clean 1v1 for the fallback.
 - **Wed Dec 2**: video due. Rehearse the full show ×5. Record the fallback 1v1 film. Tag the release after the last good
   rehearsal; later changes are allowed but get re-rehearsed. Charge every battery overnight.
 - **Thu Dec 3**: two warm-up goals at CODA, then the demo. Never upgrade on the day.
@@ -57,22 +59,23 @@ The one authoritative list. Close an item by deleting it here (and updating STAT
 
 | # | Test | Pass |
 |---|---|---|
-| 1 | **Stability**: Pupper vs Pupper at `play` 0.8, fresh batteries, 10 min total | 0 falls; tilt > 20° under 0.5 % of moving time |
+| 0 | **Red's own DualSense** (safety prerequisite for two-robot play): pair it on red (RUNBOOK "Red, still to do") | R3 drops red, not blue |
+| 1 | **Stability**: Pupper vs Pupper at `play` 0.8, fresh batteries, 10 min total | 0 falls; `tilt20_frac` (tilt > 20°) under 0.5 % of moving time; `vx_rev_per_min` and `vx_rev_useless` recorded (Dec 1 baseline 84/min) |
 | 2 | **Setup drill**: cold power-on → **Home all** → **Ready all**, timed | Both READY in ≤ 8 min, twice; Home all / Ready all times noted |
 | 3 | **Get up** after a real fall (on its belly), **G** | Works 3 of 3; time noted |
 | 4 | **Modes strip tiles**: Goalie, Offense, Human vs Pupper | Each runs to its end card once; a tile that fails is left out of the show |
 | 5 | **Keeper vs close dribbles**: red in goal, 20 shots | No fall; saves counted (informs the keeper-speed decision) |
-| 6 | **Corner push-off**: 3 open, 3 wall, 2 corner balls on a straight fence | No tip; robot waits at a stuck ball; referee push-off after ~3 s restarts play |
+| 6 | **Corner push-off**: 3 open, 3 wall, 2 corner balls on a straight fence | No tip; robot backs off a pinned ball after 2.5 s; referee push-off after ~3 s restarts play |
 | 7 | **Battery endurance**, per pack | Minutes of stand + play from full to the 25 % warning; sets the swap plan |
 | 8 | **Network: CODA rehearsal** (`net up coda`, `camera --venue coda`) | Banner `(lan)` for both; RTT p95 ≤ 120 ms; Space, Esc and R3 stop each robot |
 | 9 | **Network fallbacks**: Visitor (`net up visitor`, `--venue visitor`); then router internet unplugged / Tailscale off | Visitor: both robots online with no hand sign-in. Tailscale off: Home, Ready, Battery still work (mDNS fallback); a rebooted robot rejoins by itself |
 | 10 | **Camera on USB** for a full session | No app restart; one unplug/replug recovers by itself |
-| 11 | **Red**: own DualSense, `ctl robotcal red`, east/west step test | R3 drops red, not blue; red tracked; heading bias < 5° both ways |
+| 11 | **Red**: `ctl robotcal red`, east/west step test | Red tracked; heading bias < 5° both ways |
 | 12 | **Full show ×5** with operator and referee | ≥ 2 goals in 3 of 5; every phase runs; no restart |
 
 ### (b) Hardware, field, venue (Shrish)
 
-1. Field tags fixed to the floor; corners angled so the camera sees them.
+1. Corner tags fixed on their raised mounts (0.311 m, `eye_field_tag_height`), angled so the camera sees them; field size per [HANDOFF ground truth](HANDOFF.md#ground-truth-owner-dec-1-night--wins-over-any-other-doc-note-or-sim) / `config/field.json`.
 2. Rigid tag mounts on both robots (red's flexes; ≥ 15 cm, colour other than blue's).
 3. Straight fence, goals, bigger field (the current fence is bent).
 4. Red's touchscreen cable (nice to have).
@@ -87,27 +90,35 @@ The one authoritative list. Close an item by deleting it here (and updating STAT
 
 Settled Dec 1 (see "Decided Dec 1" above). Still open:
 1. **Network watchdog** on the robots ("network works but unusable" → switch): yes/no after the CODA rehearsal.
-2. **Match length** for the 5-min slot: ~3 min suggested; confirm in rehearsal.
-
-### (e) Operator familiarity
-
-1. **Walk through the UI controls** (Home: Home/Ready/Home all/Ready all, Fit field, Edit goals (L, arrows, Enter), Battery;
-   Play: modes strip, Space/Esc/G/P/E, F field lines, paused-match prompt) until every action is second nature; note
-   anything confusing so it gets fixed or cut.
-2. **Simplify the robot-card actions** (Dec 1 floor): Home / Ready / Get up / Lie down (stay homed) / Lie down + stack off
-   are too many and not intuitive. Goal: one obvious next action per state (on stand → Home; on floor → Ready; fallen →
-   Get up), the rest tucked away; walk it with Shrish before changing.
 
 ### (d) Explorations
 
 1. **BCI**: Shrish has the headset and aims for demo condition on Dec 2; earlier code preserved at tag
    `archive/codex/pupper-bci`. It must not touch the robots' control path during the match unless rehearsed.
 
+### (e) Operator familiarity
+
+1. **Robot-card walk-through** (the simplified card is built: one instruction, one primary button, More): the
+   10-step sequence in [HANDOFF "Test next"](HANDOFF.md#test-next-floor-in-this-order) on blue; note anything
+   confusing so it gets fixed or cut. Known gap: a robot left standing without a link (Ready failed, e.g. `imu`)
+   is HOMED and its More offers only Stack off, not Lie down keeping the stack (`fc.ctl down <robot> --keep-stack`).
+2. **UI controls until second nature**: Home all / Ready all, Fit field, Edit goals (L, arrows, Enter), Battery; Play:
+   modes strip, Space / Esc / G / P / E, F field lines, the pause panel, More → Mark fallen.
+
+### (f) Software, after floor evidence
+
+1. **Fit limits** (`eye_cal_max_px`, `eye_pose_max_px` 6 px for the 0.5× lens): back toward 3–4 px once floor runs
+   show the margin (Dec 1 night fit: 2.5 px).
+2. **Robot side** (deferred to after Dec 3 unless needed): `fcctl getup` always cycles the walker; the bridge ramps
+   after its own ttl zero, or reports it in acks.
+3. **Test pruning** (deferred): move ~117 off-demo tests (overhead_perception appearance / approach / net and pipeline
+   off-path groups, robot clone_live / provision, sim_eval smokes, rollcal_live) behind an opt-in marker.
+
 ## Failures on stage
 
 | Event | Action | Line |
 |---|---|---|
-| Fall | Fallen cutoff drops it (or R3); the match pauses on E-STOP all. On its belly or feet: **G** (Get up, no homing), then P. On its side: lift it out, play on solo or show film | "It cut its own motors." |
+| Fall | Fallen cutoff (or R3, or More → Mark fallen) drops it; the match pauses, score kept. On its belly or feet: **G** (Get up, no homing), then **P**. On its side: set it on its belly, then G; or P = Resume without it, or film | "It cut its own motors." |
 | `imu_bad` / tracking lost | App already zeroed it. Wait 3 s, referee checks the tag | "It lost sight of itself, so it stopped." |
 | Ball pinned on the fence or in a corner ~3 s / robots tangled | Referee pushes it off toward the middle (stick), touch +1 | "Referee touch, that's one." |
 | App crash | Bridge stops the robot within 0.25 s; one relaunch (< 10 s), else film | "Laptop goes quiet, robot stops." |

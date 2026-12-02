@@ -4,14 +4,15 @@
   "worktree": "/Users/shrish/workspace/cs123",
   "branch": "fc-v1",
   "mode": "fc_v1_floor_testing",
-  "updated_utc": "2026-12-01T18:00:00+00:00",
-  "current_report": "final_project/fc/STATUS.md",
+  "updated_utc": "2026-12-02T06:00:00+00:00",
+  "current_report": "final_project/fc/HANDOFF.md",
   "historical_recovery": {
     "path": "foundation/results/history/interruption-recovery-20261116-before-movement-release.json",
     "sha256": "4207125dc8a36adb4bda33728ed67e475a61506e592f3b5f33442be67b9be997",
     "meaning": "Prior context preserved, including historical Lab6/R5/R6 identities and November16 source reconciliation. Historical fields are not live runtime selection. The Nov 20 pre-fc checkpoint (old stack, leg-kick plan, Codex-era processes and evidence list) is in git history: this file at commit 947f1c8."
   },
   "evidence": {
+    "fc_handoff": "final_project/fc/HANDOFF.md",
     "fc_status": "final_project/fc/STATUS.md",
     "fc_demo_plan": "final_project/fc/DEMO.md",
     "fc_runbook": "final_project/fc/RUNBOOK.md",
@@ -46,28 +47,18 @@
       "physical_robot": "Shrish, in person: operator for every floor session; owner of robot 2, balls, fence, goals, tags, room access.",
       "software": "Claude main session as overseer; focused subagents with disjoint file ownership per task."
     },
-    "goal_status": "Nov 30 floor (robot): first two-robot matches from the Play screen; one reached full time 1-0, red rolled over in goal while turning, blue fell (fast turn + speed change, low battery). Since then (sim/device-free only, NOT floor-tested): softer shaping (play max_vx 0.8), keeper line + clear limits, stuck-fence-ball wait, goal counting from the ball track, UI (Home all/Ready all, Battery + low-battery warning), venue networking with mDNS ssh fallback, durable bridge state. Detail: final_project/fc/STATUS.md.",
+    "goal_status": "Current state, owner ground truth and what to test next: final_project/fc/HANDOFF.md. Capabilities and how each was verified: final_project/fc/STATUS.md. This file keeps owners, access and dated pointers only.",
     "pending_archives": [],
     "processes": "none",
     "resume_here": {
-      "note": "If a session drops (Wi-Fi), resume from here; git fc-v1 is the source of truth (origin pushed after every agent).",
-      "landed": "See final_project/fc/STATUS.md, section 'Since the Nov 30 floor session: NOT floor-tested'.",
-      "next_floor_session": [
-        "stage.sh mts + pupper-red; sha_check MATCH on both",
-        "ssh <host> bash ~/fc-v1/robot/dispatcher/install.sh on both (Visitor hook changed after the Nov 30 install)",
-        "Battery on both cards (>= 25 %, else swap)",
-        "Home all / Ready all, timed (DEMO test 2)",
-        "10 min Pupper vs Pupper at play 0.8: 0 falls, tilt > 20 deg < 0.5 % (DEMO test 1)",
-        "Get up from the belly after a fall (DEMO test 3)",
-        "film one clean 1v1 for the fallback",
-        "net status / camera --venue tplink at home"
-      ],
-      "owner_todo": "final_project/fc/DEMO.md#open-threads-to-dec-3 (physical tests, hardware/field/venue, decisions, explorations): the only open-threads list."
+      "note": "If a session drops (Wi-Fi), resume from final_project/fc/HANDOFF.md; git fc-v1 is the source of truth.",
+      "open_threads": "final_project/fc/DEMO.md#open-threads-to-dec-3 (the only open-threads list)",
+      "floor_steps": "final_project/fc/RUNBOOK.md"
     }
   },
   "hardware_session": {
-    "status": "Nov 30: both robots ran stacks with IMU driver v5, walker cap 1.5, back_cap 0.3; two-robot matches played. Robot-side changes since (durable bridge state, fcctl battery, Visitor hook update, vendor/ removal) are NOT staged yet. Red's touchscreen does not answer (cable). Not a live check: run sha_check and fcctl status before the next session.",
-    "observed_utc": "2026-12-01",
+    "status": "Dec 1 night (robot): both robots staged, sha_check MATCH (47 files) on mts and pupper-red; Visitor dispatcher hook installed on both. Red's touchscreen does not answer (cable). Not a live check: run sha_check and fcctl status before the next session.",
+    "observed_utc": "2026-12-02",
     "ssh": "mts, pupper-red",
     "pi_install": "~/fc-v1 only",
     "teammate_experiment": "/home/pi/kick preserved; do not modify or name-kill its processes"
@@ -97,24 +88,11 @@
     "viewer_and_recovery": "artifacts/pupper-fc/2026-11-17/executor-viewer-integration/archive-verification.json",
     "delivery_preparation": "artifacts/pupper-fc/2026-11-17/deliverable-prep/archive-verification.json"
   },
-  "next": [
-    {
-      "id": "restage",
-      "action": "Restage both robots (stage.sh + sha_check) and reinstall the Visitor hook (dispatcher/install.sh); RUNBOOK step 2."
-    },
-    {
-      "id": "stability",
-      "action": "Floor: 10 min Pupper vs Pupper at play 0.8, 0 falls (DEMO test 1); the Nov 30 fixes are sim only."
-    },
-    {
-      "id": "open_threads",
-      "action": "Everything else open to Dec 3: final_project/fc/DEMO.md#open-threads-to-dec-3."
-    },
-    {
-      "id": "decide",
-      "action": "Wed Dec 2: video due; fallback call (proposed 8 pm); tag the release after the last good rehearsal, then no changes."
-    }
-  ],
+  "pointers": {
+    "start_here": "final_project/fc/HANDOFF.md",
+    "open_threads": "final_project/fc/DEMO.md#open-threads-to-dec-3",
+    "floor_steps": "final_project/fc/RUNBOOK.md"
+  },
   "legacy_branches": [
     "pupper-foundation"
   ],
@@ -123,7 +101,8 @@
     "confirmed_2026_11_23": "Staged plan Shootout -> Keeper -> Switch -> Match adopted with its gates and dates (advisor reconciliation). Shot = hitting the ball at speed; leg kick maybe a later iteration. Goals widened to 1.0 m (now 1.22 m in field.json, Nov 24). Owner is getting light balls, a fence with 45 deg corners and rigid tags.",
     "do_not_build": "kick policy, commentator, retraining, self-righting.",
     "confirmed_2026_11_27": "Owner approved the exhibition show flow (warm-up, 3-2-1, 90 s, goal celebration) and the simplification to two presets (slow, play). Supersedes the staged Shootout -> Keeper -> Switch -> Match gates.",
-    "confirmed_2026_11_30": "Owner: play max_vx 0.8 for now; E-STOP all keeps the score; referee pushes fence balls off after ~3 s; demo driven from the UI only; network order CODA router > Stanford Visitor (auto sign-in) > TP-Link > Tailscale, automatic as possible, simplified only after using it at CODA; command-surface / latch consolidation and /ops retirement deferred past Dec 3."
+    "confirmed_2026_11_30": "Owner: play max_vx 0.8 for now; E-STOP all keeps the score; referee pushes fence balls off after ~3 s; demo driven from the UI only; network order CODA router > Stanford Visitor (auto sign-in) > TP-Link > Tailscale, automatic as possible, simplified only after using it at CODA; command-surface / latch consolidation and /ops retirement deferred past Dec 3.",
+    "confirmed_2026_12_01": "Owner ground truth (field per site, raised corner tags, 0.5x lens, reversing allowed when useful, floor results decide) lives in final_project/fc/HANDOFF.md. Freeze is a principle, not a lock: changes after the last good rehearsal get re-rehearsed."
   },
   "verified_commands": {
     "status": "python3 foundation/scripts/session_status.py",

@@ -1,5 +1,8 @@
 # 1v1 exhibition design (Nov 27, design only, nothing built)
 
+**Superseded in part (Dec 1):** the Coach now has two tasks, attack and defend (goal-side shadow, keeper on the guard
+line); the challenge / dash, jockey and recover tasks below were deleted. Current behaviour: the `brain.Coach` docstring.
+
 A small `Coach` decides once per tick who owns the ball and who may go for it. One robot goes for the ball; the other shadows goal-side and dashes only when it gets there first.
 
 **Why.** Today each brain picks its own role (`_role`: "a defender attacks when not slower"), so both chase whenever the travel-time gap is under 1 s. One decision cannot disagree with itself. No coach input = today's brain.

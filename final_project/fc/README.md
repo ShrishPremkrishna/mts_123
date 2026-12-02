@@ -68,7 +68,8 @@ start (`WARNING: the phone camera is WIRELESS`) when a phone camera is connected
 Floor session: follow [RUNBOOK.md](RUNBOOK.md). Calibrations: `rollcal --apply` and `/params` edits are live only; to keep
 a value, put it in `config/params.json` (`ball_decel` is global there) or a preset. `ballcal` saves to
 `config/ball_color.json` (loaded at eye start). Field length/width come from the corner-tag calibration
-(`field_from_camera`, default on; field.json is the fallback); goal mouth and ball radius come from `config/field.json`.
+(`field_from_camera`, default on; field.json is the fallback); with `eye_fit_measured_field` (on at this site) the fit
+puts the tags on field.json's measured rectangle, so the two agree. Goal mouth and ball radius come from `config/field.json`.
 The camera calibration (lens, camera pose, field size, floor-tag places) is fitted once from corner tags 0-3 on an
 empty field and saved to `config/eye_cal.json` (per site, not in git; delete it to force a new fit at the next start).
 A restart loads it: poses at once, no tags needed. Mid-match a moved fence tag is ignored ("tag N moved"); a moved
@@ -103,21 +104,21 @@ One look and one set of building blocks: [ui/kit/](ui/kit/) (`tokens.css` every 
 `pitch.js` overhead renderer, `robots.js` robot/camera cards, `feeds.js` robot cameras). No build step.
 
 - **Home `/`**: arrow keys + Enter. **Play** shows the live field camera, a card per robot and the FIELD CAM card.
-  Each robot card has two named buttons and says in capitals where the robot must be:
-  **Home** (PUT BLUE ON THE STAND: homes the legs, only from stack off, asks "on the stand?") and **Ready**
-  (MOVE BLUE TO THE FLOOR: stands up and starts the link, asks "on the floor?"; off with a reason until homed; it
-  never homes: the app sends `fcctl ready --no-home`, so a stack that died since the check is refused on the Pi).
-  The one other action that applies shows next to them: **Get up** (e-stopped / fallen, no homing),
-  Check again (unreachable), Stop stack (fault), Re-arm on Ready (IMU fault). **Lie down (stay homed)** =
-  `down --keep-stack` (Ready stands it again, no stand needed); **Lie down + stack off** = full down, asks first
-  (next time: Home on the stand). While e-stopped, a refused Get up / Ready says why on the card and tile (e.g.
-  not upright). A press shows its one question at once (Enter = yes, the primary button has the focus); with a
-  phase older than 12 s the `fcctl status` that confirms the step runs while the question is open, and after yes
-  it acts only if the fresh step is one the question covered (else "changed: nothing moved"). A page checks an
-  unknown robot once by itself. **Home all / Ready all** (above the cards, atop the Play drawer) do every robot
-  whose card offers that button, in parallel, after one question for all. While an op runs the card shows its
-  step with elapsed seconds; a failed one says which step and why from fcctl's JSON (e.g. `Ready: link didn't
-  start: <bridge error>`). **Battery** = `robot.battery` (`fcctl battery`, the stock `check_batt_voltage.py`;
+  Each robot card is one state from `play.robot_state` (the same predicate drives G, Home all / Ready all and the
+  Start check): it says in capitals what to do and offers one primary button, the rest under a collapsed **More**,
+  plus E-stop. **UNKNOWN** → Check (never Home). **OFF** (stack off) → **Home** (PUT BLUE ON THE STAND, THEN HOME:
+  homes the legs, asks "on the stand?"). **HOMED** (stack running, legs off or standing without a link) → **Ready**
+  (MOVE BLUE TO THE FLOOR, THEN READY: stands up and starts the link, asks "on the floor?"; it never homes: the app
+  sends `fcctl ready --no-home`). **READY** = phase ready + bridge acks + no latch (More: Mark fallen, Lie down =
+  `down --keep-stack`, Lie down + stack off, Battery). **DOWN** (fallen, E-stop, legs off, Mark fallen) → **Get up**
+  (BLUE FELL / BLUE STOPPED: SET IT ON ITS BELLY OR FEET, THEN GET UP; no homing; an IMU latch → Re-arm). **ERROR**
+  (fault, or READY RAN, NO LINK) → Check again. **BUSY** while an op runs (its step and elapsed seconds). **Mark
+  fallen** = E-STOP with `fell=true` for a fall the app missed (the bridge drops the legs, so Get up cycles the
+  walker). A press shows its one question at once (Enter = yes); with a phase older than 12 s the `fcctl status`
+  that confirms the step runs while the question is open, and after yes it acts only if the fresh step is one the
+  question covered (else "changed: nothing moved"). A page checks an unknown robot once by itself. **Home all /
+  Ready all** do every robot whose card offers that button, in parallel, after one question. A failed op says
+  which step and why from fcctl's JSON (e.g. `Ready: link didn't start: <bridge error>`). **Battery** = `robot.battery` (`fcctl battery`, the stock `check_batt_voltage.py`;
   on demand only, the ADC shares I2C-1 with the IMU): `Battery 81 % · 16.3 V · 20 s ago` under the buttons;
   below 25 % (not on wall power) the line turns red and the Ready question starts with "swap it before playing".
   Questions are kept only where a wrong press is unsafe or loses something (Home, Ready / Get up, End match,
@@ -129,14 +130,14 @@ One look and one set of building blocks: [ui/kit/](ui/kit/) (`tokens.css` every 
   has one; 1/2 swap it into the big view), the decision ticker, one banner per fact and, while idle (or a match
   is paused), the **modes strip**: Goalie, Offense, Human vs Pupper, Pupper vs Pupper, each with a robot picker
   and a duration (remembered per browser) and Start = `mode.start` (off with the reason, and refused server side,
-  while a selected real robot is not phase ready with link acks: "BLUE not ready: press Ready on Home"). Goalie = test goalie for N s (live plate:
+  while a selected real robot's card is not READY: e.g. "BLUE not ready (homed): Ready on its card", "BLUE down: Get up (G)"). Goalie = test goalie for N s (live plate:
   saves / conceded / shots). Offense = autoplay `reset=none after_roll=attack` for N min: the robot dribbles to a
   goal, waits for a person to put the ball back in play, attacks again (alternate goals); it never carries the
   ball back. The two match modes set `match_s` and kick off. The header clock counts down for all four; each
   ends on an end card (H hides it). Starting a mode while another runs or a match is paused asks first
   (`replace=true`); K is refused while a goalie / offense / test run is on (it still ends a warm-up). Keys: **Space stop** and **Esc E-STOP**
   always (even over a dialog), K kickoff (current players), P play / start now / pause / resume, R back to the
-  kickoff spots, E end match (asks first), T / shift+T referee touch, G get up the e-stopped robot (sim: clear), W warm-up,
+  kickoff spots, E end match (asks first), T / shift+T referee touch, G Get up the robot that is DOWN (nobody down: "Which robot fell?" = Mark fallen; sim: clear), W warm-up,
   C field view, 1/2 robot cameras, Tab Robots drawer (the same robot cards, plus match jobs), H hide the end card.
   Autoplay (ball brought back) and cycling players have no key: `/ops` buttons or `fc.ctl op`.
 - **Rehearsal without robots**: `--source camera --video synthetic --no-link --dry-run-ops` gives each robot a
@@ -160,11 +161,11 @@ the play phase. UI notes: [notes/ui-handoff.md](notes/ui-handoff.md).
 E-STOP (Esc or the striped key-bar prompt = all robots; the robot card button = that robot) = `Link.estop`: a signed
 burst of 5 `"estop": true` packets 20 ms apart (SPEC v1.1), then one e-stop packet per tick until an ack reports
 `estopped` (at most 3 s). The bridge does the R3 action (legs off, damped drop) and latches. The app latches too
-(`state.estop`): zero commands to that robot, its test ends `estop`/`estopped`, new tests are refused, the light
-and a pitch banner say `E-STOPPED · re-arm = Get up`. Never by time or acks: a Get up / Ready on that robot that
+(`state.estop`): zero commands to that robot, its test ends `estop`/`estopped`, new tests are refused, the card says
+BLUE STOPPED (DOWN, Get up) and a pitch banner `BLUE E-STOPPED: legs off, latched. Re-arm = Get up`. Never by time or acks: a Get up / Ready on that robot that
 ends in phase `ready`, or a Home that ends `homed` (fcctl re-arms there too), and started after the e-stop clears it
 (sim: "clear (sim)" stands in for Ready). An ack with `estopped: true` that the operator did not cause (fallen-robot
-cutoff, another laptop) latches it the same way ("E-STOPPED by the robot"), and so does an fcctl status saying the
+cutoff, another laptop) latches it the same way ("BLUE E-STOPPED by the robot (<why>)", card BLUE FELL), and so does an fcctl status saying the
 legs are off (`homed`) while the app expected it standing ("legs off": the walker's own tilt cutoff, R3). A robot
 latch also ends on an fcctl status asked after it that says stack `off` (reboot, battery swap: Home next) or standing
 unlatched with acks that agree. A real robot that is e-stopped or link-less with a stale phase, or that tipped, gets a
@@ -173,15 +174,19 @@ A `down` that exits 1 ("still standing", lie-down not confirmed) turns the light
 support the robot". The app never passes `--force`.
 
 Match flow (`play.py`, one `match` run with `flow`): **kickoff** (brain `role_mode=goto` to spots at
-∓`kickoff_x_frac`·length, facing the other goal; waits for both in position and the ball still at the
-centre; the sim referee re-centres the ball) → **countdown** (`countdown_s`, robots hold) → **play**
-(clock runs only here; two playing robots: the brain's Coach assigns their tasks; jobs from the Play screen) → goal: **goal**
+∓`kickoff_x_frac`·length, facing the other goal, at `play.WALK_VX` 0.35 under the fence and robot guards, like every
+show walk; waits for both in position and the ball still at the
+centre (a halted / hidden robot near the other's spot can hold it: P starts now); the sim referee re-centres the ball) → **countdown** (`countdown_s`, robots hold) → **play**
+(clock runs only here; two playing robots: the brain's Coach assigns their tasks; jobs from the Play screen; a robot
+occluded up to `opp_keep_s` 4 s stays in the plan but never attacks) → goal: **goal**
 (`goal_pause_s`, robots hold, score + flash; with `celebrate_style` spin|wiggle instead **celebrate**: the scorer
 turns on the spot for `celebrate_s` at `celebrate_wz`, after stepping inside the fence margin (`wall_margin_m`, else
 0.28 m), the other robot holds or walks slowly to its spot per `celebrate_other`; in sim the robots keep their
 places) → **restart** (play resumes once the ball is seen still,
 `ball_settle_s` within `ball_rest_m`, anywhere in the field; `restart_mode=kickoff` walks back to the spots
-instead) → … → **full_time** at `match_s`. Pause holds everyone (zero at once) and freezes the clock; a pause nobody resumes for `pause_end_s` (180 s; held
+instead) → … → **full_time** at `match_s`. Pause (P) ramps everyone to zero and freezes the clock; a playing robot that
+falls or latches (E-STOP, Mark fallen) pauses the match too (BLUE DOWN; every robot stops at once; G, then P, or P =
+Resume without BLUE); a pause nobody resumes for `pause_end_s` (180 s; held
 while a Get up / Ready runs) ends the match like End match (summary + video closed). A
 robot the bridge halts (IMU/mux) is zeroed and bannered but the match goes on for the other one. Each
 tick logs `m` (phase, score, clock, touches) and new ticker lines `tk` to `events.jsonl`. The show settings (90 s
@@ -190,7 +195,7 @@ the show runs with whatever brain preset is loaded (`play`).
 
 Show warm-up (`show.warmup`, W, `play.Warmup`, its own run `warmup`): the playing robots loop trot in place → small
 circle → side shuffle → quick spin at their kickoff spots (app-made commands through `brain.shape`; walks back by the
-brain's goto). A move that would leave the field shrunk by `wall_margin_m` (else 0.28 m), stray 0.5 m from the spot
+brain's goto at `WALK_VX`). A move that would leave the field shrunk by `wall_margin_m` (else 0.28 m), stray 0.5 m from the spot
 or come within 0.7 m of the other robot ends early (`recentres`). `loops=0` runs until W again; then both walk to
 their spots facing the field and it ends `done`. Stop / E-stop / IMU / mux end it at once; K replaces it.
 
@@ -217,14 +222,21 @@ UI: **space = stop all, Esc = E-STOP all, always** (per-robot E-STOP on each car
 | `sim_eval` | runs `python -m fc.sim_eval <args>` | output table |
 | `autoplay` | hands-off solo demo loop (`play.AutoPlay`, op `autoplay.start`): attack the ball wherever it is, score, then bring the ball back to the centre spot slowly with the brain's goto (line up behind it, push at `reset_vx`), back off 0.4 m, attack again; `alternate` attacks the other goal each cycle (the reset leaves the robot behind the ball facing it). A ball left in a net / off the field / unseen shows "please roll it out" after 4 s and waits without a time-out; a ball it cannot get behind (wall, corner, goal line) is attacked toward the nearer goal, and if that fails too it asks for help. Args `minutes` (0 = until Stop), `alternate`, `reset` centre/none, `after_roll` centre/attack, `reset_vx`. Sim: goals leave the ball in the net (`sim_goal_bounce` = chance it bounces back) and a scripted person rolls it out 3 s after the banner | `goals`, `own_goals`, `cycles`, `time_per_goal_s` and `reset_s` (medians), `interventions`, `attack_timeouts`, `cycle_log` |
 
-Every summary also has `preset` and `metrics`: run time, loop overruns and per robot `seen_frac`, `path_m`,
-`stale_stops`, `wz_reversals`, `fast_reversals` (< 1 s apart), `spin_frac`, `imu_worst`, `sent`/`acked`/`loss`,
-`rtt_p95_ms`, `final` pose. A step or deadman that loses the tag for `stale_stop_s` ends as `lost_tag`, one that
+Every summary also has `preset` and `metrics` (`runlog.Metrics`): run time, loop overruns and per robot `seen_frac`,
+`path_m`, `stale_stops`, `wz_reversals`, `fast_reversals` (< 1 s apart), `fast_rev_per_min`, `spin_frac`, `imu_worst`,
+`sent`/`acked`/`loss`, `rtt_p95_ms`, `final` pose, and for chatter and tipping: `moving_s`, `vx_reversals`,
+`vx_rev_per_min` (|vx| ≥ 0.05 both ways within 0.5 s, per moving minute), `vx_rev_useless` (share the robot never
+followed), `tilt20_frac` (ack tilt > 20° share of moving time), `tilt_max_deg`. `fc.ctl` prints the last four. A step or deadman that loses the tag for `stale_stop_s` ends as `lost_tag`, one that
 leaves the field as `edge`.
 
-Output stage: every app-made command (drive, step, deadman, stale stop) goes through `brain.shape` (the
-brain's clamp + `accel_*` rate limit); an all-zero command passes at once. After an override the app calls
-`Brain.sent` so the brain ramps from what was really sent. Stop, test end, `imu_bad`, `mux_lost` are hard zero.
+Output stage: every app-made command (drive, step, deadman, show moves, ordinary stops) goes through `brain.shape`
+(the brain's clamp + `accel_*` / `decel_*` rate limit); after an override the app calls `Brain.sent` so the brain
+ramps from what was really sent. Two stop classes, decided in `App._decide`: **instant** (zero at once, ramp memory
+reset) = Space, Esc / E-STOP, Mark fallen, a halted robot (E-stop, `imu_bad`, `mux_lost`, rejoining), no link / link
+back, a fall / E-STOP pause, step / deadman edge abort, mode switch, the tilt throttle; **ramped** (decel, ~0.7 s from
+0.8) = full time / test end, countdown, goal, restart, P pause, benched, camera stale, brain stops (tag lost). Link
+status `zeroed` (no ack for ttl + 0.1 s, or a bridge hold: the bridge already publishes zero) resets the ramp memory,
+so the next command ramps up from standstill.
 
 Stale pose: a robot whose observation is older than `stale_stop_s` gets zero (not in `drive`). The link clamps
 `ttl_s` to 0.05–0.5 s (the bridge's `MAX_TTL`).
@@ -241,13 +253,16 @@ are enforced (speed ceilings vx 1.5 / vy 0.3 / wz 2.0 = `link.CEIL`, the hard ca
 clamps again with its own `MAX_VX`. The `eye_*` mount knobs apply on the next frame
 (a new `eye_floor_size` triggers a full re-fit from the four corner tags); a robot with its own value in
 `config/robots/<id>.json` keeps that one.
-Raised corner tags (on the fence): set `eye_field_tag_height` (m, floor to tag face; 0 = on the floor) live; the
+Raised corner tags (on the fence): set `eye_field_tag_height` (m, floor to tag face; 0 = on the floor; this site
+0.311 in params.json) live; the
 calibration is lifted at once (no re-fit; `eye_cal.json` records `tag_heights_m`, FIELD CAM status shows
 `camera_height_m` to check with a tape). Posts of different heights: add `eye_field_tag_height_<id>` per tag to
 params.json (overrides, then live-editable); changing those re-fits from the corner tags (field empty), or press **Fit field**.
 Lens angle: four small tags alone leave it (and the camera height) open. With the field measured between tag
 centres in `config/field.json`, set `eye_fit_measured_field` and press **Fit field**: the tags are put on that
-rectangle and the lens angle is then well determined (check `camera_height_m` against a tape).
+rectangle and the lens angle is then well determined (check `camera_height_m` against a tape). On at this site; the
+eye takes the raw field.json rectangle, not the goal-edited play field. Fit limits `eye_cal_max_px` /
+`eye_pose_max_px`: 3 px by default, 6 in params.json for the 0.5× lens.
 
 Presets (`config/presets/<name>.json`, committed) hold only the keys they change. **Load** = base params
 (params.json + defaults at app start) + the preset's keys; presets never stack, **Base** returns to base,

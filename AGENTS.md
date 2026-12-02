@@ -13,7 +13,7 @@ Pi bridge. Everything else in the repo is earlier coursework or historical ([REA
 | The plan and the one open-threads list | [fc/DEMO.md](final_project/fc/DEMO.md) |
 | Floor procedure and stops | [fc/RUNBOOK.md](final_project/fc/RUNBOOK.md) |
 | App usage / contract / Pi side | [fc/README.md](final_project/fc/README.md), [fc/SPEC.md](final_project/fc/SPEC.md), [fc/robot/README.md](final_project/fc/robot/README.md) |
-| Dated session checkpoint (owners, access, next actions) | `python3 foundation/scripts/session_status.py` ([JSON](foundation/results/interruption-recovery.json)) |
+| Dated session checkpoint (owners, access, pointers) | `python3 foundation/scripts/session_status.py` ([JSON](foundation/results/interruption-recovery.json)) |
 
 The user's current request sets the task; older plans are history.
 
