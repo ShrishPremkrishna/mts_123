@@ -43,6 +43,8 @@ constant in TUNE, measured or found in the sim; notes/brain.md has the experimen
                     never under 2 robot_radius + opp_gap_m = 0.42 m)
   wall_room_s       a ball on a fence we would push into it (> 60 deg off the fence line): back up to 0.45 m from it
                     and hold this long (it rebounds / the referee frees it), then play on; 0 = off (_wall_room)
+  goto_db_deg       heading deadband, deg (0 = off): heading error below it -> wz exactly 0 (the robot's IMU heading
+                    hold steers); turning again only above twice it, never with |wz| < wz_floor 0.15 (_head_db)
   gait_up_s, gait_min_fast_s   gait commitment, s (0 = off): the walker hard-switches trot -> fast gait at vx 0.5
                     (no blend, trained on 3-8 s steps of one gait), so the brain up-shifts only after wanting the fast
                     gait gait_up_s and then stays fast >= gait_min_fast_s unless it really must slow (_gait)
@@ -69,6 +71,9 @@ DEFAULTS = {
     # a ball on the fence that we would push into it: back off and hold this long so it can come out (_wall_room),
     # s, 0 = off
     "wall_room_s": 0.0,
+    # heading deadband (Brain._head_db), deg, 0 = off: below it wz is exactly 0 (the robot's IMU heading hold
+    # steers), the turn comes back above twice it, and a nonzero wz is >= wz_floor
+    "goto_db_deg": 0.0,
 }
 
 TUNE = {
@@ -82,6 +87,7 @@ TUNE = {
     # the robot's heading hold (robot/imu/heading_hold.py yaw_threshold) replaces a walking |wz| < 0.1 with its own
     # correction: shape sends 0 (below wz_min / 2) or +-wz_min, so what we send (and _predict rolls) is what happens
     "wz_min": 0.1,
+    "wz_floor": 0.15,     # with the heading deadband on (goto_db_deg): the smallest nonzero wz we send
     # Nov 30 floor: every fall / near-fall came in a fast yaw swing, often with a speed change (tilt > 20 deg 0.1 % ->
     # 2.5 % of moving samples vs Nov 27). shape caps the centripetal |vx wz| at max_alat m/s^2: vx slows (at decel_vx)
     # toward max_alat / |wz| for the turn wanted or still running, and wz waits for it. A pose older than pose_turn_s
@@ -215,7 +221,8 @@ def shape(cmd: Cmd, prev: Cmd, dt: float, params: dict) -> Cmd:
     vx = prev.vx + clamp(vx - prev.vx, -ax, ax)
     if ac > 0 and abs(vx * wz) > ac:  # ... and the turn waits for the speed
         wz = math.copysign(ac / abs(vx), wz)
-    hh = q("wz_min")  # the robot's heading hold replaces a walking |wz| < 0.1 with its own: send 0 or >= 0.1
+    hh = q("wz_floor") if q("goto_db_deg") > 0 else q("wz_min")  # the robot's heading hold replaces a walking
+    # |wz| < 0.1 with its own: send 0 or >= 0.1 (>= wz_floor with the heading deadband on, Brain._head_db)
     if abs(wz) < hh:  # +-wz_min toward a turn wanted >= wz_min / 2 that way; 0 otherwise (a ramp to 0 never sticks)
         wz = math.copysign(hh, wz) if wz * wz_t > 0 and abs(wz_t) >= hh / 2 else 0.0
     vym = q("max_vy") * clamp(1.0 - abs(wz) / max(1e-6, q("vy_wz_full")), 0.0, 1.0)  # turning: less sideways
@@ -325,6 +332,7 @@ class Brain:
         self.dr_sg, self.dr_flip_t = 0.0, None  # turn commitment: committed direction, start of a pending reversal
         self.vx_sg, self.vx_flip_t = 0.0, None  # vx direction last sent, start of a pending reversal (_smooth)
         self.fenced = False       # the fence guard changed this tick's command
+        self.head_on = False      # heading deadband: turning (error went above 2 goto_db_deg, not yet below it)
         self.room: list | None = None  # fence ball room: [since, ball x, y, standoff x, y, held since] (_wall_room)
         self.bs: list | None = None  # contest: smoothed ball (x, y, vx, vy) at observation time bs_tobs
         self.bs_tobs = -1e9
@@ -1018,7 +1026,21 @@ class Brain:
         vy = 0.0
         if lateral and d < 0.25:
             vy = p["k_vy"] * to_body(pose, dx, dy)[1]
-        return Cmd(vx, vy, p["k_turn"] * err, tag)
+        return Cmd(vx, vy, self._head_db(err, p["k_turn"] * err, p), tag)
+
+    def _head_db(self, err: float, wz: float, p: dict) -> float:
+        """Heading deadband with hysteresis, matched to the robot's heading hold (it replaces a walking |wz| < 0.1
+        with its own IMU hold): below goto_db_deg of heading error we send wz exactly 0 so the IMU hold steers;
+        we take the turn back only above twice that, and then never with less than wz_floor (no (0, 0.1) dither).
+        Floor Dec 1: goto sat 28-43 % of frames inside the 0.1 band, crossing it 1.5-4.6 times a second. A big error
+        (a real turn) always turns; stops are untouched. goto_db_deg 0 = off."""
+        db = math.radians(p["goto_db_deg"])
+        if db <= 0:
+            return wz
+        self.head_on = abs(err) > (db if self.head_on else 2 * db)
+        if not self.head_on or wz == 0.0:
+            return 0.0
+        return math.copysign(max(abs(wz), p["wz_floor"]), wz)
 
     def _frame(self, pose: Pose, B, p: dict):
         f = self.f
@@ -1280,16 +1302,17 @@ class Brain:
         if lo < v < hi:  # the walker's gait switch: step across the band, don't stall in it
             v = hi if v_des >= hi else lo if v_des <= lo else v
         self.dr_a = (v - v_now) / max(1e-3, dt)  # back-calculated: no wind-up at a clamp
+        herr_s = alpha  # the heading error this law steers out (for the heading deadband, _head_db)
         if spin:
             wz = clamp(1.5 * alpha, -p["max_wz"], p["max_wz"])
         elif self.dr_line:
-            ah = wrap(herr - math.atan2(le, p["dribble_line_look"]))
+            ah = herr_s = wrap(herr - math.atan2(le, p["dribble_line_look"]))
             ah = math.copysign(max(0.0, abs(ah) - math.radians(p["dribble_db_deg"])), ah)
             wz = clamp(p["dribble_k_head"] * ah, -alat / max(v, 0.2), alat / max(v, 0.2))
         else:  # curvature times speed, bounded by the lateral-acceleration limit
             wz = kap * max(v, 0.2)
             wz = clamp(wz, -alat / max(v, 0.2), alat / max(v, 0.2))
-        wz = self._turn_commit(wz, spin, t, p)
+        wz = self._turn_commit(self._head_db(herr_s, wz, p), spin, t, p)
         vy = 0.0
         if self.dr_line:  # world lateral correction along -n, expressed in the body frame
             vy = clamp(-p["dribble_k_vy"] * le * (-math.sin(pose.yaw) * n[0] + math.cos(pose.yaw) * n[1]),

@@ -30,7 +30,7 @@ def run(brain, w_fn, n, params=P, dt=1 / 30):
 
 
 def test_settings_are_few_and_everything_else_is_fixed_tuning():
-    assert len(DEFAULTS) <= 20 and not set(DEFAULTS) & set(TUNE)
+    assert len(DEFAULTS) <= 22 and not set(DEFAULTS) & set(TUNE)
     assert merged({"max_vx": 0.9})["max_vx"] == 0.9 and merged({})["dribble_close"] == 0.55
 
 
@@ -296,6 +296,48 @@ def test_gait_commitment_in_a_walk_and_guards_still_slow():
     b = Brain(BLUE, WF)
     b._guards(Pose(0.0, WF.width / 2 - 0.25, math.pi / 2), Cmd(0.75, 0, 0), {}, World(0.0, None, {}), 0.0, q)
     assert b.slow   # walking at the fence: capped, a real slow-down
+
+
+HDB = {**FAST, "goto_db_deg": 6.0}
+
+
+def test_heading_deadband_has_hysteresis_and_a_wz_floor():
+    """The robot's heading hold replaces a walking |wz| < 0.1 with its own: below goto_db_deg send exactly 0, turn
+    again only above twice it, and then with |wz| >= wz_floor."""
+    b = Brain(BLUE, F)
+    d = math.radians
+    assert b._head_db(d(10), 0.17, HDB) == 0.0                       # inside 2 x 6 deg, not turning: IMU hold steers
+    assert b._head_db(d(13), 0.05, HDB) == TUNE["wz_floor"]          # above 12 deg: turn, never below the floor
+    assert b._head_db(d(8), 0.14, HDB) == TUNE["wz_floor"]           # turning: keeps turning down to 6 deg
+    assert b._head_db(d(-8), -0.3, HDB) == -0.3
+    assert b._head_db(d(5), 0.09, HDB) == 0.0                        # below 6 deg: let go
+    assert b._head_db(d(10), 0.17, HDB) == 0.0                       # ... and stays off until 12 deg
+    assert b._head_db(d(90), 1.5, HDB) == 1.5                        # a real turn always turns
+    assert Brain(BLUE, F)._head_db(d(3), 0.05, FAST) == 0.05         # off (0): unchanged
+    # shape with the deadband on: no wz in (0, wz_floor), ramps up and down included
+    for start, want in ((Cmd(0, 0, 0), Cmd(0.3, 0, 0.12)), (Cmd(0.3, 0, 1.0), Cmd(0.3, 0, 0)),
+                        (Cmd(0.3, 0, 0.4), Cmd(0.3, 0, -0.4))):
+        seq = _shaped(HDB, start, [want] * 40)
+        assert not [c.wz for c in seq if 0.0 < abs(c.wz) < TUNE["wz_floor"] - 1e-9]
+        assert abs(seq[-1].wz - want.wz) < 1e-9 or (abs(want.wz) < TUNE["wz_floor"] and seq[-1].wz == TUNE["wz_floor"])
+
+
+def test_heading_deadband_in_a_walk_reaches_the_target():
+    """goto with the deadband on (pose integrated from the commands): arrives, and never sends a wz the robot's heading
+    hold would swallow."""
+    b = Brain(BLUE, WF)
+    q = {**HDB, "role_mode": "goto", "goto_x": 0.8, "goto_y": 0.5, "max_vx": 0.4}
+    x, y, yaw, dt = -0.8, -0.3, 0.3, 1 / 30
+    wzs = []
+    for i in range(300):
+        cmd, dbg = b.decide(world(i * dt, (x, y, yaw), ball=None), q)
+        wzs.append(cmd.wz)
+        c, s = math.cos(yaw), math.sin(yaw)
+        x, y = x + (c * cmd.vx - s * cmd.vy) * dt, y + (s * cmd.vx + c * cmd.vy) * dt
+        yaw += cmd.wz * dt
+    assert math.hypot(x - 0.8, y - 0.5) < 2 * q["goto_tol_m"]
+    assert not [w for w in wzs if 0.0 < abs(w) < TUNE["wz_floor"] - 1e-9]
+    assert sum(w == 0.0 for w in wzs) > 0.2 * len(wzs)   # the IMU hold steers a good share of the walk
 
 
 def test_pace_caps_the_closing_speed_near_the_ball():
