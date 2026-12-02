@@ -522,11 +522,11 @@ def test_hard_roles_commit_to_defending_until_the_ball_is_clearly_away():
 
 def test_a_coach_task_turns_the_vs_human_features_off():
     b, me = Brain(BLUE, F), (0.8, 0.0, math.pi)
-    q = {**VH, "coach_task": "jockey"}
+    q = {**VH, "coach_task": "defend"}
     t, B = 0.0, (-0.2, 0.3)
     for v in ((-0.3, -0.3), (-0.3, 0.3), (-0.3, -0.3)):
         (_c, d), t, B, _v = feed(b, q, t, 12, B, v, me)
-    assert not b.solo and "rule" not in d and "ball_state" not in d and b.touches == 0 and d["task"] == "jockey"
+    assert not b.solo and "rule" not in d and "ball_state" not in d and b.touches == 0 and d["task"] == "defend"
 
 
 def test_occluded_pose_dead_reckons_slower_then_stops():
@@ -715,9 +715,9 @@ def test_coach_one_robot_goes_for_the_ball_the_other_shadows_goal_side():
     c = Coach({"blue": bb, "red": rb}, WF)
     out = c.update(world2(0.0, (-0.7, 0.0, 0.0), (0.7, 0.0, math.pi)), COACH)  # kickoff tie: exactly one attacks
     tasks = sorted(o["coach_task"] for o in out.values())
-    assert tasks[0] == "attack" and tasks[1] in ("jockey", "recover")
+    assert tasks[0] == "attack" and tasks[1] == "defend"
     out = c.update(world2(0.1, (-0.3, 0.0, 0.0), (1.2, 0.6, math.pi), ball=(0.6, 0.0)), COACH)
-    assert out["blue"]["coach_task"] == "attack" and out["red"]["coach_task"] in ("jockey", "recover")
+    assert out["blue"]["coach_task"] == "attack" and out["red"]["coach_task"] == "defend"
     J, on_line = rb._shadow((0.6, 0.0), COACH)  # 0.75 m goal-side on the ball -> red goal line
     assert not on_line and abs(J[0] - (0.6 + COACH["jockey_m"])) < 1e-6
     J, on_line = rb._shadow((WF.length / 2 - 0.8, 0.2), COACH)  # within 1 m of the goal line: the keeper
@@ -726,17 +726,17 @@ def test_coach_one_robot_goes_for_the_ball_the_other_shadows_goal_side():
 
 def test_coach_shadow_jockeys_facing_the_ball_and_reports_debug():
     b = Brain(RED, WF)
-    q = {**COACH, "coach_task": "jockey", "coach_why": "goal-side", "coach_adv": -0.8, "coach_poss": "blue"}
+    q = {**COACH, "coach_task": "defend", "coach_why": "goal-side", "coach_adv": -0.8, "coach_poss": "blue"}
     J, _ = b._shadow((0.2, 0.3), q)
     _, d = b.decide(World(0.0, Ball(0.2, 0.3, 0, 0, 0.0), {"red": RobotObs("red", Pose(J[0], J[1], math.pi), 0.0),
                                                            "blue": RobotObs("blue", Pose(-0.2, 0.3, 0.0), 0.0)}), q)
-    assert d["role"] == "defend" and d["phase"] == "jockey" and d["task"] == "jockey"
+    assert d["role"] == "defend" and d["phase"] == "jockey" and d["task"] == "defend"
     assert d["possession"] == "blue" and d["intent"] == "goal-side" and len(d["shadow"]) == 2
 
 
 def test_opp_guard_brakes_before_the_other_robot():
     b = Brain(BLUE, WF)
-    q = {**COACH, "coach_task": "jockey", "aggression": 0.0}
+    q = {**COACH, "coach_task": "defend", "aggression": 0.0}
     want = Cmd(0.6, 0.0, 0.0)
     far = b._opp_guard(Pose(0.0, 0.0, 0.0), want, [Pose(1.5, 0.0, 0.0)], q)
     near = b._opp_guard(Pose(0.0, 0.0, 0.0), want, [Pose(0.46, 0.0, 0.0)], q)
@@ -744,7 +744,7 @@ def test_opp_guard_brakes_before_the_other_robot():
     assert far.vx == 0.6 and near.vx < 0.15 and abs(side.vy - 0.3) < 1e-9  # passing sideways is not braked
     # owner, Dec 1: bodies opp_gap_m (6 cm) apart in every role, no creeping on at the stop line
     floor = 2 * WF.robot_radius + TUNE["opp_gap_m"]
-    for task in ("attack", "goalie", "jockey"):
+    for task in ("attack", "defend"):
         for role in ("attack", "defend"):
             b.role = role
             g = b._opp_guard(Pose(0.0, 0.0, 0.0), want, [Pose(floor, 0.0, 0.0)], {**q, "coach_task": task, "aggression": 1.0})

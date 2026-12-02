@@ -8,7 +8,7 @@ The system, from the top:
      mode stops once that blind walk reaches blind_max_m (1 m) since the last fix.
   2. Where is the ball? The last sighting led by its velocity; a constant-deceleration rolling model predicts it.
   3. Who does what (role)? With two robots tracked the Coach (bottom of this file) assigns a task to each robot
-     (attack = play the ball; jockey / goalie / recover = shadow goal-side). Alone (vs a human) the robot
+     (attack = play the ball; defend = shadow goal-side, on the guard line the keeper). Alone (vs a human) the robot
      defends while the ball threatens its goal and attacks otherwise (_solo_role, _hard_role under pressure).
   4. Vs a human only (no Coach task): the ball model also spots foreign touches and then smooths and commits to the
      ball ("contested"), the role rules commit harder under pressure, the keeper slides along a wide mouth, and the
@@ -1252,8 +1252,8 @@ class Brain:
         """Keeper on the guard line (goalie_dist in front of the goal line), body sideways (forward/back walking
         slides along it): the middle of the mouth shifted toward the ball as it threatens (_gk_target, _hold).
         Away from the line: walk back (round a slow ball, _detour), or block the ball's path when the line can't be
-        reached in time (_block). A slow ball inside the clear zone is cleared (push controller). Coach shadow
-        tasks (jockey / goalie / recover) hold the shadow point J instead, facing the ball.
+        reached in time (_block). A slow ball inside the clear zone is cleared (push controller). The Coach task
+        defend holds the shadow point J instead, facing the ball (on the guard line: the keeper).
         Vs a human the mouth is wide (guard_line_m): on the line it slides instead of turning to walk."""
         f = self.f
         s = 1.0 if self.own_x > 0 else -1.0
@@ -1264,7 +1264,7 @@ class Brain:
         # under pressure a contested ball is cleared only from goal-side: walking round it opens the goal
         side_ok = not (self.solo and self.b_press and self.b_state == "contested") or \
             gl - s * pose.x < depth - (0.0 if self.clearing else 0.05)
-        coach = p.get("coach_task") in ("jockey", "goalie", "recover")
+        coach = p.get("coach_task") == "defend"
         gm = p["guard_line_m"] if self.solo else 0.0
         # not cleared: a ball crossing in front (|vy| > clear_lat_v: it is gone before we turn to it) or one on the
         # goal line / against a post (depth < clear_line_m: no room behind it; turning in place to push it along
@@ -1512,9 +1512,9 @@ class Coach:
       the nose for poss_dwell_s (the other robot not as close); lost (always to loose) after 0.2 s of gap > poss_out_m
       (not while a just-touched ball runs ahead), ball > 90 deg off the nose, the other robot as close, or the ball
       receding > 0.7 m/s.
-    - The owner, or "first" on a loose ball (lower ETA, with hysteresis), attacks (coach_aim_y: the side of the mouth
-      away from the other robot). The other shadows: J = jockey_m goal-side of the ball on the ball -> own goal line,
-      clamped to the guard line (= goalie); > 0.35 m from J = recover.
+    - Two tasks. The owner, or "first" on a loose ball (lower ETA, with hysteresis), attacks (coach_aim_y: the side
+      of the mouth away from the other robot). The other defends: J = jockey_m goal-side of the ball on the ball ->
+      own goal line, clamped to the guard line (= keeper); far from J it walks back (Brain._defend).
     Uses the brains' own ETA (_dr_eta at their last command) and shadow point."""
 
     def __init__(self, brains: dict, field: Field):
@@ -1527,7 +1527,6 @@ class Coach:
         self.lose_t = None         # since when the owner meets a lose condition
         self.touch: dict = {}      # id -> last touch
         self.first, self.first_t = None, -1e9
-        self.task: dict = {}       # id -> last task
         self.aim: dict = {}        # id -> aim y in the attacked mouth
 
     def possession(self, t: float, poses: dict, B, bv, p: dict) -> str:
@@ -1612,14 +1611,7 @@ class Coach:
             adv = eta[j][0] - eta[k][0]
             task, why = "attack", "on the ball" if poss == k else "first to the loose ball"
             if poss != k and self.first != k:
-                J, on_line = br._shadow(B, p)
-                if on_line:
-                    task, why = "goalie", "in shooting range: on the line"
-                elif math.hypot(q.x - J[0], q.y - J[1]) > (0.15 if self.task.get(k) == "recover" else 0.35):
-                    task, why = "recover", "beaten: back goal-side"
-                else:
-                    task, why = "jockey", "goal-side, waiting for an opening"
-            self.task[k] = task
+                task, why = "defend", "goal-side: on the line" if br._shadow(B, p)[1] else "goal-side shadow"
             out[k] = {"coach_task": task, "coach_why": why, "coach_adv": round(adv, 2), "coach_poss": poss}
             if task == "attack":
                 out[k]["coach_aim_y"] = self._aim_y(k, br, poses[j], B)
