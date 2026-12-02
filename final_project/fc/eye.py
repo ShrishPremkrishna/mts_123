@@ -1635,13 +1635,29 @@ class Eye:
         fail = "the corner tags do not fit a camera above the floor"
         try:
             if not sp.has_calibrated_intrinsics:
+                # Nearly overhead corner tags fit many lens angles almost equally well (the scale then comes only from
+                # the printed tag size), so the lowest error can pick a camera far too high and a field too big
+                # (Dec 1: 2.86 m camera, 3.33 x 2.96 m field vs 2.46 m / 3.25 x 2.87 m measured). With
+                # eye_fit_measured_field on, among fits within eye_cal_max_px prefer the angle whose fitted field is
+                # closest to field.json's (operator-measured) size; the error breaks ties.
+                lim0 = float(self.params.get("eye_cal_max_px", FIT_MAX_PX)) * w / 1920.0
+                measured = bool(self.params.get("eye_fit_measured_field", False))
+                L0, W0 = self._cfg_size
+
+                def score(err):
+                    if not measured or err > lim0:
+                        return err if not measured else 1e6 + err
+                    fl = cfg["field"]
+                    return abs(fl["length"] - L0) + abs(fl["width"] - W0) + 0.001 * err
                 best = None
                 for angles in ([float(a) for a in range(30, 121, 3)], None):
                     for a in angles or [best[1] + 0.5 * k for k in range(-5, 6)]:
                         sp.K, sp.dist = default_intrinsics(w, h, a)
                         r = fit()
-                        if r is not None and (best is None or r[3] < best[0]):
-                            best = (r[3], a)
+                        if r is not None:
+                            sc = score(r[3])
+                            if best is None or sc < best[0]:
+                                best = (sc, a)
                     if best is None:
                         return None, sp.calib_fail or fail
                 hfov = best[1]
