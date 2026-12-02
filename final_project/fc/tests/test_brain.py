@@ -418,11 +418,27 @@ def test_dribble_meets_a_rolling_ball_ahead_and_carries_it_near_centre():
     w = World(0.0, Ball(0.0, -0.4, 0.0, 0.4, 0.0), {"blue": RobotObs("blue", Pose(-0.9, -0.4, 0.0), 0.0)})
     _, d = b.decide(w, DR)
     assert d["intercept"][1] > -0.3  # aims where the ball will be, not where it is
-    b = Brain(BLUE, F)  # behind the ball on the line: carry dead centre, firm hit, gentle turning
-    res = run(b, lambda t: world(t, (-0.29, 0.0, 0.0), (0.0, 0.0)), 30, DR)
+    b = Brain(BLUE, F)  # behind the ball on our (offset) line: carry, firm hit, gentle turning
+    side = TUNE["dribble_side_m"]
+    res = run(b, lambda t: world(t, (-0.29, side, 0.0), (0.0, 0.0)), 30, DR)
     cmd, d = res[-1]
     assert d["phase"] in ("dr_carry", "dr_chase", "dr_shot") and cmd.vx >= 0.45 and abs(cmd.wz) < 0.5
     assert abs(d["lat"]) < 0.01
+
+
+def test_dribble_keeps_the_ball_beside_the_nose_on_the_field_centre_side():
+    """The robot walks dribble_side_m beside the ball line (the ball in front of a front leg, not under the chest),
+    on the far side from the centre line, so the ball sits toward the middle; by a side fence where that line is
+    outside the keep-in area it takes the other side."""
+    side = TUNE["dribble_side_m"]
+    assert 0.08 <= side <= 0.12
+    for by in (0.5, -0.5):
+        b = Brain(BLUE, F)
+        _c, d = b.decide(world(0.0, (-0.6, by, 0.0), (0.0, by)), DR)
+        assert b.dr_side * by > 0          # robot on the outside of the ball line, ball toward the middle
+    b = Brain(BLUE, F)
+    yb = F.width / 2 - P["wall_margin_m"] - 0.02   # pushing along the side fence: the outside line is off the field
+    assert b._dr_side((0.0, yb), (1.0, 0.0), (0.0, 1.0), merged(DR)) == -side
 
 
 def test_dribble_turning_is_bounded_by_lateral_acceleration():
@@ -445,7 +461,7 @@ def test_dribble_snaps_to_a_deflected_ball():
 
 def test_dribble_line_mode_slides_off_lateral_error_without_turning():
     b = Brain(BLUE, F)
-    cmd, d = b.decide(world(0.0, (-0.45, 0.06, 0.0), (0.0, 0.0)), DR3)
+    cmd, d = b.decide(world(0.0, (-0.45, TUNE["dribble_side_m"] + 0.06, 0.0), (0.0, 0.0)), DR3)
     assert b.dr_line and d["phase"].startswith("dr_")
     assert cmd.vy < 0 and abs(cmd.wz) < 0.05  # robot left of the line: slide right, small error inside the deadband
 
@@ -463,7 +479,7 @@ def test_dribble_commits_to_a_turn_direction_before_reversing():
 
 def test_dribble_shoots_when_centred_and_in_range():
     b = Brain(BLUE, F)
-    cmd, d = b.decide(world(0.0, (0.6, 0.0, 0.0), (0.9, 0.0)), DR3)
+    cmd, d = b.decide(world(0.0, (0.6, TUNE["dribble_side_m"], 0.0), (0.9, 0.0)), DR3)
     assert d["phase"] == "dr_shot" and b.pushing
     b = Brain(BLUE, F)  # far from goal: no shot
     _, d = b.decide(world(0.0, (-0.9, 0.0, 0.0), (-0.6, 0.0)), DR3)

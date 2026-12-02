@@ -102,6 +102,10 @@ TUNE = {
     "dribble_line_deg": 70, "dribble_line_look": 0.8, "dribble_db_deg": 7, "dribble_k_vy": 3.0, "dribble_k_head": 2.0,
     "dribble_commit_s": 0.3, "dribble_commit_wz": 0.8, "dribble_shot_m": 1.0, "dribble_shot_close": 1.0,
     "dribble_shot_deg": 15, "shot_follow_s": 1.8, "shot_through_s": 0.25, "shot_min_m": 0.4,
+    # the robot walks a line this far beside the ball line, so the ball sits beside the nose (in front of a front
+    # leg) instead of riding under the chest (Dec 1 floor: a ball 8-20 cm off the nose line moved ~2x faster and
+    # stalled half as often as a centred one); the ball sits on the field-centre side of the robot
+    "dribble_side_m": 0.09,
     # vs a human: contested ball, hard roles, wide-mouth keeper, occlusion
     "contest_dv": 0.3, "contest_hold_s": 1.0, "contest_self_m": 0.15, "contest_wall_m": 0.12, "contest_tau_p": 0.05,
     "contest_near_m": 0.4, "contest_tau_s": 0.4, "contest_horizon_s": 0.5, "contest_commit_s": 0.6,
@@ -277,6 +281,7 @@ class Brain:
         self.dr_t = -1e9          # dribble: time of the last update
         self.deflects = 0         # dribble: ball deflections seen since reset (sim_eval)
         self.dr_line = False      # dribble: line mode (heading on the push direction, lateral error by vy)
+        self.dr_side = 0.0        # dribble: latched side of the ball line we walk on (+1 = +n), _dr_side
         self.dr_shot = False      # dribble: committed shot
         self.dr_sg, self.dr_flip_t = 0.0, None  # turn commitment: committed direction, start of a pending reversal
         self.dr_shot_t = -1e9     # dribble: time of the last long shot
@@ -1129,10 +1134,12 @@ class Brain:
         u = self._dr_dir(P, p)
         n = (-u[1], u[0])
         rx, ry = pose.x - P[0], pose.y - P[1]
-        a, le = rx * u[0] + ry * u[1], rx * n[0] + ry * n[1]
-        phi = math.atan2(le, a)
+        a, l = rx * u[0] + ry * u[1], rx * n[0] + ry * n[1]
+        phi = math.atan2(l, a)
         cone = math.radians(p["behind_cone_deg"])
         self.behind = abs(phi) > (cone - math.radians(15) if self.behind else cone)
+        d_side = self._dr_side(P, u, n, p)
+        le = l - d_side  # lateral error from our (offset) line
         v_now = max(0.0, self.out.vx)
         L = p["dribble_look_m"] + p["dribble_look_s"] * v_now
         gap = math.hypot(pose.x - B[0], pose.y - B[1]) - c
@@ -1141,7 +1148,7 @@ class Brain:
             phase = "dr_route"
             ex, ey = unit(tgt[0] - pose.x, tgt[1] - pose.y)
             back = c + 1.2 * abs(le)  # a far-off-line robot stages further back: it joins the line at a shallow angle
-            Sf = self._clamp_field((P[0] - u[0] * back, P[1] - u[1] * back), p)
+            Sf = self._clamp_field((P[0] - u[0] * back + n[0] * d_side, P[1] - u[1] * back + n[1] * d_side), p)
             if seg_dist((pose.x, pose.y), Sf, P) >= clear:
                 tgt, (ex, ey) = Sf, u  # ... and the carrot runs on along the line, not past the stage
             d = math.hypot(tgt[0] - pose.x, tgt[1] - pose.y)
@@ -1152,7 +1159,7 @@ class Brain:
             # pure pursuit on the ball line; far off the line the carrot stays behind the ball so the robot joins
             # the line before it reaches the ball; the carrot is always >= L/2 ahead of us
             along = max(a + 0.5 * L, min(a + L, -(c + 1.2 * max(0.0, abs(le) - 0.03))))
-            carrot = (P[0] + u[0] * along, P[1] + u[1] * along)
+            carrot = (P[0] + u[0] * along + n[0] * d_side, P[1] + u[1] * along + n[1] * d_side)
             phase = "dr_carry" if gap < 0.15 and abs(le) < 0.08 else "dr_chase"
         carrot = self._clamp_field(carrot, p)
         rpx, rpy = self._repel(pose, others, p)
@@ -1256,6 +1263,24 @@ class Brain:
         if deflect:
             dbg["deflect"] = 1
         return Cmd(v, vy, wz, phase), dbg
+
+    def _dr_side(self, P, u, n, p: dict) -> float:
+        """Signed offset (m, along n) of the line we walk beside the ball line: the ball on our field-centre side
+        (y = 0, the line between the goal centres), so the robot is never asked to stand between the ball and the
+        near fence and a ball that slides off the leg goes toward the middle. Latched; it changes when the ball is
+        0.15 m on the other side of the centre line, or when our side's stage point is outside the keep-in area."""
+        bias = p["dribble_side_m"]
+        if bias <= 0:
+            return 0.0
+        k = n[1] * P[1]  # > 0: +n points away from the centre line
+        if not self.dr_side or abs(k) > 0.15 * abs(n[1]) and k * self.dr_side < 0:
+            self.dr_side = 1.0 if k >= 0 else -1.0
+        c = self.f.robot_radius + self.f.ball_radius
+        for sg in (self.dr_side, -self.dr_side):
+            if self._out(P[0] - u[0] * c + n[0] * sg * bias, P[1] - u[1] * c + n[1] * sg * bias, p) <= 0.0:
+                self.dr_side = sg
+                break
+        return self.dr_side * bias
 
     def _goes_in(self, pose: Pose, B) -> bool:
         """A hit now sends the ball into the attacked mouth: the ray from the ball along the contact line (robot
