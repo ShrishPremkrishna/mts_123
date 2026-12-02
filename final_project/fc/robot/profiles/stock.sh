@@ -7,7 +7,8 @@
 # different revision). READY also requires the live graph to show exactly one /cmd_vel publisher.
 # Stock driver (no 100 ms stale-IMU kill), stock estop_controller (X = neural_controller_default,
 # R3 = e-stop, Options = resume), default_policy.json sha ecf3a4ab.
-# Sourced by fcctl.sh, which provides fc_spawn / fc_alive / fc_signal_group / fc_log.
+# Sourced by fcctl.sh, which provides fc_spawn / fc_alive / fc_signal_group / fc_log / fc_mono (monotonic seconds:
+# use it, never $SECONDS, for any deadline).
 
 PROFILE_DESC="pupperv3-monorepo neural_controller launch.py + teleop->mux"
 PROFILE_CMD_TOPIC=/llm_cmd_vel
@@ -68,8 +69,9 @@ profile_start() {
     --params-file "$STOCK_CONFIG" -r cmd_vel:=/teleop_cmd_vel
   fc_spawn mux "$run/mux.log" ros2 run cmd_vel_mux cmd_vel_mux_node --ros-args \
     -p timeout_ms:=500 -p deadband:=0.05
-  local deadline=$((SECONDS + 100))
-  while [ $SECONDS -lt $deadline ]; do
+  local deadline now  # fcctl's monotonic clock (fc_mono): the boot-time NTP step must not expire it
+  deadline=$(($(fc_mono) + 100))
+  while now=$(fc_mono); [ "$now" -lt "$deadline" ]; do
     fc_alive launch || { fc_log "launch exited before ready"; return 1; }
     fc_alive teleop || { fc_log "teleop exited before ready; see teleop.log"; return 1; }
     fc_alive mux || { fc_log "cmd_vel_mux exited before ready; see mux.log"; return 1; }
@@ -78,7 +80,8 @@ profile_start() {
        grep -q "Configured and activated.*imu_sensor_broadcaster" "$run/robot.log" &&
        grep -q "Loaded.*neural_controller_default" "$run/robot.log" &&
        { [ "$liedown" = off ] || grep -q "Loaded.*neural_controller_liedown" "$run/robot.log"; }; then
-      fc_topology_wait $((deadline > SECONDS ? deadline - SECONDS : 1)) && return 0
+      now=$(fc_mono)
+      fc_topology_wait $((deadline > now ? deadline - now : 1)) && return 0
       fc_log "velocity topology wrong (see above): refusing READY"; return 1
     fi
     sleep 0.5

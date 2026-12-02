@@ -73,6 +73,23 @@ chmod 700 "$FC_ROOT" "$FC_RUN" "$FC_RUNS" 2>/dev/null || true
 fc_log() { echo "[fcctl $(date +%H:%M:%S)] $*" >&2; }
 die() { fc_log "$*"; printf '{"ok":false,"error":"%s"}\n' "${*//\"/\'}"; exit 1; }
 
+# ---------------------------------------------------------------- monotonic clock
+# Every timeout, deadline and heartbeat reads seconds since boot (/proc/uptime), never the wall clock. The Pi
+# has no RTC: timesyncd restores the last saved time at boot and NTP steps it later, and bash's $SECONDS and
+# $EPOCHREALTIME follow the step (Dec 2 red: +24 min during a start, the 100 s homing deadline expired at once
+# and a healthy stack was marked FAILED). Profiles (sourced) use these too. Off Linux (no /proc/uptime) they
+# fall back to $SECONDS / the wall clock.
+fc_mono() {  # whole seconds, monotonic
+  local u
+  if read -r u _ 2> /dev/null < /proc/uptime; then echo "${u%%.*}"; else echo "$SECONDS"; fi
+}
+_now() {  # fractional seconds (1/100 s), monotonic: only ever differenced
+  local u
+  if read -r u _ 2> /dev/null < /proc/uptime; then echo "$u"
+  elif [ -n "${EPOCHREALTIME:-}" ]; then echo "${EPOCHREALTIME/,/.}"
+  else date +%s.%N; fi
+}
+
 # ---------------------------------------------------------------- process helpers
 _starttime() { awk '{print $22}' "/proc/$1/stat" 2>/dev/null; }
 
@@ -124,8 +141,8 @@ fc_signal_group() {
   pid=$(fc_pid "$role") || { rm -f "$FC_RUN/$role.pid"; return 0; }
   for s in "$sig" TERM; do
     kill "-$s" -- "-$pid" 2>/dev/null || kill "-$s" "$pid" 2>/dev/null
-    local end=$((SECONDS + timeout))
-    while [ $SECONDS -lt $end ]; do
+    local end=$(($(fc_mono) + timeout))
+    while [ "$(fc_mono)" -lt "$end" ]; do
       fc_alive "$role" || { rm -f "$FC_RUN/$role.pid"; return 0; }
       sleep 0.2
     done
@@ -356,7 +373,7 @@ fc_lower_wait() {
 
 # fc_topology_wait SECONDS : (profile env sourced) wait until rosq reports the velocity topology ok.
 fc_topology_wait() {
-  local end=$((SECONDS + $1)) verdict last=""
+  local end=$(($(fc_mono) + $1)) verdict last=""
   while :; do
     verdict=$(rosq probe "$PROFILE_CMD_TOPIC" 2>/dev/null | python3 -c '
 import json, sys
@@ -368,7 +385,7 @@ print(("OK /cmd_vel<-%s %s->%s teleop=%s" % (m["cmd_vel_pubs"], m["topic"], m["t
       if m["ok"] else "BAD " + "; ".join(m["problems"]))')
     if [ "${verdict%% *}" = OK ]; then fc_log "topology ${verdict#OK }"; return 0; fi
     [ "$verdict" != "$last" ] && { fc_log "topology not ok: ${verdict#BAD }"; last=$verdict; }
-    [ $SECONDS -lt $end ] || return 1
+    [ "$(fc_mono)" -lt "$end" ] || return 1
     sleep 1
   done
 }
@@ -552,8 +569,8 @@ cmd_start() {
   FC_STACK_SPEED_CAP=$STACK_SPEED_CAP FC_STACK_BACK_CAP=$STACK_BACK_CAP FC_STACK_HEADING_HOLD=$STACK_HH FC_STACK_LEAN=$STACK_LEAN FC_STACK_CAMERA=$STACK_CAMERA \
     fc_spawn starter "$run/starter.log" bash "$HERE/fcctl.sh" _starter "$name" "$run" || die "could not spawn starter"
   unlock   # the starter now owns the start; 'stop' must work during homing
-  local end=$((SECONDS + 160)) shown=0
-  while [ $SECONDS -lt $end ]; do
+  local end=$(($(fc_mono) + 160)) shown=0
+  while [ "$(fc_mono)" -lt "$end" ]; do
     if [ -f "$run/starter.log" ]; then
       local n; n=$(wc -l < "$run/starter.log"); [ "$n" -gt "$shown" ] && { tail -n +$((shown + 1)) "$run/starter.log" >&2; shown=$n; }
     fi
@@ -763,7 +780,6 @@ cmd_stop() {
 
 # ---------------------------------------------------------------- ready / down / boot (JSON-lines progress)
 # Each progress line: {"phase":P,"ok":bool,"elapsed":s,"msg":text,...}; the last line has "done":true.
-_now() { if [ -n "${EPOCHREALTIME:-}" ]; then echo "${EPOCHREALTIME/,/.}"; else date +%s.%N; fi; }
 _elapsed() { awk -v a="$(_now)" -v b="${READY_T0:-0}" 'BEGIN { printf "%.1f", a - b }'; }
 jesc() { local s=${1//\\/\\\\}; s=${s//\"/\\\"}; s=${s//$'\n'/ }; s=${s//$'\t'/ }; s=${s//$'\r'/ }; printf '%s' "$s"; }
 emit() {  # emit PHASE true|false MSG [RAW_JSON_TAIL starting with ,]
@@ -782,12 +798,13 @@ _raw_json() { if [[ "$1" == \{*\} ]]; then printf '%s' "$1"; else printf 'null';
 
 # _wait_start RUN TIMEOUT : wait for the (already running) starter to finish; heartbeat every 5 s.
 _wait_start() {
-  local run=$1 end=$((SECONDS + $2)) beat=$SECONDS
-  while [ $SECONDS -lt $end ]; do
+  local run=$1 end=$(($(fc_mono) + $2)) beat now
+  beat=$(fc_mono)
+  while now=$(fc_mono); [ "$now" -lt "$end" ]; do
     [ -f "$run/READY" ] && return 0
     [ -f "$run/FAILED" ] && return 1
     fc_alive starter || { [ -f "$run/READY" ]; return; }
-    [ $((SECONDS - beat)) -ge 5 ] && { emit starting true "homing / loading controllers"; beat=$SECONDS; }
+    [ $((now - beat)) -ge 5 ] && { emit starting true "homing / loading controllers"; beat=$now; }
     sleep 0.5
   done
   return 1
@@ -943,7 +960,8 @@ print("|".join(f(k) for k in ("speed_cap_effective","back_cap_effective","headin
       exit 3
     fi
     emit starting true "starting $name: HOMING THE LEGS (robot on the stand)"
-    local out=$FC_RUN/ready_start.out spid beat=$SECONDS rc res
+    local out=$FC_RUN/ready_start.out spid beat rc res now
+    beat=$(fc_mono)
     local sopts=()
     [ -z "$STACK_SPEED_CAP" ] || sopts+=(--speed-cap "$STACK_SPEED_CAP")
     [ -z "$STACK_BACK_CAP" ] || sopts+=(--back-cap "$STACK_BACK_CAP")
@@ -954,7 +972,8 @@ print("|".join(f(k) for k in ("speed_cap_effective","back_cap_effective","headin
     spid=$!
     while kill -0 "$spid" 2> /dev/null; do
       sleep 0.5
-      [ $((SECONDS - beat)) -ge 5 ] && { emit starting true "homing / loading controllers"; beat=$SECONDS; }
+      now=$(fc_mono)
+      [ $((now - beat)) -ge 5 ] && { emit starting true "homing / loading controllers"; beat=$now; }
     done
     wait "$spid"; rc=$?
     res=$(grep '^{' "$out" | tail -1)
@@ -999,14 +1018,16 @@ print("|".join(f(k) for k in ("speed_cap_effective","back_cap_effective","headin
       local why hint=${PROFILE_STAND_HINT:-press X on the gamepad}
       why=$(_json_field "$sw" error); [ -n "$why" ] || why="switch refused"
       emit waiting_operator true "software stand not accepted ($why): $hint" ",\"action\":\"$(jesc "$hint")\""
-      local end=$((SECONDS + ${FC_READY_OPERATOR_S:-180})) beat=$SECONDS
+      local end=$(($(fc_mono) + ${FC_READY_OPERATOR_S:-180})) beat now
+      beat=$(fc_mono)
       while :; do
         sleep 1
         profile_alive "$run" || ready_fail waiting_operator "stack exited while waiting; fcctl.sh down" 1
         st=$(_legs "$(rosq controllers 2>> "$FC_LOGS/ready.log")")
         [[ "$st" == *'"walker_active":true'* ]] && break
-        [ $SECONDS -lt $end ] || ready_fail waiting_operator "walker not active after ${FC_READY_OPERATOR_S:-180} s: $hint, then run ready again" 4
-        [ $((SECONDS - beat)) -ge 10 ] && { emit waiting_operator true "$hint" ",\"action\":\"$(jesc "$hint")\""; beat=$SECONDS; }
+        now=$(fc_mono)
+        [ "$now" -lt "$end" ] || ready_fail waiting_operator "walker not active after ${FC_READY_OPERATOR_S:-180} s: $hint, then run ready again" 4
+        [ $((now - beat)) -ge 10 ] && { emit waiting_operator true "$hint" ",\"action\":\"$(jesc "$hint")\""; beat=$now; }
       done
     fi
     emit standing true "$PROFILE_WALKER active; settling ${FC_READY_SETTLE_S:-3} s (blend to stance, then policy fade-in)"
