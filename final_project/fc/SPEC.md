@@ -120,7 +120,11 @@ Each run writes `fc/runs/<UTC timestamp>-<test>/` (gitignored): `params.json`,
 - **E-stop over the link**: a signed packet may carry `"estop": true` (all motion fields zero). The bridge
   then immediately does the stock R3 action locally (deactivate the leg controllers; legs damp, robot
   drops) and latches: it ignores motion until `fcctl.sh ready ... --confirm` re-arms. Acks carry
-  `"estopped": bool`. The laptop sends an estop burst (e.g. 5 packets, 20 ms apart).
+  `"estopped": bool` and, while latched, `"legs_off": bool` (the controller manager confirmed no leg controller
+  active). The laptop sends an estop burst (e.g. 5 packets, 20 ms apart). With no bridge acks, or a
+  Home / Ready / Get up in flight, the laptop also cancels that op and runs `fcctl.sh estop` over ssh (same latch
+  file, kills the running ready, legs off via the bridge's SIGUSR2 or rosq, or stops a homing stack;
+  [robot/README](robot/README.md#e-stop-and-fallen-cutoff-spec-v11)).
 - **Fallen-robot cutoff**: the bridge also does the R3 action if ImuHealth reports a sustained tilt beyond
   `fallen_tilt_deg` (default 45°) — a fallen robot must not keep driving its legs.
 - **Laptop loss**: unchanged — bridge ttl and mux timeout zero the command; the robot stands still.

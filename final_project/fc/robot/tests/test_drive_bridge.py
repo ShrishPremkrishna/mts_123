@@ -300,6 +300,19 @@ def test_ack_carries_hold_fields():
     assert db.verify(KEY, ack) and (ack["hold"], ack["imu_hold"], ack["mux_ok"]) == ("imu_stale", True, True)
     plain = json.loads(c.make_ack(1, "stock", None, c.snapshot(0.0)))
     assert (plain["hold"], plain["imu_hold"], plain["mux_ok"]) == (None, False, None)
+    assert "legs_off" not in plain                                   # only while latched (the bridge passes it then)
+    c.trip("link")
+    lat = json.loads(c.make_ack(1, "stock", None, c.snapshot(0.0), legs_off=False))
+    assert db.verify(KEY, lat) and lat["estopped"] is True and lat["legs_off"] is False
+
+
+def test_r3_tries_last_long_enough_once_the_service_is_found():
+    """Dec 2 audit risk 1: tries are counted only when sent (the bridge sends once the switch service is
+    discovered), and there are enough of them for a slow manager (was 3 = 2 s)."""
+    assert db.R3_MAX_TRIES >= 30 and db.R3_ESTOP_REPUB_S <= 1.0
+    t = db.R3Tracker(["w"])
+    assert t.fire(0.0) and t.due(5.0)                                 # nothing sent yet: still due, no try spent
+    assert t.tries == 0
 
 
 def test_yaw_rate_frame_integral_and_ack_field():

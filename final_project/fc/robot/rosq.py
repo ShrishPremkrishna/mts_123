@@ -5,6 +5,15 @@
   rosq.py switch "<on...>" "<off...>" [strict]
                                 SwitchController (BEST_EFFORT, or STRICT: all or nothing, used to hand the
                                 legs from the walker to the lie-down controller), then re-list controllers
+  rosq.py estop "<legs...>"     the stock R3 action (what drive_bridge.py does on a link E-STOP): publish
+                                std_msgs/Empty on /emergency_stop while the manager is discovered, then
+                                deactivate the active leg controllers (BEST_EFFORT), then re-list controllers
+
+Service discovery budget (Dec 2 red, 02:39): every call is a fresh DDS participant and the controller manager's
+services show up seconds later, longer right after a stack start or with the Pi loaded. The old 3 s
+wait_for_service made `ready`'s software stand report "controller_manager not reachable" on a healthy homed
+stack, then wait 180 s for a gamepad that is not on the floor. Now each service wait gets WAIT_S (default 10 s,
+FC_ROSQ_WAIT_S; only the first one in a call really waits) and the answer ANSWER_S; errors say the budget.
 
 Why the probe waits for the graph to settle (2026-11-23, mts): every call is a NEW DDS participant, and
 discovery of a stack-sized graph (ros2_control_node alone has hundreds of endpoints) arrives in random order
@@ -24,6 +33,27 @@ import sys
 import time
 
 MIN_S, QUIET_S, MAX_S = 2.0, 1.5, 8.0
+
+
+def env_seconds(name, default, environ=os.environ):
+    """A positive seconds setting from the environment (0.5..60), else the default."""
+    try:
+        v = float(environ.get(name, default))
+    except ValueError:
+        return default
+    return v if 0.5 <= v <= 60 else default
+
+
+WAIT_S = env_seconds("FC_ROSQ_WAIT_S", 10.0)   # service discovery (wait_for_service) per call
+ANSWER_S = 5.0                                 # a discovered service's answer
+# Every wait in one rosq run ends by TOTAL_S after rclpy is up, so the run finishes (with its own JSON and
+# reason) before fcctl's outer `timeout 30` kills it (a killed rosq prints nothing). Python + rclpy start ~1-3 s.
+TOTAL_S = 22.0
+
+
+def budget(want, t0, now, total=TOTAL_S, floor=0.2):
+    """Seconds a wait may take: want, cut to what is left of total since t0 (at least floor)."""
+    return max(floor, min(want, total - (now - t0)))
 MAX_INITIAL_PEERS = 32          # rmw_fastrtps_shared_cpp participant.cpp (jazzy), LOCALHOST range
 MUX_NODE, BRIDGE_NODE = "cmd_vel_mux", "fc_drive_bridge"
 
@@ -127,13 +157,17 @@ def main(argv):
     rclpy.init()
     node = rclpy.create_node("fcctl_query")
 
-    def call(srv, name, req, wait=3.0):
+    t_up = time.monotonic()
+
+    def call(srv, name, req):
         cli = node.create_client(srv, name)
-        if not cli.wait_for_service(timeout_sec=wait):
+        if not cli.wait_for_service(timeout_sec=budget(WAIT_S, t_up, time.monotonic())):
             return None
         fut = cli.call_async(req)
-        rclpy.spin_until_future_complete(node, fut, timeout_sec=wait)
+        rclpy.spin_until_future_complete(node, fut, timeout_sec=budget(ANSWER_S, t_up, time.monotonic()))
         return fut.result()
+
+    unreachable = "controller_manager not reachable (no answer within %.0f s)" % WAIT_S
 
     def controllers():
         res = call(ListControllers, "/controller_manager/list_controllers", ListControllers.Request())
@@ -178,7 +212,7 @@ def main(argv):
         want_off = argv[2].split() if len(argv) > 2 else []
         states = controllers()
         if states is None:
-            out = {"ok": False, "error": "controller_manager not reachable"}
+            out = {"ok": False, "error": unreachable}
         else:
             req = SwitchController.Request()
             req.activate_controllers = [c for c in want_on if states.get(c) != "active"]
@@ -188,15 +222,51 @@ def main(argv):
             if not req.activate_controllers and not req.deactivate_controllers:
                 out = {"ok": True, "changed": False}
             else:
-                res = call(SwitchController, "/controller_manager/switch_controller", req, wait=5.0)
+                res = call(SwitchController, "/controller_manager/switch_controller", req)
                 out = {"ok": bool(res and res.ok), "activate": list(req.activate_controllers),
                        "deactivate": list(req.deactivate_controllers),
                        "error": None if res else "no answer (gateway latched or manager busy)"}
                 if res is not None and not res.ok:
                     out["error"] = "switch_controller answered ok=false"
             out["controllers"] = controllers()
+    elif cmd == "estop":
+        from std_msgs.msg import Empty
+        legs = argv[1].split() if len(argv) > 1 else []
+        pub = node.create_publisher(Empty, "/emergency_stop", 10)
+        lst = node.create_client(ListControllers, "/controller_manager/list_controllers")
+        t0, sent = time.monotonic(), 0
+        # /emergency_stop every 0.1 s while the manager is discovered: an active neural controller matched in that
+        # window zeroes kp at once (kd = estop_kd). The deactivation below is the part that always counts.
+        while time.monotonic() - t0 < WAIT_S:
+            pub.publish(Empty())
+            sent += 1
+            if lst.service_is_ready() and time.monotonic() - t0 >= 0.3:
+                break
+            rclpy.spin_once(node, timeout_sec=0.1)
+        pub.publish(Empty())
+        sent += 1
+        states = controllers()
+        out = {"emergency_stop": {"published": sent, "subscribers": pub.get_subscription_count()},
+               "waited_s": round(time.monotonic() - t0, 1)}
+        if states is None:
+            out.update(ok=False, error=unreachable, controllers=None)
+        else:
+            off = [c for c in legs if states.get(c) == "active"]
+            out.update(ok=True, deactivate=off, error=None)
+            if off:
+                req = SwitchController.Request()
+                req.deactivate_controllers = off
+                req.strictness = SwitchController.Request.BEST_EFFORT
+                res = call(SwitchController, "/controller_manager/switch_controller", req)
+                out["ok"] = bool(res and res.ok)
+                if res is None:
+                    out["error"] = "no answer (gateway latched or manager busy)"
+                elif not res.ok:
+                    out["error"] = "switch_controller answered ok=false"
+            out["controllers"] = controllers()
     else:
-        print("usage: rosq.py probe [TOPIC] | controllers | switch '<on...>' '<off...>' [strict]", file=sys.stderr)
+        print("usage: rosq.py probe [TOPIC] | controllers | switch '<on...>' '<off...>' [strict] | estop '<legs...>'",
+              file=sys.stderr)
         return 2
     print(json.dumps(out, separators=(",", ":")))   # compact: fcctl.sh matches '"ok":true'
     node.destroy_node()

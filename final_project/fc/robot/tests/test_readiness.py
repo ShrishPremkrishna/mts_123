@@ -40,7 +40,8 @@ def test_faults():
     assert st(start_failed=True)["phase"] == "fault"
     assert st(profile_alive=False)["phase"] == "fault"
     assert st(ready=False)["phase"] == "fault"                          # alive, no starter, never READY
-    assert st(ros=None)["phase"] == "fault"                             # manager did not answer
+    r = st(ros=None)                                                     # one missed discovery: check again
+    assert r["phase"] == "unknown" and r["light"] == "amber" and "check again" in r["detail"]
     bad = {"mux": {"ok": False, "problems": ["/cmd_vel publishers [a, b]"]}, "controllers": {"w": "active"}}
     r = st(ros=bad, bridge_alive=True)
     assert r["phase"] == "fault" and "/cmd_vel publishers" in r["detail"] and r["light"] == "red"

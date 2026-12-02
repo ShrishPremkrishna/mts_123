@@ -8,7 +8,10 @@ and the pass criteria: [DEMO open threads](DEMO.md#open-threads-to-dec-3).
 
 **Stops** (know them first). **Space** = zero speed at once, legs on (pauses a match, score kept; a pause nobody
 resumes ends the match after 3 min). **Esc / E-STOP** = signed burst, legs off, damped drop, latched (card: BLUE
-STOPPED) until **Get up** (card button or **G**; pauses a match; "NOT CONFIRMED" → R3). A playing robot's **fall** or
+STOPPED) until **Get up** (card button or **G**; pauses a match). It also works during Home / Ready / a stuck stand (no
+bridge yet): the app cancels the op and sends `fcctl.sh estop` over ssh (homing: stack stopped; else legs off; the
+Ready never stands it afterwards). "NOT CONFIRMED" → press again; then lift and tilt it or its power switch (no
+gamepad on the floor; ssh by hand: `bash ~/fc-v1/robot/fcctl.sh estop`). A playing robot's **fall** or
 latch pauses the match and stops every robot at once. **P** (pause), full time, a lost tag and a stale camera are
 ordinary stops: the robots slow to zero over ~0.7 s. **Gamepad R3** = the E-STOP drop with no laptop or link (each robot
 needs its own paired DualSense). The bridge also drops a robot tilted past 45°. Lie down STILL STANDING → R3 or support

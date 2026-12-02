@@ -981,9 +981,17 @@ def estop_view(rid: str, e: dict, now: float, has_link: bool, sim: bool, resend_
     n, why = name(rid), e.get("reason") or ""
     if e.get("by") == "robot":
         text, lvl = f"{n} E-STOPPED by the robot ({why}): legs off. Re-arm = {rearm_word(why)}", "bad"
+    elif e.get("confirmed") and e.get("legs_off") is False:   # the bridge latched; its controller manager not yet
+        text, lvl = (f"{n} E-STOPPED (latched): legs off NOT confirmed yet, the robot retries. Hold it if it still "
+                     "stands"), "bad"
     elif e.get("confirmed"):
         text, lvl = (f"{n} E-STOPPED: legs off, latched (sim). Re-arm = Get up" if sim else
                      f"{n} E-STOPPED: legs off, latched. On the stand: Stack off, then Home (or Get up)"), "bad"
+    elif (e.get("ssh") or {}).get("ok") is False:
+        text, lvl = (f"{n} E-STOP over ssh NOT CONFIRMED ({e['ssh'].get('msg')}): press E-STOP again; else lift and "
+                     "tilt it, or its power switch"), "bad"
+    elif e.get("ssh_sending"):
+        text, lvl = f"{n} E-STOP sent over ssh (no bridge): waiting for the robot", "bad"
     elif not has_link:
         text, lvl = (f"{n} E-STOP: link off, nothing was sent (it stops by itself in 0.25 s). Legs off: lift and tilt "
                      "it, or its power switch"), "bad"
@@ -1102,7 +1110,10 @@ def robot_state(source: str, host: str, dry_run: bool, phase: str | None, age: f
     if o == "status" and op.get("rc") not in (0, None):
         return {**out, "state": "UNKNOWN", "say": f"{n} NOT REACHABLE: POWER, WI-FI", "primary": {**CHECK, "label": "Check again"}}
     fresh = phase_fresh(phase, age)
-    if phase == "fault" or (fresh and phase not in (*READY_PHASES, "off", "starting")):
+    if phase == "unknown" and latch is None:   # fcctl status: stack up, controller list unanswered (one missed discovery)
+        return {**out, "state": "UNKNOWN", "say": f"{n}: CONTROLLERS DID NOT ANSWER: CHECK AGAIN",
+                "primary": {**CHECK, "label": "Check again"}, "fail": fail or detail or None}
+    if phase == "fault" or (fresh and phase not in (*READY_PHASES, "off", "starting", "unknown")):
         return {**out, "state": "ERROR", "say": f"{n} FAULT: SUPPORT IT, THEN STOP STACK" if phase == "fault" else
                 f"{n}: PHASE {str(phase).upper()}", "primary": {**CHECK, "label": "Check again"},
                 "more": [STOP_STACK], "fail": fail or detail or None}
@@ -1177,7 +1188,7 @@ def calibration_note(cal: dict | None) -> str | None:
 FAIL_WORDS = {"bridge": "link didn't start", "verify": "link check failed", "stand": "didn't stand up",
               "waiting_operator": "software stand not accepted", "upright": "not upright", "imu": "IMU check failed",
               "imu_fault": "IMU fault", "starting": "homing failed", "not_homed": "not homed", "stack": "not homed",
-              "rearm": "couldn't re-arm", "profile": "refused", "args": "refused"}
+              "rearm": "couldn't re-arm", "profile": "refused", "args": "refused", "estop": "stopped by E-STOP"}
 FAIL_STRIP = ("bridge start failed: ", "start failed: ")   # fcctl's own prefix, already said by the word
 
 

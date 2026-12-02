@@ -875,3 +875,146 @@ def test_ordinary_stops_ramp_down_and_the_operator_stop_is_instant(tmp_path):
         assert _drive(app, 1 / 30)[0] == fcapp.Cmd.stop("idle")                          # Space: zero at once
     finally:
         app.close()
+
+
+# ---------------------------------------------------------------- E-STOP over ssh (Dec 2 red: no bridge listening)
+ESTOP_SSH_OUT = ('{"ok":true,"estop":"ssh","latch":"written","killed":[4242],"bridge":"none","stack":"kept",'
+                 '"legs":"off (confirmed: no leg controller active)","elapsed":3.1,'
+                 '"msg":"E-STOP over ssh: legs off (confirmed: no leg controller active); latch written; ready/getup cancelled"}\n')
+
+
+def _real_robot_app(tmp_path, monkeypatch, finish_ok_after_kill=False, estop_out=ESTOP_SSH_OUT):
+    """A real-robot App (no sim, link off) whose streamed op (Ready) runs until killed, and whose subprocess.run
+    answers fcctl estop / status like the Pi. Returns (app, runs, procs)."""
+    runs, procs = [], []
+    estop_gate = threading.Event()
+
+    def fake_run(cmd, **kw):
+        runs.append(cmd)
+        if cmd[-1].endswith("fcctl.sh estop"):
+            estop_gate.wait(2)
+            return fcapp.subprocess.CompletedProcess(cmd, 0, estop_out, "")
+        return fcapp.subprocess.CompletedProcess(cmd, 0, "{}\n", "")
+
+    class Proc:   # fcctl ready stuck in the software stand: prints, then waits until the app kills its ssh
+        def __init__(self, cmd, **kw):
+            self.cmd, self.killed = cmd, threading.Event()
+            self.stdout = self._lines()
+            procs.append(self)
+
+        def _lines(self):
+            yield '{"phase":"begin","ok":true,"elapsed":0.1,"msg":"profile stock"}\n'
+            yield '{"phase":"waiting_operator","ok":true,"elapsed":9.0,"msg":"software stand retry 4: controller manager not answering yet"}\n'
+            self.killed.wait(5)
+            if finish_ok_after_kill:   # the Pi's last line raced the kill: a "success" must still not clear the latch
+                yield '{"phase":"ready","ok":true,"elapsed":12.0,"msg":"ready to play","done":true}\n'
+
+        def wait(self):
+            return 0 if finish_ok_after_kill else -9
+
+        def kill(self):
+            self.killed.set()
+
+    monkeypatch.setattr(fcapp.subprocess, "run", fake_run)
+    monkeypatch.setattr(fcapp.subprocess, "Popen", Proc)
+    app = App("sim", runs_root=tmp_path / "runs", presets_dir=tmp_path / "presets")
+    app.sim = None                                                    # pretend real robots, link off
+    monkeypatch.setattr(app, "_ssh_via", lambda rid, cmd, state=None: cmd)
+    app._test_estop_gate = estop_gate
+    return app, runs, procs
+
+
+@pytest.mark.parametrize("finish_ok_after_kill", [False, True])
+def test_estop_without_a_bridge_goes_over_ssh_and_cancels_the_running_ready(tmp_path, monkeypatch, finish_ok_after_kill):
+    app, runs, procs = _real_robot_app(tmp_path, monkeypatch, finish_ok_after_kill)
+    try:
+        assert app.robot_op({"robot": "blue", "op": "ready", "confirm": True})["ok"]
+        assert wait(lambda: (app.ops["blue"].get("progress") or {}).get("phase") == "waiting_operator", 2)
+        t0 = time.monotonic()
+        r = app.estop("blue")
+        assert time.monotonic() - t0 < 0.1                              # the press stays ms-fast
+        assert r["ok"] and r["ssh"] == ["blue"] and procs[0].killed.is_set()   # its ssh killed at once
+        e = app.estops["blue"]
+        assert e["by"] == "operator" and e.get("ssh_sending") is True
+        assert "sent over ssh (no bridge)" in app.state()["estop"]["blue"]["text"]
+        assert any("E-STOP blue: bridge not up, sending fcctl estop over ssh, ready cancelled" in ev["msg"]
+                   for ev in app.events)
+        assert wait(lambda: not app.ops["blue"]["running"], 2)
+        op = app.ops["blue"]
+        assert op["rc"] != 0 and "cancelled by E-STOP" in op["progress"]["error"], op
+        app._test_estop_gate.set()
+        assert wait(lambda: not app._estop_ssh["blue"]["running"], 2)
+        assert any(c[-1] == "bash ~/fc-v1/robot/fcctl.sh estop" for c in runs)
+        assert "ControlMaster=no" in next(c for c in runs if c[-1].endswith("estop"))
+        e = app.estops["blue"]                                          # the latch is kept: the Ready never re-arms it
+        assert e["confirmed"] and e["legs_off"] and e["ssh"]["ok"] and app.halted("blue") == "estopped"
+        assert any("sent over ssh: off (confirmed: no leg controller active), ready cancelled" in ev["msg"]
+                   for ev in app.events)
+        assert "legs off, latched" in app.state()["estop"]["blue"]["text"]
+        time.sleep(0.1)
+        assert "blue" in app.estops                                     # no late success clears it
+    finally:
+        app._test_estop_gate.set()
+        app.close()
+
+
+def test_estop_over_ssh_failure_says_press_again(tmp_path, monkeypatch):
+    out = '{"ok":false,"legs":"NOT confirmed off: controller manager not answering yet","msg":"E-STOP over ssh: legs NOT confirmed off"}\n'
+    app, runs, procs = _real_robot_app(tmp_path, monkeypatch, estop_out=out)
+    try:
+        app._test_estop_gate.set()
+        r = app.estop("blue")                                           # no op running, link off: ssh anyway
+        assert r["ssh"] == ["blue"]
+        assert wait(lambda: not app._estop_ssh["blue"]["running"], 2)
+        e = app.estops["blue"]
+        assert not e["confirmed"] and e["ssh"]["ok"] is False
+        assert "E-STOP over ssh NOT CONFIRMED" in app.state()["estop"]["blue"]["text"]
+        assert any("NOT CONFIRMED" in ev["msg"] and "press E-STOP again" in ev["msg"] for ev in app.events)
+    finally:
+        app.close()
+
+
+def test_estop_ssh_plan_only_without_acks_or_with_an_op_in_flight(tmp_path, monkeypatch):
+    app, runs, procs = _real_robot_app(tmp_path, monkeypatch)
+    try:
+        app.link = object()                                             # link on (only "is not None" is read here)
+        app._lstat = {"blue": {"connected": True}, "red": {"connected": False}}
+        with app.lock:
+            assert app._estop_ssh_plan(["blue", "red"]) == [("red", "bridge not up", None)]
+            app.ops["blue"] = {"op": "ready", "home": True, "running": True}
+            plan = app._estop_ssh_plan(["blue"])
+            assert plan == [("blue", "home in flight", app.ops["blue"])]
+            app.ops["blue"] = {"op": "down", "running": True}             # Lie down reads the latch on the Pi itself
+            assert app._estop_ssh_plan(["blue"]) == []
+    finally:
+        app.link = None
+        app.close()
+
+
+def test_estop_in_sim_never_uses_ssh(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(fcapp.subprocess, "run", lambda cmd, **kw: calls.append(cmd))
+    app = App("sim", runs_root=tmp_path / "runs", presets_dir=tmp_path / "presets")
+    try:
+        assert app.estop("blue")["ssh"] == [] and calls == []
+    finally:
+        app.close()
+
+
+def test_acks_say_legs_off_only_on_evidence(tmp_path, monkeypatch):
+    app, runs, procs = _real_robot_app(tmp_path, monkeypatch)
+    try:
+        app._test_estop_gate.set()
+        with app.lock:
+            app._latch("blue", "operator", confirmed=False, t=time.monotonic() - 0.01)
+        app._health_watch({"blue": {"estopped": True, "ack_age": 0.0, "extra": {"legs_off": False}}})
+        e = app.estops["blue"]
+        assert e["confirmed"] and e["legs_off"] is False
+        assert "legs off NOT confirmed yet" in app.state()["estop"]["blue"]["text"]
+        assert any("legs off NOT confirmed yet" in ev["msg"] for ev in app.events)
+        app._health_watch({"blue": {"estopped": True, "ack_age": 0.0, "extra": {"legs_off": True}}})
+        assert e["legs_off"] is True and "legs off, latched" in app.state()["estop"]["blue"]["text"]
+        assert any("legs off confirmed" in ev["msg"] for ev in app.events)
+    finally:
+        app.link = None
+        app.close()

@@ -121,13 +121,25 @@ ALWAYS_OPS = {"stop", "down"}                      # never refused by a running 
 PROFILES_DIR = HERE / "robot" / "profiles"
 HOST_RE = re.compile(r"[A-Za-z0-9_.@-]{1,253}")   # robots.json host: [user@]name, no shell or ssh-option chars
 # ssh to the Pi: fail in ~15 s when Wi-Fi drops mid-op (keepalives), so a running op never blocks the next
-# Ready for its whole timeout; never prompt (BatchMode).
-SSH_OPTS = ("-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3")
+# Ready for its whole timeout; never prompt (BatchMode). Never a shared connection: ~/.ssh/config gives mts
+# ControlMaster auto / ControlPersist 600, and an op riding a dead master (after a power cut or Wi-Fi drop) hung for
+# up to 120 s, ConnectTimeout does not apply to it (Dec 2 timeout audit risk 2). Cost: one handshake per op.
+# accept-new: a robot's first key at a new venue address is recorded (BatchMode cannot answer the prompt, so the
+# fallback hosts failed until someone ran `ssh pi@<addr> true` by hand); a CHANGED key still fails.
+SSH_OPTS = ("-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3",
+            "-o", "ControlMaster=no", "-o", "ControlPath=none", "-o", "StrictHostKeyChecking=accept-new")
 SSH_PROBE_S = 3.0   # the robots.json ssh host must accept a connection this fast, else the robot's LAN/mDNS address is used
 IMU_TEST_S = (1, 900)
 IMU_MODES = ("auto", "bno", "ros")
 IMU_CONDITION_RE = re.compile(r"[a-z0-9_]{1,24}")
-OP_TIMEOUT_S = {"start": 180, "stage": 120, "ready": 300, "getup": 120, "down": 90}  # fcctl start waits up to 160 s for READY
+# The Pi times out first, with its own message: a killed ssh can leave a half-done step (standing, no bridge).
+# start: fcctl start waits up to 160 s for READY. ready/getup on a homed stack (fcctl ready, worst case): tilt gate
+# 25 + controller list 3 x 25 + stand >= 3 tries x 25 (or 10 s of fast refusals) + settle 3 + IMU at rest 30 + bridge
+# ~5 + final check 3 x 25 (+ topology 15) ~ 255 s < 300 (Home = start path, ~170 s). down: lowering ~4 s + 5 rosq
+# runs x 25 + stop's process waits (5 + 5 + 30) ~ 170 s worst, ~40 s typical. The UI waits 330 s for any op.
+OP_TIMEOUT_S = {"start": 180, "stage": 120, "ready": 300, "getup": 300, "down": 150}
+ESTOP_SSH_OPS = ("ready", "start", "getup")   # an op in flight that E-STOP cancels (and backs with fcctl estop)
+ESTOP_SSH_TIMEOUT_S = 120   # fcctl estop: latch + kill < 1 s, bridge <= 3 s, then stop (homing) or 3 rosq runs
 CAM_URL_RE = re.compile(r"https?://[A-Za-z0-9_.\-]+(:\d{1,5})?(/[A-Za-z0-9_./\-]*)?")
 STEP_PRE_S = 0.7                                   # step: still before the command (start pose)
 DEADMAN_PRE_S = 0.5
@@ -877,6 +889,8 @@ class App:
         self.teleop: dict[str, tuple] = {}
         self.events: deque = deque(maxlen=60)
         self.ops: dict[str, dict] = {}
+        self._op_procs: dict[str, object] = {}   # rid -> Popen of its running streamed op (ready/getup/down): E-STOP kills it
+        self._estop_ssh: dict[str, dict] = {}    # rid -> the fcctl estop over ssh in flight / last ({running, t, msg})
         self.robot_status: dict[str, dict] = {}
         self.score = {"blue": 0, "red": 0}
         self.world: World | None = None
@@ -1115,9 +1129,17 @@ class App:
                 continue
             ack_t, e = now - st["ack_age"], self.estops.get(rid)
             if e is not None:
+                # "estopped" says the latch is set; "legs_off" (newer bridges) says the controller manager confirmed
+                # no leg controller is active. "legs off" is said only on that evidence.
+                lo = (st.get("extra") or {}).get("legs_off")
                 if not e["confirmed"] and ack_t >= e["t"]:
-                    e["confirmed"] = True
-                    self.say(f"E-STOP confirmed by {rid}: legs off, latched until Ready", robot=rid)
+                    e["confirmed"], e["legs_off"] = True, lo
+                    self.say(f"E-STOP confirmed by {rid}: " + ("legs off (controller manager), latched until Ready"
+                             if lo is True else "latched; legs off NOT confirmed yet (bridge retrying)" if lo is False
+                             else "latched until Ready (legs off not reported by this bridge)"), robot=rid)
+                elif e.get("legs_off") is False and lo is True and ack_t >= e["t"]:
+                    e["legs_off"] = True
+                    self.say(f"E-STOP on {rid}: legs off confirmed (controller manager)", robot=rid)
             elif ack_t > self.estop_cleared.get(rid, -math.inf) + 0.5:
                 extra = st.get("extra") or {}
                 bridge = st.get("bridge") if isinstance(st.get("bridge"), dict) else {}
@@ -2534,7 +2556,101 @@ class App:
                 if fell:
                     reason = "fell (marked by the operator)" + (f"; {reason}" if reason else "")
                 self._latch(rid, "operator", confirmed=self.sim is not None, reason=reason, t=t_press)
-        return {"ok": True, "robots": targets, "sent": sent}
+            ssh = self._estop_ssh_plan(targets) if self.sim is None and not self.dry_run_ops else []
+        via = self._estop_ssh_fire(ssh, t_press) if ssh else []
+        return {"ok": True, "robots": targets, "sent": sent, "ssh": via}
+
+    def _estop_ssh_plan(self, targets: list[str]) -> list[tuple[str, str, dict | None]]:
+        """Robots whose E-STOP must also go over ssh (fcctl estop), as (rid, why, op to cancel): no bridge acks (the
+        bridge starts only at the end of Ready, Dec 2 red: ~15 presses did nothing) or a Home / Ready / Get up /
+        start in flight (it would stand the robot after the press). Caller holds the lock."""
+        plan = []
+        for rid in targets:
+            r = self.cfg.get(rid)
+            if r is None or not r.host or not HOST_RE.fullmatch(r.host) or r.host.startswith("-"):
+                continue
+            op = self.ops.get(rid) or {}
+            inflight = op if op.get("running") and op.get("op") in ESTOP_SSH_OPS else None
+            linked = self.link is not None and bool((self._lstat.get(rid) or {}).get("connected"))
+            if inflight is not None or not linked:
+                why = "bridge not up" if not linked else f"{self._op_name(inflight)} in flight"
+                plan.append((rid, why, inflight))
+        return plan
+
+    def _op_name(self, op: dict | None) -> str:
+        o = (op or {}).get("op")
+        return "home" if o == "ready" and (op or {}).get("home") else str(o)
+
+    def _estop_ssh_fire(self, plan: list[tuple[str, str, dict | None]], t_press: float) -> list[str]:
+        """Cancel each in-flight op (kill its local ssh: fast, the stream then ends as failed) and run fcctl estop on
+        the Pi on a side thread: it latches there, kills the remote ready/getup (killing ssh alone does not reliably
+        stop it), and switches the legs off (via the bridge if one runs) or stops a homing stack. The press itself
+        stays a ms-fast call."""
+        fired = []
+        for rid, why, op in plan:
+            cancelled = ""
+            if op is not None:
+                op["cancelled"] = "E-STOP"
+                p = self._op_procs.get(rid)
+                if p is not None:
+                    try:
+                        p.kill()
+                    except (OSError, AttributeError):
+                        pass
+                cancelled = f", {self._op_name(op)} cancelled"
+            cur = self._estop_ssh.get(rid)
+            if cur is not None and cur.get("running"):
+                self.say(f"E-STOP {rid}: {why}{cancelled}; fcctl estop over ssh already running", robot=rid)
+                continue
+            self._estop_ssh[rid] = {"running": True, "t": t_press, "why": why, "msg": None}
+            with self.lock:
+                e = self.estops.get(rid)
+                if e is not None:
+                    e["ssh_sending"] = True
+            self.say(f"E-STOP {rid}: {why}, sending fcctl estop over ssh{cancelled}", robot=rid)
+            threading.Thread(target=self._estop_ssh_run, args=(rid, why, cancelled, t_press), daemon=True,
+                             name=f"fc-estop-ssh-{rid}").start()
+            fired.append(rid)
+        return fired
+
+    def _estop_ssh_run(self, rid: str, why: str, cancelled: str, t_press: float) -> None:
+        state = self._estop_ssh[rid]
+        res, rc = None, None
+        try:
+            cmd = self._ssh_via(rid, ["ssh", *SSH_OPTS, "--", self.cfg[rid].host, "bash ~/fc-v1/robot/fcctl.sh estop"])
+            p = subprocess.run(cmd, capture_output=True, text=True, timeout=ESTOP_SSH_TIMEOUT_S, cwd=FINAL_PROJECT)
+            rc = p.returncode
+            for line in reversed(p.stdout.strip().splitlines()):
+                try:
+                    obj = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(obj, dict):
+                    res = obj
+                    break
+        except subprocess.TimeoutExpired:
+            rc = "timeout"
+        except OSError as e:
+            rc = f"error {e}"
+        ok = bool(res and res.get("ok") is True)
+        legs = str((res or {}).get("legs") or "")
+        msg = (str(res.get("msg") or "") if res else f"no answer (rc {rc})")
+        with self.lock:
+            state.update(running=False, ok=ok, msg=msg, rc=rc, t_end=time.monotonic())
+            e = self.estops.get(rid)
+            if e is not None and e["t"] >= t_press:   # the latch of this press (or a later press), not cleared since
+                e["ssh"], e["ssh_sending"] = {"ok": ok, "msg": msg}, False
+                if ok:
+                    e["confirmed"] = True
+                    if legs.startswith(("off", "limp")):
+                        e["legs_off"] = True
+            if ok:
+                self.say(f"E-STOP {rid}: {why}, sent over ssh: {legs or 'no stack'}{cancelled} ({msg})", robot=rid, ssh=res)
+            else:
+                self.say(f"E-STOP {rid} over ssh NOT CONFIRMED ({msg}): press E-STOP again; else lift and tilt it, or "
+                         "its power switch", robot=rid, ssh=res)
+        if not (self.ops.get(rid) or {}).get("running"):
+            self._refresh_status(rid)       # the card shows the robot's state after the stop
 
     def _estop_clear_sim(self, robot) -> dict:
         """Sim only: stands in for the Ready that re-arms a real robot. Caller holds the lock."""
@@ -2819,6 +2935,11 @@ class App:
         each line shows as it arrives; the newest JSON object is state["progress"]."""
         state["progress"] = {}
         cmd = self._ssh_via(rid, cmd, state)
+        if state.get("cancelled"):     # E-STOP pressed before the ssh even started
+            state.update(rc=-1, running=False, t_end=time.monotonic(),
+                         progress={"ok": False, "error": f"cancelled by {state['cancelled']} before it started"})
+            self.say(f"robot {rid}: {state['op']} cancelled by {state['cancelled']}")
+            return
         try:
             p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
                                  cwd=FINAL_PROJECT)
@@ -2826,6 +2947,12 @@ class App:
             state.update(out=str(e), rc=-1, running=False, progress={"ok": False, "error": str(e)})
             self.say(f"robot {rid}: {state['op']} -> {e}")
             return
+        self._op_procs[rid] = p
+        if state.get("cancelled"):     # E-STOP landed between the check and the Popen
+            try:
+                p.kill()
+            except (OSError, AttributeError):
+                pass
         try:
             self._stream_body(rid, state, p, timeout)
         except Exception as e:  # noqa: BLE001 - a bad line / reader error must not leave the op "running" forever
@@ -2838,6 +2965,8 @@ class App:
                          progress={**(state.get("progress") or {}), "ok": False, "error": err})
             self.say(f"robot {rid}: {state['op']} -> {err}")
         finally:
+            if self._op_procs.get(rid) is p:
+                self._op_procs.pop(rid, None)
             state.setdefault("t_end", time.monotonic())
             state["running"] = False
 
@@ -2863,7 +2992,12 @@ class App:
             state["rc"] = p.wait()
         finally:
             timer.cancel()
-        if timed_out:
+        if state.get("cancelled"):
+            state["progress"] = {**state["progress"], "ok": False,
+                                 "error": f"cancelled by {state['cancelled']} (fcctl estop stops it on the Pi)"}
+            if state["rc"] == 0:
+                state["rc"] = -1      # finished as the press landed: still not a success that may clear a latch
+        elif timed_out:
             state["progress"] = {**state["progress"], "ok": False, "error": f"timeout after {timeout:.0f} s"}
         elif state["rc"] != 0 and not state["progress"].get("error"):
             state["progress"] = {**state["progress"], "ok": False, "error": f"exit {state['rc']}"}

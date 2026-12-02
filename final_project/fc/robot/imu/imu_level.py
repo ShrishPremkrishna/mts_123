@@ -207,7 +207,10 @@ def capture(seconds, topic):
                     m.angular_velocity.x, m.angular_velocity.y, m.angular_velocity.z))
 
     node.create_subscription(Imu, topic, cb, qos_profile_sensor_data)
-    end = time.monotonic() + seconds + 2.0     # + discovery
+    # + discovery: a fresh process may wait several seconds for its first sample on a busy Pi (was 2 s, which
+    # refused Ready / Get up with "no IMU reading" on a healthy IMU; Dec 2 timeout audit risk 3). Callers' outer
+    # timeouts (fcctl upright_check 25 s, imu_rest_check 30 s) cover seconds + 8 + Python/rclpy start.
+    end = time.monotonic() + seconds + 8.0
     t_first = None
     while time.monotonic() < end:
         rclpy.spin_once(node, timeout_sec=0.1)

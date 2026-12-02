@@ -53,6 +53,12 @@ Behaviour:
   zero (ack `hold: "parked"`) but keeps admitting packets, so a link E-STOP and the fallen cutoff still do
   the R3 action while the robot is lowered (`--legs` includes the lie-down controller). One-way: fcctl stops
   the bridge after the lowering. Logged as "[bridge] PARKED pid=<pid>" (fcctl waits for that line).
+- SIGUSR2 (`fcctl.sh estop`, the operator E-STOP over ssh): latches (reason operator_ssh) and does the R3 action
+  with the bridge's warm clients, like an e-stop packet. Logged "[bridge] SSH E-STOP pid=<pid>", then
+  "[bridge] R3 confirmed". fcctl signals only a bridge that logged "signals pid=<pid>: ... USR2 e-stop".
+- The R3 deactivation is sent only once the switch service is discovered (until then /emergency_stop is
+  republished every R3_ESTOP_REPUB_S; no try is spent); acks carry "legs_off" while latched: true only once the
+  controller manager shows no leg controller active ("estopped" alone says only that the latch is set).
 
 Everything except `main()` is ROS-free so it can be unit tested on the laptop
 (tests/test_drive_bridge.py). fc/link.py imports the signing helpers from here.
@@ -92,7 +98,10 @@ EMERGENCY_S = 2.0      # direct zero on /cmd_vel for this long after the mux is 
 FALLEN_TILT_DEG = 45.0  # SPEC v1.1 fallen_tilt_deg
 FALLEN_HOLD_S = 0.5     # tilt must stay above the limit this long (a kick or bump is shorter)
 R3_RETRY_S = 1.0        # resend the deactivation if the legs are not confirmed inactive after this
-R3_MAX_TRIES = 3
+# Sends only once the switch service is discovered (a try sent into the void used to count: a bridge started a
+# few s before the stop sent all 3 nowhere, Dec 2 timeout audit risk 1); 30 tries = 30 s of resends after that.
+R3_MAX_TRIES = 30
+R3_ESTOP_REPUB_S = 1.0  # /emergency_stop again this often while the switch service is not discovered yet
 IMU_LIE_CAUSES = ("tilt", "frozen", "stale", "stall_long")
 # A SHORT driver-reported BNO stall (ImuHealth stall_ms set, level "warn", <= imu stall_long_ms = 1 s) only
 # holds zero (cause "stall"): the walker keeps standing on the held orientation and the hold releases
@@ -325,9 +334,11 @@ class BridgeCore:
 
     def make_ack(self, seq: int, profile: str, imu: dict | None, bridge: dict,
                  hold: str | None = None, imu_hold: bool = False, mux_ok: bool | None = None,
-                 imu_lie: dict | None = None, gz: dict | None = None) -> bytes:
+                 imu_lie: dict | None = None, gz: dict | None = None, legs_off: bool | None = None) -> bytes:
         """Signed reply for an accepted packet. hold: why commands are being replaced by zero.
-        gz: YawRate.ack() (added only when given, so older laptops and tests see the same ack)."""
+        gz: YawRate.ack() (added only when given, so older laptops and tests see the same ack).
+        legs_off (given while latched): the controller manager confirmed no leg controller is active. "estopped"
+        only says the latch is set; the app says "legs off" only on legs_off."""
         msg = {"v": VERSION, "robot": self.robot_id, "sid": self.sid, "ack": seq, "ok": True,
                "profile": profile, "imu": imu, "bridge": bridge,
                "hold": "estopped" if self.estopped else "parked" if self.parked else hold,
@@ -335,6 +346,8 @@ class BridgeCore:
                "estopped": self.estopped}
         if gz is not None:
             msg["gz"] = gz
+        if legs_off is not None:
+            msg["legs_off"] = bool(legs_off)
         return sign(self.key, msg)
 
     def tick(self, now: float, hold: bool = False) -> tuple[float, float, float] | None:
@@ -895,8 +908,10 @@ def main(argv=None) -> int:
     running = threading.Event()
     running.set()
     park_req = threading.Event()    # set by SIGUSR1 (fcctl down/stop); applied by the main loop
+    estop_req = threading.Event()   # set by SIGUSR2 (fcctl estop: the operator E-STOP over ssh); main loop
     import signal
     signal.signal(signal.SIGUSR1, lambda *_: park_req.set())
+    signal.signal(signal.SIGUSR2, lambda *_: estop_req.set())
 
     health = None
     health_cls = load_imu_health() if args.imu_topic else None
@@ -1026,7 +1041,7 @@ def main(argv=None) -> int:
                                       imu_hold=bool(imu_guard and imu_guard.hold),
                                       mux_ok=None if mux is None else mux.why is None,
                                       imu_lie=None if imu_lie is None else imu_lie.status(),
-                                      gz=yaw_rate.ack(now, state["imu"])) if ok else None
+                                      gz=yaw_rate.ack(now, state["imu"]), legs_off=legs_off_now()) if ok else None
             if reply is not None:  # never answer unauthenticated or replayed packets
                 try:
                     sock.sendto(reply, addr)
@@ -1057,6 +1072,8 @@ def main(argv=None) -> int:
           f"latch {args.latch_file or 'off'}{' LATCHED (' + str(core.estop_reason) + ')' if core.estopped else ''}"
           f"{' (reset)' if args.reset_replay else ''} newest_t {core.replay_state()['newest_t']}, "
           f"domain {os.environ.get('ROS_DOMAIN_ID', '0')}", flush=True)
+    # fcctl estop sends SIGUSR2 only to a bridge that printed this line (an older bridge would die of it)
+    print(f"[bridge] signals pid={os.getpid()}: USR1 park, USR2 e-stop", flush=True)
     def on_switch_done(fut):
         res = fut.result() if fut.done() and not fut.cancelled() and fut.exception() is None else None
         with r3_lock:
@@ -1076,6 +1093,14 @@ def main(argv=None) -> int:
         if confirmed:
             print("[bridge] R3 confirmed: no leg controller active; latency " + json.dumps(r3.latency_ms()), flush=True)
             save_latch()
+
+    def legs_off_now():
+        """For the acks while latched: the R3 action was confirmed, or the latest controller list shows no leg
+        controller active (a bridge started latched never fires R3). None while not latched."""
+        if not core.estopped:
+            return None
+        states = ctl["states"]
+        return bool(r3.confirmed or (states is not None and not any(states.get(c) == "active" for c in legs)))
 
     def on_lie_switch_done(fut):
         res = fut.result() if fut.done() and not fut.cancelled() and fut.exception() is None else None
@@ -1126,6 +1151,7 @@ def main(argv=None) -> int:
     rate = RateLoop(args.rate, time.monotonic())
     ctl_loop = RateLoop(2.0, time.monotonic())        # cached controller states for a fast R3 request
     r3_loop = RateLoop(20.0, time.monotonic())        # while an R3 action awaits confirmation
+    r3_wait = {"t": -math.inf}                        # last /emergency_stop republish while undiscovered
     latch_saved = False
     guard_loop = RateLoop(20.0, time.monotonic())
     graph_loop = RateLoop(5.0, time.monotonic())
@@ -1142,9 +1168,24 @@ def main(argv=None) -> int:
                 if first:
                     print(f"[bridge] PARKED pid={os.getpid()}: zero only; link E-STOP and fallen cutoff stay armed",
                           flush=True)
+            if estop_req.is_set():   # fcctl estop (SIGUSR2): the operator E-STOP over ssh, warm clients
+                estop_req.clear()
+                with lock:
+                    core.trip("operator_ssh")
+                print(f"[bridge] SSH E-STOP pid={os.getpid()} ({core.estop_reason}): legs off", flush=True)
+                lie_r3(now, "operator E-STOP over ssh during the lie-down")
+                r3_fire(now)        # no-op if an R3 action is already running (or done)
+                if r3.confirmed:
+                    print("[bridge] R3 confirmed: already (no leg controller active)", flush=True)
             if r3.active:
                 if r3.due(now):
-                    r3_send(now)
+                    if switch_cli.service_is_ready():
+                        r3_send(now)
+                    elif now - r3_wait["t"] >= R3_ESTOP_REPUB_S:   # not discovered yet: no try spent on the void
+                        r3_wait["t"] = now
+                        estop_pub.publish(Empty())
+                        print("[bridge] R3 waiting for the switch_controller service (/emergency_stop republished)",
+                              flush=True)
                 if not latch_saved:
                     save_latch()
                     latch_saved = True

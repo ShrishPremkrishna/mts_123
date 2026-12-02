@@ -147,7 +147,9 @@ def warm(snd, mgr, bridge_log):
     """Bridge up, graph discovered (it has polled list_controllers), driving at 0.2 m/s."""
     assert wait(lambda: (snd.send(0.2), snd.ack())[1] is not None, 15), open(bridge_log).read()
     n = len(mgr.twists)
-    assert wait(lambda: len(mgr.twists) > n + 5, 5)
+    # keep commanding while the manager's subscriber discovers the bridge's publisher: one packet lives only its
+    # 0.25 s ttl, and discovery under load can take longer (that was this harness's flake, not the bridge's)
+    assert wait(lambda: (snd.send(0.2), snd.ack(), len(mgr.twists) > n + 5)[2], 10)
     time.sleep(1.5)                                   # >= 2 list_controllers polls at 2 Hz
 
 
@@ -266,6 +268,36 @@ def test_park_keeps_the_link_estop_armed_during_the_lie_down(mgr, env):
         assert wait(lambda: mgr.states["neural_controller_liedown"] == "inactive", 1.0)
         assert wait(lambda: os.path.exists(env / "estop.json"), 2.0)    # what fcctl's lowering wait polls
         assert json.load(open(env / "estop.json"))["reason"] == "link"
+    finally:
+        p.terminate()
+        p.wait(timeout=10)
+        if os.path.exists(env / "estop.json"):
+            os.remove(env / "estop.json")
+
+
+def test_sigusr2_is_the_operator_estop_over_ssh(mgr, env):
+    """fcctl estop signals a running bridge (SIGUSR2): it latches (operator_ssh), does the R3 action with its warm
+    clients, logs "R3 confirmed", and its acks then carry legs_off true."""
+    import signal
+    mgr.states["neural_controller_default"] = "active"
+    p = start_bridge(env, 19896)
+    log = env / "bridge-19896.log"
+    try:
+        snd = Sender(19896)
+        warm(snd, mgr, log)
+        assert "signals pid=%d: USR1 park, USR2 e-stop" % p.pid in open(log).read()
+        snd.send(vx=0.2)
+        assert "legs_off" not in snd.ack()                              # not latched: no legs_off field
+        n_sw = len(mgr.switches)
+        p.send_signal(signal.SIGUSR2)
+        assert wait(lambda: len(mgr.switches) > n_sw, 2.0), open(log).read()
+        assert "neural_controller_default" in mgr.switches[n_sw][1]
+        assert wait(lambda: "R3 confirmed" in open(log).read(), 3.0), open(log).read()
+        assert "SSH E-STOP pid=%d" % p.pid in open(log).read()
+        assert json.load(open(env / "estop.json"))["reason"] == "operator_ssh"
+        snd.send(vx=0.3)
+        a = snd.ack()
+        assert a["estopped"] is True and a["legs_off"] is True, a
     finally:
         p.terminate()
         p.wait(timeout=10)

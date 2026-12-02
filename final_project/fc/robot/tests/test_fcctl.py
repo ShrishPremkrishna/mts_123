@@ -24,11 +24,24 @@ PROFILE_WALKER=w; PROFILE_LEG_CONTROLLERS="w"
 profile_env() { export ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-0}; }
 rosq() {  # fake graph: FAKE_TOPO=good|bad; walker state in $FC_ROOT/fake_walker; FAKE_SWITCH=refuse = latched gateway
   # FAKE_DEACT=ignore: deactivation answered ok but the walker stays active; FAKE_CTL=down: manager unreachable
-  local f=$FC_ROOT/fake_walker w=inactive
+  # FAKE_CTL_DOWN_N / FAKE_SWITCH_DOWN_N=k: the first k controller lists / walker switches find no manager (a fresh
+  # participant that has not discovered it yet: Dec 2 red). estop = rosq.py estop (/emergency_stop + legs off).
+  local f=$FC_ROOT/fake_walker w=inactive ctl=${FAKE_CTL:-up} c n=0
   [ -f "$f" ] && w=$(cat "$f")
-  if [ "${FAKE_CTL:-up}" = down ]; then
-    if [ "$1" = switch ]; then echo '{"ok":false,"error":"controller_manager not reachable"}'; else echo '{"mux":{"ok":true,"alive":true,"problems":[]},"controllers":null}'; fi
+  echo "$*" >> "$FC_ROOT/fake_rosq.log"
+  if [ "$1" = controllers ] && [ -n "${FAKE_CTL_DOWN_N:-}" ]; then c=$FC_ROOT/fake_ctl_n
+  elif [ "$1" = switch ] && [ -n "$2" ] && [ -n "${FAKE_SWITCH_DOWN_N:-}" ]; then c=$FC_ROOT/fake_switch_n; fi
+  if [ -n "${c:-}" ]; then
+    [ -f "$c" ] && n=$(cat "$c"); echo $((n + 1)) > "$c"
+    [ "$n" -lt "${FAKE_CTL_DOWN_N:-${FAKE_SWITCH_DOWN_N}}" ] && ctl=down
+  fi
+  if [ "$ctl" = down ]; then
+    if [ "$1" = switch ] || [ "$1" = estop ]; then echo '{"ok":false,"error":"controller_manager not reachable (no answer within 10 s)"}'; else echo '{"mux":{"ok":true,"alive":true,"problems":[]},"controllers":null}'; fi
     return
+  fi
+  if [ "$1" = estop ]; then
+    [ "${FAKE_DEACT:-ok}" = ignore ] || echo inactive > "$f"
+    echo '{"ok":true,"emergency_stop":{"published":4,"subscribers":1},"deactivate":["w"],"controllers":{"w":"'$(cat "$f" 2>/dev/null || echo inactive)'"}}'; return
   fi
   if [ "$1" = switch ] && [ -z "$2" ] && [ "${FAKE_DEACT:-ok}" = ignore ]; then
     echo '{"ok":true,"deactivate":["w"],"controllers":{"w":"'$w'"}}'; return
@@ -86,7 +99,17 @@ def park(*_):  # like drive_bridge.py; FAKE_PARK=ignore: an older bridge that ne
             open(os.path.join(root, c), "w").write("inactive\n")
         latch = sys.argv[sys.argv.index("--latch-file") + 1]
         open(latch, "w").write(json.dumps({"reason": "link", "legs": sys.argv[sys.argv.index("--legs") + 1]}))
+def estop(*_):  # like drive_bridge.py on SIGUSR2 (fcctl estop): latch + R3 with its warm clients, confirmed
+    print("[bridge] SSH E-STOP pid=%d (operator_ssh): legs off" % os.getpid(), flush=True)
+    for c in ("fake_walker", "fake_ld"):
+        open(os.path.join(root, c), "w").write("inactive\n")
+    latch = sys.argv[sys.argv.index("--latch-file") + 1]
+    open(latch, "w").write(json.dumps({"reason": "operator_ssh"}))
+    print("[bridge] R3 confirmed: no leg controller active", flush=True)
 signal.signal(signal.SIGUSR1, park)
+if os.environ.get("FAKE_OLD_BRIDGE") != "1":   # an older bridge has no USR2 handler and never says so
+    signal.signal(signal.SIGUSR2, estop)
+    print("[bridge] signals pid=%d: USR1 park, USR2 e-stop" % os.getpid(), flush=True)
 for _ in range(3000):
     time.sleep(0.1)
 '''
@@ -882,3 +905,145 @@ def test_battery_reads_the_stock_script_on_demand(fc, tmp_path):
     script.write_text('import sys\nprint("Error accessing I2C bus: busy", file=sys.stderr)\nsys.exit(1)\n')
     bad = fc("battery", extra_env={"FC_BATTERY_SCRIPT": str(script)})
     assert bad["ok"] is False and "I2C bus: busy" in bad["error"]
+
+
+# ---------------------------------------------------------------- software stand retry, fcctl.sh estop (Dec 2 red)
+def _ready_bg(fc, *args, extra_env=None):
+    return subprocess.Popen(["bash", str(fc.robot / "fcctl.sh"), "ready", *args],
+                            env={**fc.env, "FC_READY_SETTLE_S": "0", **(extra_env or {})},
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+
+
+def _read_until(p, phase):
+    seen = []
+    for line in p.stdout:
+        seen.append(json.loads(line))
+        if seen[-1]["phase"] in (phase, "error"):
+            break
+    return seen
+
+
+def _stand_switches(fc):
+    return sum(l.startswith("switch w") for l in (fc.root / "fake_rosq.log").read_text().splitlines())
+
+
+def test_ready_retries_the_software_stand_while_the_manager_is_not_discovered(fc):
+    """Dec 2 red 02:39: a fresh rosq participant did not discover the controller manager in time, the stand was
+    'not accepted' once and ready then only polled for a gamepad X that is not on the floor. Now it retries the
+    switch itself, says why in each progress line, and the gamepad is only a side note."""
+    assert fc("start", "fake", "--confirm")["ok"]
+    rc, out = fc.lines("ready", "--confirm", extra_env={"FAKE_SWITCH_DOWN_N": "4", "FC_READY_STAND_RETRY_S": "0.2"})
+    assert rc == 0, out
+    assert phases(out) == ["begin", "homed", "standing_up", "standing_up", "standing_up", "waiting_operator",
+                           "waiting_operator", "standing", "bridge", "ready"], out
+    assert out[3]["msg"].startswith("software stand retry 2/3: controller manager not answering yet"), out[3]
+    assert out[5]["msg"].startswith("software stand retry 4: controller manager not answering yet"), out[5]
+    assert out[5]["msg"].index("retrying every") < out[5]["msg"].index("gamepad")      # the hint is secondary
+    assert out[5]["action"] == "retrying the software stand" and out[5]["tries"] == 3
+    assert "try 5" in out[7]["msg"]
+    assert _stand_switches(fc) == 5                                 # the switch itself is retried, not just polled
+    # the controller list before the stand retries too
+    assert fc("stop")["ok"] and fc("start", "fake", "--confirm")["ok"]
+    rc, out = fc.lines("ready", "--confirm", extra_env={"FAKE_CTL_DOWN_N": "1"})
+    assert rc == 0 and "controller list retry 2/3: controller manager not answering yet" in out[2]["msg"], out
+
+
+def test_ready_stand_timeout_says_what_failed(fc):
+    assert fc("start", "fake", "--confirm")["ok"]
+    rc, out = fc.lines("ready", "--confirm", extra_env={"FAKE_CTL": "down", "FC_READY_STAND_TRIES": "1"})
+    assert rc == 1 and out[-1]["at"] == "stand" and "after 1 tries" in out[-1]["msg"], out       # list never answered
+    rc, out = fc.lines("ready", "--confirm", extra_env={"FAKE_SWITCH_DOWN_N": "99", "FC_READY_OPERATOR_S": "2",
+                                                        "FC_READY_STAND_RETRY_S": "0.3"})
+    assert rc == 4 and out[-1]["at"] == "waiting_operator", out
+    assert "software stand not accepted after" in out[-1]["msg"] and "not answering yet" in out[-1]["msg"], out
+    assert not (fc.root / "fake_walker").exists() and not (fc.root / "run" / "bridge.pid").exists()
+
+
+def test_a_new_latch_during_the_stand_ends_ready(fc):
+    """A link E-STOP / fallen cutoff from a running bridge (or fcctl.sh estop) during the retries: no more switches."""
+    assert fc("start", "fake", "--confirm")["ok"]
+    p = _ready_bg(fc, "--confirm", extra_env={"FAKE_SWITCH": "refuse", "FC_READY_STAND_RETRY_S": "0.3"})
+    assert _read_until(p, "waiting_operator")[-1]["phase"] == "waiting_operator"
+    (fc.root / "run" / "estop.json").write_text('{"reason": "link"}')
+    rest = [json.loads(l) for l in p.stdout]
+    assert p.wait(timeout=30) == 9 and rest[-1]["at"] == "estop", rest
+    assert "E-STOP latched during Ready (link)" in rest[-1]["msg"]
+    assert (fc.root / "run" / "estop.json").exists() and not (fc.root / "fake_walker").exists()
+
+
+def test_estop_with_no_stack_latches_and_is_idempotent(fc):
+    r = fc("estop")
+    assert r["ok"] and r["latch"] == "written" and r["killed"] == [] and r["stack"] == "none", r
+    path = fc.root / "run" / "estop.json"
+    assert json.loads(path.read_text())["reason"] == "operator_ssh" and path.stat().st_mode & 0o777 == 0o600
+    r = fc("estop")
+    assert r["ok"] and r["latch"] == "kept (operator_ssh)", r
+    assert lock_holders(fc.root) == [] and lock_holders(fc.root, "ready.lock") == []
+    rc, out = fc.lines("ready", "fake")                                  # the latch needs a confirmed Ready
+    assert rc == 3 and out[-1]["phase"] == "needs_confirm" and "operator_ssh" in out[-1]["msg"], out
+
+
+def test_estop_during_a_stuck_stand_kills_ready_and_it_never_stands(fc):
+    """The Dec 2 red case: Ready stuck in the software stand, no bridge, E-STOP pressed. The ready must die (a later
+    successful switch would stand the robot), the latch must be on the Pi and the legs confirmed off."""
+    assert fc("start", "fake", "--confirm")["ok"]
+    p = _ready_bg(fc, "--confirm", extra_env={"FAKE_SWITCH": "refuse", "FC_READY_STAND_RETRY_S": "0.3"})
+    assert _read_until(p, "waiting_operator")[-1]["phase"] == "waiting_operator"
+    t0 = time.monotonic()
+    r = fc("estop")
+    assert r["ok"] and len(r["killed"]) >= 1 and r["legs"].startswith("off (confirmed") and r["bridge"] == "none", r
+    assert r["stack"] == "kept" and "ready/getup cancelled" in r["msg"] and time.monotonic() - t0 < 10, r
+    assert p.wait(timeout=5) == -9                                    # the ready itself was killed
+    assert lock_holders(fc.root, "ready.lock") == []
+    assert json.loads((fc.root / "run" / "estop.json").read_text())["reason"] == "operator_ssh"
+    n = _stand_switches(fc)
+    time.sleep(1.5)                                                   # nothing left that could still stand it
+    assert _stand_switches(fc) == n and (fc.root / "fake_walker").read_text().strip() == "inactive"
+    st = fc("status")
+    assert st["estopped"] and st["phase"] == "homed" and not st["bridge"]["alive"], st
+    rc, out = fc.lines("ready", "--confirm")                          # the operator re-arms: stands normally
+    assert rc == 0 and phases(out) == ["begin", "rearmed", "homed", "standing_up", "standing", "bridge", "ready"], out
+
+
+def test_estop_during_homing_stops_the_start(fc):
+    p = _ready_bg(fc, "fake", "--confirm", extra_env={"FAKE_HOME_S": "30"})
+    deadline = time.time() + 10
+    while not (fc.root / "run" / "launch.pid").exists() and time.time() < deadline:
+        time.sleep(0.1)
+    t0 = time.monotonic()
+    r = fc("estop")
+    assert r["ok"] and r["stack"] == "stopped during homing" and r["legs"] == "limp (stack stopped)", r
+    assert len(r["killed"]) >= 1 and time.monotonic() - t0 < 20
+    assert p.wait(timeout=5) == -9
+    st = fc("status")
+    assert st["phase"] == "off" and st["estopped"] and not st["starting"], st
+    assert not (fc.root / "run" / "starter.pid").exists() and not (fc.root / "run" / "launch.pid").exists()
+
+
+def test_estop_with_the_bridge_up_signals_it_and_the_bridge_switches_the_legs_off(fc):
+    """The first effect goes through the live bridge (warm ROS clients, no new process): SIGUSR2."""
+    assert fc.lines("ready", "fake", "--confirm", "--stand-now")[0] == 0
+    assert (fc.root / "fake_walker").read_text().strip() == "active"
+    (fc.root / "fake_rosq.log").write_text("")
+    r = fc("estop")
+    assert r["ok"] and r["bridge"] == "signalled (latched, R3 action)" and r["killed"] == [], r
+    assert r["legs"] == "off (confirmed by the bridge: no leg controller active)", r
+    assert "estop" not in (fc.root / "fake_rosq.log").read_text()       # no new ROS process was needed
+    assert (fc.root / "fake_walker").read_text().strip() == "inactive" and (fc.root / "run" / "estop.json").exists()
+    assert fc("estop")["ok"]                                          # again: idempotent
+    rc, out = fc.lines("getup")                                       # Get up re-arms after an operator E-STOP
+    assert rc == 0 and phases(out)[1] == "rearmed" and phases(out)[-1] == "ready", out
+
+
+def test_estop_with_an_older_bridge_parks_it_and_uses_rosq(fc):
+    """A bridge that never advertised USR2 (older code still running) would die of the signal: park + rosq."""
+    assert fc.lines("ready", "fake", "--confirm", "--stand-now", extra_env={"FAKE_OLD_BRIDGE": "1"})[0] == 0
+    r = fc("estop")
+    assert r["ok"] and r["bridge"].startswith("parked (older bridge") and r["legs"].startswith("off (confirmed:"), r
+    assert (fc.root / "fake_walker").read_text().strip() == "inactive" and fc("status")["bridge"]["alive"]
+
+
+def test_estop_reports_legs_not_confirmed(fc):
+    assert fc.lines("ready", "fake", "--confirm", "--stand-now", extra_env={"FAKE_OLD_BRIDGE": "1"})[0] == 0
+    r = fc("estop", extra_env={"FAKE_DEACT": "ignore"})
+    assert r["ok"] is False and r["legs"].startswith("NOT confirmed off") and (fc.root / "run" / "estop.json").exists(), r

@@ -249,6 +249,15 @@ def _rs(phase, op=None, latch=None, age=1.0, linked=False, host="mts", now=100.0
     return robot_state("camera", host, False, phase, age, op, latch, linked, rid="blue", now=now)
 
 
+def test_a_missed_controller_answer_is_check_again_never_stop_stack():
+    """fcctl status phase "unknown" (stack up, one controller list unanswered: DDS discovery) is not a fault: the card
+    says check again and offers no Stop stack (a re-home). With a latch it stays DOWN (Get up)."""
+    st = _rs("unknown")
+    assert st["state"] == "UNKNOWN" and st["primary"]["label"] == "Check again" and "CHECK AGAIN" in st["say"]
+    assert not st["more"] and "STOP STACK" not in st["say"]
+    assert _rs("unknown", latch={"by": "robot", "reason": "fallen"})["state"] == "DOWN"
+
+
 def test_robot_state_table_one_primary_per_state_and_home_only_when_off():
     """THE card state: (phase, age, latch, link, op) -> state + the one primary action. Home is the primary only in
     OFF; Ready never homes; a latch is DOWN (Get up) unless the stack is off; unknown is Check, never Home."""

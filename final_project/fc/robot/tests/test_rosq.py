@@ -69,3 +69,14 @@ def test_mux_process_running(tmp_path):
     (tmp_path / "11" / "cmdline").write_bytes(b"/opt/ros/jazzy/bin/ros2\0run\0cmd_vel_mux\0cmd_vel_mux_node\0")
     assert rosq.mux_process_running(str(tmp_path)) is False   # the `ros2 run` wrapper is not the node
     assert rosq.mux_process_running(str(tmp_path / "nope")) is None
+
+
+def test_service_waits_fit_under_the_outer_timeout():
+    """Dec 2 red: 3 s was too short for a fresh participant to find the controller manager. Each wait now gets
+    WAIT_S (10 s default) but every wait in one run ends by TOTAL_S, under fcctl's `timeout 30`."""
+    assert rosq.WAIT_S == 10.0 and rosq.TOTAL_S + 5 <= 30
+    assert rosq.budget(10.0, 0.0, 0.0) == 10.0
+    assert rosq.budget(10.0, 0.0, 18.0) == 4.0                    # what is left of the run's total
+    assert rosq.budget(10.0, 0.0, 30.0) == 0.2                    # past it: a last short look, never negative
+    assert rosq.env_seconds("X", 10.0, {"X": "4"}) == 4.0
+    assert rosq.env_seconds("X", 10.0, {"X": "nope"}) == 10.0 and rosq.env_seconds("X", 10.0, {"X": "0"}) == 10.0

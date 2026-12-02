@@ -8,9 +8,10 @@ Phases (in power-on order):
   homed     READY: homed, controllers loaded, mux ok, no leg controller active (lying / limp / on the stand)
   standing  a leg controller is active, bridge not running
   ready     a leg controller is active, bridge running, mux ok: the laptop can drive it
-  fault     anything that needs a person: start failed, stack died, foreign stack, mux wrong,
-            controller manager unreachable
-Light: off -> grey, starting/homed/standing -> amber, ready -> green, fault -> red.
+  unknown   the stack is up but this check's controller list got no answer: one missed DDS discovery by a fresh
+            process is not a fault (it read "FAULT: SUPPORT IT, THEN STOP STACK" = a re-home); check again
+  fault     anything that needs a person: start failed, stack died, foreign stack, mux wrong
+Light: off -> grey, starting/homed/standing/unknown -> amber, ready -> green, fault -> red.
 
 What it cannot see: the stock neural controller's own fall/e-stop flag. After a fall or R3 inside an
 active controller the robot is limp while list_controllers still says "active" (R3 also deactivates,
@@ -20,7 +21,7 @@ import json
 import sys
 
 LIGHT = {"off": "grey", "starting": "amber", "homed": "amber", "standing": "amber",
-         "ready": "green", "fault": "red"}
+         "ready": "green", "fault": "red", "unknown": "amber"}
 
 
 def legs(controllers, walker, leg_controllers):
@@ -55,7 +56,7 @@ def phase(st):
     ros = st.get("ros") or {}
     ctl = legs(ros.get("controllers"), st.get("walker") or "", st.get("leg_controllers") or [])
     if not ctl["reachable"]:
-        return out("fault", "controller manager not answering")
+        return out("unknown", "controller manager did not answer this check (DDS discovery?): check again")
     mux = ros.get("mux") or {}
     if mux.get("ok") is False:
         return out("fault", "velocity topology: " + "; ".join(mux.get("problems") or ["mux not ok"]))

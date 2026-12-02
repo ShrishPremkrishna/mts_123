@@ -21,6 +21,11 @@
 #                               fallen cutoff / R3; otherwise a damped drop like R3), bridge stop, confirm no
 #                               leg controller active, stop the stack; JSON lines. Not confirmed: abort,
 #                               stack left running, exit 1 (--force = UNSAFE: stops a possibly standing robot)
+#   estop                       operator E-STOP that needs no bridge and no gamepad (the app runs it over ssh when
+#                               no bridge acks or a Home/Ready/Get up is in flight): latch run/estop.json, kill a
+#                               running ready/getup; a running bridge -> SIGUSR2 (its R3 action); homing -> stop
+#                               the stack (legs limp); else rosq: /emergency_stop + leg controllers off, confirmed
+#                               (= the link E-STOP). No lock, idempotent, one JSON line
 #   boot                        run by fc-boot.service at power-on (boot/README.md); never by hand
 #   start <profile> --confirm [STACK OPTIONS]
 #                               start a robot stack (HOMES THE LEGS: robot on the stand)
@@ -59,7 +64,7 @@
 #                               the gamepad X / R3 do the same)
 # Profiles: profiles/<name>.sh (*_hh0 = alias: same stack with --heading-hold off). State: ~/fc-v1/run/ (pidfiles, active,
 # estop.json latch), runs: ~/fc-v1/runs/ (stack.json = the start's options/overlay record).
-# Never touches systemd units. Never SIGKILLs a robot stack.
+# Never touches systemd units. Never SIGKILLs a robot stack (estop SIGKILLs only a ready/getup command tree).
 set -uo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -268,8 +273,9 @@ unlock() { exec 9>&-; }
 
 # ---------------------------------------------------------------- ROS queries (rclpy, no daemon)
 # rosq probe [CMD_TOPIC] | rosq controllers | rosq switch "<activate...>" "<deactivate...>" -> one compact JSON line.
-# probe waits until the DDS graph settles (2-8 s; a fixed 1.5 s spin missed the mux, see rosq.py).
-rosq() { timeout 25 python3 "$HERE/rosq.py" "$@"; }
+# probe waits until the DDS graph settles (2-8 s; a fixed 1.5 s spin missed the mux, see rosq.py); each service
+# wait has a 10 s discovery budget (FC_ROSQ_WAIT_S; was 3 s, too short right after a stack start).
+rosq() { timeout 30 python3 "$HERE/rosq.py" "$@"; }
 
 # _legs_down JSON : the controller manager answered and no leg controller is active (robot limp/lying).
 _legs_down() { local st; st=$(_legs "$1"); [[ "$st" == *'"reachable":true'* && "$st" == *'"active_legs":[]'* ]]; }
@@ -307,12 +313,17 @@ fc_gentle_down() {
   ctl=$(_stack_field "$run/stack.json" liedown | python3 -c 'import json,sys
 try: d=json.loads(sys.stdin.read() or "null"); print("%s %s" % (d["controller"], d["init_s"]))
 except Exception: print("")')
-  q=$(rosq controllers 2>> "$FC_LOGS/ready.log")
+  local i
+  for i in 1 2 3; do   # a missed discovery must not turn the lowering into a drop ("not loaded")
+    q=$(rosq controllers 2>> "$FC_LOGS/ready.log")
+    [[ "$q" == *'"controllers":{'* ]] && break
+  done
   if [ -z "$ctl" ] || [ -z "${PROFILE_LIEDOWN:-}" ]; then
     _legs_down "$q" && { GENTLE_WHY="no leg controller active"; return 2; }
     GENTLE_WHY="no lie-down controller in this run (FC_LIEDOWN=0 or an older start)"; return 1
   fi
   read -r ctl init <<< "$ctl"
+  [[ "$q" == *'"controllers":{'* ]] || { GENTLE_WHY="controller manager not answering after 3 tries"; return 1; }
   st=$(python3 -c 'import json,sys
 try: c=json.loads(sys.argv[1]).get("controllers") or {}
 except Exception: c={}
@@ -814,7 +825,7 @@ _wait_start() {
 # "ok": true/false against FC_READY_IMU_MAX_DEG (default 6 = ImuHealth warn); "ok": null = no samples.
 # Profiles (and the tests' fake profile) may override it.
 imu_rest_check() {
-  FC_IMU_TOPIC=$PROFILE_IMU_TOPIC timeout 20 python3 "$HERE/imu/imu_level.py" check --seconds 2 \
+  FC_IMU_TOPIC=$PROFILE_IMU_TOPIC timeout 30 python3 "$HERE/imu/imu_level.py" check --seconds 2 \
     --max-deg "${FC_READY_IMU_MAX_DEG:-6}"
 }
 
@@ -822,7 +833,7 @@ imu_rest_check() {
 # the same quaternion tilt the bridge's fallen cutoff and ImuHealth use). Needs the stack (the IMU broadcaster),
 # not the legs or the bridge. "ok": null = no samples. Profiles (and the tests' fake profile) may override it.
 upright_check() {
-  FC_IMU_TOPIC=$PROFILE_IMU_TOPIC timeout 15 python3 "$HERE/imu/imu_level.py" check --seconds 1 \
+  FC_IMU_TOPIC=$PROFILE_IMU_TOPIC timeout 25 python3 "$HERE/imu/imu_level.py" check --seconds 1 \
     --max-deg "${FC_UPRIGHT_MAX_DEG:-25}"
 }
 
@@ -847,9 +858,27 @@ _upright_gate() {
     fc_log "tilt gate: no IMU verdict (${u:-no output}); --skip-imu-check: operator vouches the robot is upright"
     return 0
   fi
-  emit error false "cannot confirm the robot is upright: no IMU reading ($(_json_field "$u" error)). Check the IMU (fcctl.sh status); Ready --skip-imu-check only after checking it by eye" \
+  emit error false "cannot confirm the robot is upright: no IMU reading yet ($(_json_field "$u" error)); nothing moved. Press again (a fresh process can be slow to get its first sample); if it repeats, check the IMU (fcctl.sh status); Ready --skip-imu-check only after checking it by eye" \
     ",\"at\":\"upright\",\"upright\":null,\"exit\":6,\"done\":true"
   exit 6
+}
+
+# _ready_estop_check : a NEW e-stop latch during ready / getup (step 0 cleared the old one): fcctl.sh estop or a
+# link E-STOP / fallen cutoff from a running bridge. Stop here, send nothing more; the latch stays (exit 9).
+_ready_estop_check() {
+  _estopped || return 0
+  ready_fail estop "E-STOP latched during $([ -n "${GETUP:-}" ] && echo 'Get up' || echo 'Ready') ($(_estop_why)): stopped, nothing more sent; legs off by the E-STOP. Check the robot, then Ready / Get up re-arms" 9
+}
+
+# _stand_why SWITCH_JSON : the stand refusal in words for the progress line
+_stand_why() {
+  local why; why=$(_json_field "$1" error)
+  [ -n "$1" ] || why="controller_manager not reachable (rosq gave no answer)"
+  case "$why" in
+    "") echo "switch refused" ;;
+    *"not reachable"*) echo "controller manager not answering yet ($why)" ;;
+    *) echo "$why" ;;
+  esac
 }
 
 cmd_getup() {
@@ -991,13 +1020,22 @@ print("|".join(f(k) for k in ("speed_cap_effective","back_cap_effective","headin
   # Just started (or a start was in progress): the gate runs before the stand.
   [ -n "$UPRIGHT_DONE" ] || _upright_gate
   # 2. stand: the same SwitchController request the gamepad X sends (activate the walker, deactivate the
-  # other leg controllers, BEST_EFFORT). If the manager refuses it: wait for the gamepad.
+  # other leg controllers, BEST_EFFORT). Not accepted: retry it (FC_READY_STAND_TRIES at once, then every
+  # FC_READY_STAND_RETRY_S until FC_READY_OPERATOR_S). There is no gamepad on the floor (Dec 2): the retry is the
+  # way through a controller manager that a fresh rosq participant has not discovered yet (Dec 2 red, 02:39).
+  # A new e-stop latch (fcctl.sh estop, a link E-STOP) ends it at once: nothing more is sent.
   profile_env
-  local st sw
+  local st sw n=0 tries=${FC_READY_STAND_TRIES:-3}
   # the stand decision reads only the controllers: `rosq controllers` answers in ~1 s; `rosq probe` also waits for
   # the DDS graph to settle (>= 2 s) for a topology this step never reads (step 4 verifies it once the bridge is up)
-  st=$(_legs "$(rosq controllers 2>> "$FC_LOGS/ready.log")")
-  [[ "$st" == *'"reachable":true'* ]] || ready_fail stand "controller manager not answering" 1
+  while :; do
+    _ready_estop_check
+    st=$(_legs "$(rosq controllers 2>> "$FC_LOGS/ready.log")")
+    [[ "$st" == *'"reachable":true'* ]] && break
+    n=$((n + 1))
+    [ "$n" -lt "$tries" ] || ready_fail stand "controller manager not answering after $n tries (fcctl.sh status: is the stack healthy?)" 1
+    emit standing_up true "controller list retry $((n + 1))/$tries: controller manager not answering yet"
+  done
   if [ "$rearmed" = 1 ] && [[ "$st" != *'"active_legs":[]'* ]]; then
     # after an e-stop a leg controller may still read active while limp (its estop flag clears only on activation)
     st=$(_legs "$(rosq switch "" "$PROFILE_LEG_CONTROLLERS" 2>> "$FC_LOGS/ready.log")")
@@ -1012,26 +1050,38 @@ print("|".join(f(k) for k in ("speed_cap_effective","back_cap_effective","headin
       exit 3
     fi
     emit standing_up true "activating $PROFILE_WALKER (software stand: the request the gamepad X sends)"
-    sw=$(rosq switch "$PROFILE_WALKER" "$PROFILE_LEG_CONTROLLERS" 2>> "$FC_LOGS/ready.log")
-    st=$(_legs "$sw")
-    if [[ "$st" != *'"walker_active":true'* ]]; then
-      local why hint=${PROFILE_STAND_HINT:-press X on the gamepad}
-      why=$(_json_field "$sw" error); [ -n "$why" ] || why="switch refused"
-      emit waiting_operator true "software stand not accepted ($why): $hint" ",\"action\":\"$(jesc "$hint")\""
-      local end=$(($(fc_mono) + ${FC_READY_OPERATOR_S:-180})) beat now
-      beat=$(fc_mono)
-      while :; do
+    # Budget (each rosq run ends by its own 22 s, see rosq.py): at least FC_READY_STAND_TRIES tries, retrying for
+    # FC_READY_OPERATOR_S (default 10 s) from the first; then fail with "press Ready again" (ready.lock is free
+    # again, so Lie down works). Worst case ~3 x 25 s when the manager never answers.
+    local why hint=${PROFILE_STAND_HINT:-press X on the gamepad} op_s=${FC_READY_OPERATOR_S:-10}
+    local retry_s=${FC_READY_STAND_RETRY_S:-2} t_stand end now
+    t_stand=$(fc_mono); end=$((t_stand + op_s))
+    n=0
+    while :; do
+      _ready_estop_check          # right before every stand request
+      n=$((n + 1))
+      sw=$(rosq switch "$PROFILE_WALKER" "$PROFILE_LEG_CONTROLLERS" 2>> "$FC_LOGS/ready.log")
+      st=$(_legs "$sw")
+      [[ "$st" == *'"walker_active":true'* ]] && break
+      why=$(_stand_why "$sw")
+      now=$(fc_mono)
+      if [ "$n" -ge "$tries" ] && [ "$now" -ge "$end" ]; then
+        ready_fail waiting_operator "software stand not accepted after $n tries in $((now - t_stand)) s (last: $why): nothing moved, press Ready again (fcctl.sh status if it repeats)" 4
+      fi
+      if [ "$n" -lt "$tries" ]; then
+        emit standing_up true "software stand retry $((n + 1))/$tries: $why"
         sleep 1
-        profile_alive "$run" || ready_fail waiting_operator "stack exited while waiting; fcctl.sh down" 1
-        st=$(_legs "$(rosq controllers 2>> "$FC_LOGS/ready.log")")
-        [[ "$st" == *'"walker_active":true'* ]] && break
-        now=$(fc_mono)
-        [ "$now" -lt "$end" ] || ready_fail waiting_operator "walker not active after ${FC_READY_OPERATOR_S:-180} s: $hint, then run ready again" 4
-        [ $((now - beat)) -ge 10 ] && { emit waiting_operator true "$hint" ",\"action\":\"$(jesc "$hint")\""; beat=$now; }
-      done
-    fi
-    emit standing true "$PROFILE_WALKER active; settling ${FC_READY_SETTLE_S:-3} s (blend to stance, then policy fade-in)"
+      else
+        # the gamepad X stands it too, if one happens to be connected: secondary, never the plan
+        emit waiting_operator true "software stand retry $((n + 1)): $why (retrying every ${retry_s} s for up to $op_s s; $hint also works)" \
+          ",\"action\":\"retrying the software stand\",\"tries\":$n"
+        sleep "$retry_s"
+      fi
+      profile_alive "$run" || ready_fail waiting_operator "stack exited while standing up; fcctl.sh down" 1
+    done
+    emit standing true "$PROFILE_WALKER active${n:+ (software stand, try $n)}; settling ${FC_READY_SETTLE_S:-3} s (blend to stance, then policy fade-in)"
     sleep "${FC_READY_SETTLE_S:-3}"
+    _ready_estop_check
   fi
   # 2b. IMU sanity at rest (rca-20261127-tilt): standing still, the IMU should read near level. A bad accel
   # calibration otherwise surfaces seconds later as a cryptic imu_tilt lie-down. Fails BEFORE the bridge,
@@ -1049,6 +1099,7 @@ print("|".join(f(k) for k in ("speed_cap_effective","back_cap_effective","headin
   if [ "$bridge" = 0 ]; then emit standing true "standing; bridge not started (--no-bridge)" ',"done":true'; exit 0; fi
 
   # 3. bridge
+  _ready_estop_check            # right before the bridge start
   if fc_bridge_parked; then   # left parked (zero only) by an interrupted down/stop: replace it
     bash "$HERE/fcctl.sh" bridge stop > /dev/null 2>> "$FC_LOGS/ready.log" 8>&- || ready_fail bridge "parked bridge did not stop; see ~/fc-v1/logs/bridge.log" 1
   fi
@@ -1060,9 +1111,18 @@ print("|".join(f(k) for k in ("speed_cap_effective","back_cap_effective","headin
     emit bridge true "bridge up" ",\"bridge\":$(_raw_json "$b")"
   fi
 
-  # 4. verify the whole chain once more
-  st=$(_legs "$(rosq probe "$PROFILE_CMD_TOPIC" 2>> "$FC_LOGS/ready.log")")
-  [[ "$st" == *'"walker_active":true'* ]] || ready_fail verify "walker no longer active (R3 / gamepad?)" 1
+  # 4. verify the whole chain once more (a fresh participant: retry a missed discovery, never call it "inactive")
+  for n in 1 2 3; do
+    st=$(_legs "$(rosq probe "$PROFILE_CMD_TOPIC" 2>> "$FC_LOGS/ready.log")")
+    [[ "$st" == *'"reachable":true'* ]] && break
+    [ "$n" = 3 ] || emit verify true "final check retry $((n + 1))/3: controller manager not answering yet"
+  done
+  [[ "$st" == *'"reachable":true'* ]] ||
+    ready_fail verify "final check: controller manager not answering after 3 tries (discovery); the robot may be standing with the bridge up: E-STOP or Lie down, then fcctl.sh status" 1
+  if [[ "$st" != *'"walker_active":true'* ]]; then
+    _estopped && ready_fail estop "E-STOP latched during Ready ($(_estop_why)): legs off; Ready / Get up re-arms" 9
+    ready_fail verify "walker no longer active (the controller manager says so: tilt cutoff, E-STOP or R3?)" 1
+  fi
   if [[ "$st" != *'"mux_ok":true'* ]]; then  # one probe can be a partial DDS view: recheck for up to 15 s
     fc_topology_wait 15 2>> "$FC_LOGS/ready.log" ||
       ready_fail verify "velocity topology not ok: $(rosq probe "$PROFILE_CMD_TOPIC" 2> /dev/null | python3 -c 'import json,sys
@@ -1147,6 +1207,121 @@ cmd_down() {
   local s; s=$(bash "$HERE/fcctl.sh" stop $([ $force = 1 ] && echo --force) 2>> "$FC_LOGS/ready.log" 8>&- | grep '^{' | tail -1)
   if [[ "$s" == *'"ok":true'* ]]; then emit down true "stack stopped" ",\"stop\":$(_raw_json "$s")$ab,\"done\":true"
   else emit down false "stop incomplete: $(_json_field "$s" error) $(_json_field "$s" left_running) still running (fcctl.sh status)" ",\"stop\":$(_raw_json "$s"),\"exit\":1,\"done\":true"; exit 1; fi
+}
+
+# ---------------------------------------------------------------- estop (the operator E-STOP over ssh)
+# The app's E-STOP sends signed UDP to the drive bridge, which starts only at the END of ready. During Home,
+# Ready, a stuck stand or a start nothing listened (Dec 2 red: ~15 presses, nothing happened), and a Ready running
+# at the press went on to stand the robot. The app now also runs `fcctl.sh estop` over ssh when no bridge acks or
+# an op is in flight; by hand it is the stop that needs no gamepad and no bridge.
+#   1. latch run/estop.json (the bridge's latch file: same place, 0600, "reason"); an existing latch is kept.
+#      ready/getup re-arm only with --confirm, as after a link E-STOP.
+#   2. kill a running ready / getup (the ready.lock holder whose command is "fcctl.sh ready|getup", frozen with
+#      SIGSTOP first so it cannot fork more, and its whole process tree: rosq queries, sleeps, the start waiter),
+#      so it can never stand the robot afterwards; re-latch if it had removed the latch meanwhile. A running
+#      `down` (same lock) is left alone: it reads the latch, aborts the lowering and switches the legs off.
+#   3. a running bridge gets SIGUSR2: it latches and does its R3 action with warm ROS clients (no new process, no
+#      discovery), waits up to FC_ESTOP_BRIDGE_S (3) for its "R3 confirmed". A bridge that never advertised USR2
+#      (older code still running) is parked instead (zero only).
+#   4. stack starting / homing (the starter alive): `fcctl.sh stop` (never --force; stop goes ahead before READY)
+#      = motors no longer driven, legs limp on the stand. Stack up and the bridge did not confirm: /emergency_stop
+#      + deactivate every active leg controller (rosq estop = the bridge's R3 action: legs off, damped drop),
+#      confirmed from a fresh list, up to 3 tries. No fcctl stack (or one fcctl did not start): nothing ROS is touched.
+# Never takes the fcctl lock, idempotent, one JSON line; "ok": the latch is set and the legs are confirmed off,
+# or no fcctl stack runs, or the starting stack was stopped.
+_estop_write_latch() {  # atomic 0600, like drive_bridge.py write_latch
+  local tmp=$FC_RUN/estop.json.tmp$$
+  ( umask 077; printf '{"reason":"operator_ssh","by":"fcctl estop","t_wall":%s,"pid":%s,"profile":"%s"}\n' \
+      "$(date +%s)" "$$" "$(active_profile 2>/dev/null || true)" > "$tmp" ) && mv -f "$tmp" "$FC_RUN/estop.json" &&
+    { sync "$FC_RUN/estop.json" 2>/dev/null || true; }
+}
+# _ready_kill : prints the pids of the ready / getup commands it killed (nothing = none was running)
+_ready_kill() {
+  local lock f pid cmd tops=() all=() q i k
+  [ -e "$FC_RUN/ready.lock" ] || return 0
+  lock=$(readlink -f "$FC_RUN/ready.lock")
+  for f in $(find /proc/[0-9]*/fd -maxdepth 1 -lname "$lock" 2> /dev/null); do
+    pid=${f#/proc/}; pid=${pid%%/*}
+    [ "$pid" = "$$" ] && continue
+    cmd=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2> /dev/null)
+    [[ "$cmd" =~ fcctl\.sh\ (ready|getup)(\ |$) ]] && tops+=("$pid")
+  done
+  [ ${#tops[@]} -gt 0 ] || return 0
+  # freeze each process before listing its children (no new fork can slip out), then KILL the whole tree
+  q=("${tops[@]}"); i=0
+  while [ "$i" -lt "${#q[@]}" ]; do
+    kill -STOP "${q[$i]}" 2> /dev/null && all+=("${q[$i]}")
+    for k in $(pgrep -P "${q[$i]}" 2> /dev/null); do q+=("$k"); done
+    i=$((i + 1))
+  done
+  [ ${#all[@]} -eq 0 ] || kill -KILL "${all[@]}" 2> /dev/null
+  echo "${tops[*]}"
+}
+cmd_estop() {
+  [ $# -eq 0 ] || die "usage: estop"
+  local t0 latch=kept killed bridge=none legs=none stack=none ok=true msg prof run q i s
+  t0=$(_now)
+  if _estopped; then latch="kept ($(_estop_why))"; else _estop_write_latch && latch=written || { latch=FAILED; ok=false; }; fi
+  killed=$(_ready_kill)
+  if [ -n "$killed" ]; then
+    fc_log "estop: killed ready/getup (pid $killed)"
+    _estopped || { _estop_write_latch && latch="written (after the cancelled ready)"; }
+  fi
+  local bpid blog=$FC_LOGS/bridge.log size by_bridge=""
+  if bpid=$(fc_pid bridge); then
+    if grep -q "signals pid=$bpid: .*USR2 e-stop" "$blog" 2> /dev/null; then
+      # the live bridge has warm ROS clients: its R3 action is the first effect (no new ROS process, no discovery)
+      size=$(stat -c %s "$blog" 2> /dev/null || echo 0)
+      kill -USR2 "$bpid" 2> /dev/null
+      bridge="signalled (latched, R3 action)"
+      for i in $(seq "$(( ${FC_ESTOP_BRIDGE_S:-3} * 10 ))"); do
+        tail -c +$((size + 1)) "$blog" 2> /dev/null | grep -q "R3 confirmed" && { by_bridge=1; break; }
+        sleep 0.1
+      done
+      tail -c +$((size + 1)) "$blog" 2> /dev/null | grep -q "SSH E-STOP pid=$bpid" || bridge="signalled, no receipt in bridge.log"
+    elif fc_bridge_park; then bridge="parked (older bridge: no USR2 e-stop)"
+    else bridge="running (park not confirmed)"; fi
+  fi
+  prof=$(active_profile || true); run=$(active_run || true)
+  if [ -z "$prof" ] || active_stale || ! _profile_ok "$prof"; then
+    if foreign_stack; then legs="not touched: a robot stack fcctl did not start is running"; ok=false; fi
+  else
+    load_profile "$prof" > /dev/null
+    if fc_alive starter; then
+      # homing / loading: stop the start (stop allows it before READY; short rosq budget, no lie-down to wait for)
+      for i in 1 2 3 4 5; do
+        s=$(FC_ROSQ_WAIT_S=${FC_ESTOP_STOP_ROSQ_S:-2} bash "$HERE/fcctl.sh" stop 2>> "$FC_LOGS/ready.log" 8>&- | grep '^{' | tail -1)
+        [[ "$s" == *"another fcctl command"* ]] || break
+        sleep 0.3
+      done
+      if [[ "$s" == *'"ok":true'* ]]; then stack="stopped during homing"; legs="limp (stack stopped)"
+      else stack="stop incomplete: $(_json_field "$s" error) $(_json_field "$s" left_running)"; legs=unknown; ok=false; fi
+    elif [ -n "$by_bridge" ]; then
+      stack=kept; legs="off (confirmed by the bridge: no leg controller active)"
+    elif profile_alive "$run"; then
+      stack=kept
+      profile_env
+      legs=unknown
+      for i in 1 2 3; do
+        # rosq estop re-lists the controllers after its switch: that fresh list is the confirmation
+        q=$(rosq estop "$PROFILE_LEG_CONTROLLERS" 2>> "$FC_LOGS/ready.log")
+        if _legs_down "$q"; then legs="off (confirmed: no leg controller active)"; break; fi
+        legs="NOT confirmed off: $(_stand_why "$q")"
+        [ -n "$(_json_field "$q" error)" ] || legs="NOT confirmed off: a leg controller still active"
+        sleep 0.5
+      done
+      [[ "$legs" == off* ]] || ok=false
+    fi
+  fi
+  msg="E-STOP over ssh: legs $legs; latch $latch"
+  [ -z "$killed" ] || msg+="; ready/getup cancelled"
+  [ "$stack" = none ] || [ "$stack" = kept ] || msg+="; stack $stack"
+  [ "$bridge" = none ] || msg+="; bridge $bridge"
+  fc_log "$msg"
+  printf '{"ok":%s,"estop":"ssh","latch":"%s","killed":[%s],"bridge":"%s","stack":"%s","legs":"%s","elapsed":%s,"msg":"%s"}\n' \
+    "$ok" "$(jesc "$latch")" "$(echo "$killed" | tr ' ' '\n' | grep . | paste -sd, -)" "$(jesc "$bridge")" \
+    "$(jesc "$stack")" "$(jesc "$legs")" "$(awk -v a="$(_now)" -v b="$t0" 'BEGIN { printf "%.1f", a - b }')" "$(jesc "$msg")"
+  [ "$ok" = true ]
 }
 
 # boot: run by fc-boot.service at power-on (boot/README.md). Settings: ~/fc-v1/boot.env (outside robot/, so
@@ -1253,6 +1428,7 @@ case "${1:-}" in
   ready) shift; cmd_ready "$@" ;;
   getup) shift; cmd_getup "$@" ;;
   down) shift; cmd_down "$@" ;;
+  estop) shift; cmd_estop "$@" ;;
   boot) cmd_boot ;;
   bridge) shift; cmd_bridge "$@" ;;
   cam) shift; cmd_cam "$@" ;;
@@ -1260,5 +1436,5 @@ case "${1:-}" in
   imu-test) shift; cmd_imu_test "$@" ;;
   i2c-recover) shift; cmd_i2c_recover "$@" ;;
   imu-level) shift; cmd_imu_level "$@" ;;
-  *) sed -n '2,56p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,67p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

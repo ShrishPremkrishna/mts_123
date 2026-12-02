@@ -138,8 +138,12 @@ JSON object per line on stdout (logs go to stderr), for example (stack already h
 - Every line: `phase`, `ok`, `elapsed` (s since the command began), `msg` (show it). The **last line has
   `"done":true`**; success = last line `phase == "ready"` (or `standing` with `--no-bridge`) and `ok`.
 - Phases in order: `begin`, `starting` (repeats every 5 s while homing), `homed`, `standing_up`,
-  `waiting_operator` (repeats every 10 s; has `action`, e.g. "press Options on the gamepad ..."; it resumes by
-  itself once the walker is active, up to `FC_READY_OPERATOR_S`, default 180 s), `standing`, `bridge`, `ready`.
+  `waiting_operator` (the software stand is retried by fcctl itself: 3 tries, then every `FC_READY_STAND_RETRY_S`
+  (2 s) until `FC_READY_OPERATOR_S` (10 s) from the first; each line says why, e.g. "software stand retry 4:
+  controller manager not answering yet"; `action` "retrying the software stand"; the gamepad X is only a side note,
+  there is none on the floor), `standing`, `bridge`, `ready`. Not accepted after that: `error`, `at:"waiting_operator"`,
+  exit 4, "press Ready again" (ready.lock is free, so Lie down works). A new e-stop latch during ready (fcctl estop,
+  a link E-STOP) ends it before the next stand request or bridge start: exit 9, `at:"estop"`.
 - `needs_confirm` (exit 3, `done`): the stack is not running, so starting it would **home the legs**. Ask
   "robot on the stand?" and rerun with `--confirm`. Never add `--confirm` automatically.
 - `--no-home` (the app sends it on every Ready / `ctl ready` that is not an explicit Home): with no stack running
@@ -219,7 +223,8 @@ controller loaded), `stack` (the run's `stack.json`), `estopped`, `estop` (latch
 | `homed` | amber | READY, no leg controller active (on the stand, lying, or after R3): Ready stands it |
 | `standing` | amber | a leg controller active, bridge down |
 | `ready` | green | standing + bridge up + mux ok |
-| `fault` | red | start failed, stack died, foreign stack, wrong mux topology, manager not answering |
+| `unknown` | amber | stack up, but this check's controller list got no answer (one missed DDS discovery): check again |
+| `fault` | red | start failed, stack died, foreign stack, wrong mux topology |
 
 Blind spot: the stock walker's internal fall e-stop keeps the controller "active", so a fallen robot can
 still read `standing`/`ready` until R3 (which deactivates) or `down`.
@@ -310,13 +315,36 @@ The bridge keeps a persistent `/controller_manager/switch_controller` + `list_co
 `--fallen-hold-s` (0.5 s), triggers the stock R3 action once: publish `std_msgs/Empty` on `/emergency_stop` (every
 active neural controller zeroes kp, kd = 0.1, at its next update) and send `SwitchController(deactivate = active
 leg controllers + walker, BEST_EFFORT)` (only profile leg names), re-listing at
-20 Hz until no leg controller is active (resend after 1 s, 3 tries). Then it **latches**: zero only, acks
-`"estopped": true` (`hold: "estopped"`, `bridge.estop_reason` `link`|`fallen`), repeated estop packets are acked
+20 Hz until no leg controller is active (resend after 1 s, up to 30 tries, counted only once the switch service is
+discovered; until then `/emergency_stop` again every 1 s). Then it **latches**: zero only, acks
+`"estopped": true` (`hold: "estopped"`, `bridge.estop_reason` `link`|`fallen`|`operator_ssh`) and `"legs_off"`
+(true only once the controller manager shows no leg controller active; the app says "legs off" only on that),
+repeated estop packets are acked
 and change nothing. `run/estop.json` (0600; reason, tilt, R3 timings) survives bridge restarts (a restarted
 bridge starts latched; unreadable = latched). Only `fcctl.sh ready ... --confirm` re-arms: it stops the latched
 bridge, moves the latch to `logs/estop-<UTC>.json`, deactivates a leg controller that still reads active (its
 estop flag clears only on activation), stands and restarts the bridge. `ready` without `--confirm` returns
 `needs_confirm` (exit 3) naming the reason. `down`/`stop` leave the latch alone.
+
+**E-STOP without a bridge: `fcctl.sh estop`** (Dec 2 red: the bridge starts only at the end of Ready, so ~15 presses
+during a stuck stand did nothing, and a Ready running at the press could still stand the robot). The app runs it over
+ssh on every E-STOP whose robot has no bridge acks or a Home / Ready / Get up / start in flight (and kills that op's
+local ssh at once); by hand: `bash ~/fc-v1/robot/fcctl.sh estop`. No lock, idempotent, one JSON line
+(`ok`, `latch`, `killed`, `bridge`, `stack`, `legs`, `msg`). In order: writes `run/estop.json` (reason
+`operator_ssh`; an existing latch is kept); SIGSTOPs then SIGKILLs a running `ready`/`getup` and its process tree
+(never a `down`: that one reads the latch and aborts its lowering) and re-latches if it had cleared the latch; a
+running bridge gets SIGUSR2 = latch + its R3 action with warm clients, waits up to 3 s for its "R3 confirmed" (a bridge
+that never logged `USR2 e-stop` is older code: parked instead); then by state:
+
+| State at the press | What `estop` does | Result |
+| --- | --- | --- |
+| no fcctl stack | latch only | `legs:"none"`; Home re-arms |
+| starting / homing | `fcctl.sh stop` (no `--force`; stop goes ahead before READY) | stack off, legs limp on the stand |
+| homed (legs off) | rosq estop: `/emergency_stop` + deactivate active legs, confirmed | latched, legs off |
+| stuck stand (Ready waiting) | kill the ready, then rosq estop | latched, legs off, never stands later |
+| standing with the bridge | SIGUSR2 to the bridge (R3, confirmed in its log); rosq estop if not confirmed | latched, legs off (damped drop) |
+
+A robot stack fcctl did not start is never touched. Re-arm as after any E-STOP: Get up / Ready (`--confirm`).
 
 ## Fall recovery: tilt gate and `getup` (Dec 3: manual, one button)
 
@@ -339,8 +367,9 @@ homing: tilt gate → re-arm (latch archived) → stand → bridge (expected ~20
 
 Laptop side (fc/app.py): an E-STOP pressed while Get up / Ready runs replaces an older robot latch with a fresh
 operator latch (so the op's success cannot clear it) and is resent until the restarted bridge confirms it (while the
-op runs and 3 s after). The bridge is down between the re-arm and step 3, so during the stand itself only R3 stops
-the robot. In a match the re-armed robot holds zero for 2 s (`rejoining`, out of the Coach), then plays from a fresh
+op runs and 3 s after). The bridge is down between the re-arm and step 3, so during the stand the press also kills the
+op's ssh and runs `fcctl.sh estop` over ssh (above): the event log names the path ("E-STOP red: bridge not up, sent
+over ssh: legs off ..., ready cancelled"), and a cancelled op never clears the latch. In a match the re-armed robot holds zero for 2 s (`rejoining`, out of the Coach), then plays from a fresh
 brain; the match is not paused and the other robot keeps playing.
 
 Latency (2026-11-23, `tests/test_estop_ros.py`, real rclpy Jazzy in docker on the Mac, fake manager, 5 trials):
