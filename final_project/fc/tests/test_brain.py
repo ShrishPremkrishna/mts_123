@@ -30,7 +30,7 @@ def run(brain, w_fn, n, params=P, dt=1 / 30):
 
 
 def test_settings_are_few_and_everything_else_is_fixed_tuning():
-    assert len(DEFAULTS) <= 25 and not set(DEFAULTS) & set(TUNE)
+    assert len(DEFAULTS) <= 26 and not set(DEFAULTS) & set(TUNE)
     assert merged({"max_vx": 0.9})["max_vx"] == 0.9 and merged({})["dribble_close"] == 0.55
 
 
@@ -281,6 +281,67 @@ def test_gait_commitment_upshifts_late_and_holds_a_fast_stint():
     c = Brain(BLUE, F)
     c.fast, c.fast_t = True, 0.0
     assert c._gait(Cmd(0.3, 0, 0), 0.1, FAST).vx == 0.3 and not c.fast and c.gait_note is None
+
+
+GATE = {**FAST, "fast_gate_deg": 15.0}
+
+
+def test_fast_gate_upshifts_only_into_a_clean_straight_run():
+    """fast_gate_deg on: the up-shift waits for a straight open run (aim within 15 deg, |wz| <= gate_wz, >= 1 m to
+    run, ball >= 0.6 m unless carried straight at the goal, no fence 0.4 m ahead, no robot 0.6 m); once fast it
+    stays fast (commitment); off = today."""
+    c = Brain(BLUE, F)
+    c.gate_why = None
+    assert c._gait(Cmd(0.7, 0, 0.6), 0.0, GATE).vx == 0.45 and c.gait_note == "gated" and c.gate_why == "turn"
+    assert not c.fast
+    for why in ("ball", "fence", "heading", "short", "robot", "nodata"):
+        c.gate_why = why
+        assert c._gait(Cmd(0.7, 0, 0), 0.0, GATE).vx == 0.45 and c.gait_note == "gated" and not c.fast
+    c.gate_why = None
+    assert c._gait(Cmd(0.7, 0, 0.2), 0.0, GATE).vx == 0.7 and c.fast and c.gait_note is None  # clean: up-shift
+    c.gate_why = "ball"   # already fast: the gate never drops it
+    assert c._gait(Cmd(0.7, 0, 0.6), 0.1, GATE).vx == 0.7 and c.fast
+    off = Brain(BLUE, F)  # off: blocked reasons are ignored, today's up-shift
+    off.gate_why = "ball"
+    assert off._gait(Cmd(0.7, 0, 0.6), 0.0, FAST).vx == 0.7 and off.fast and off.gait_note is None
+    # the reasons, from the geometry (F: 2.63 x 1.93, blue attacks +x)
+    b = Brain(BLUE, F)
+
+    def why(pose, tgt, others=(), carry=None, ball=None, intercept=None):
+        dbg = {"target": list(tgt)}
+        if intercept:
+            dbg["intercept"] = list(intercept)
+        b._fast_gate(Pose(*pose), dbg, carry, [Pose(*o) for o in others], GATE, ball)
+        return b.gate_why
+
+    assert why((-1.0, 0.0, 0.0), (1.0, 0.0)) is None                     # straight open run
+    assert why((-1.0, 0.0, 0.0), (1.0, 0.8)) == "heading"                # aim 22 deg off the nose
+    assert why((-1.0, 0.0, 0.0), (-0.3, 0.0)) == "short"                 # 0.7 m to run
+    assert why((-1.0, 0.0, 0.0), (1.0, 0.0), ball=(-0.6, 0.1)) == "ball"  # the ball close (defending)
+    assert why((0.0, 0.5, math.pi / 2), (0.0, 2.0)) == "fence"          # 0.29 m of floor ahead of the body
+    assert why((-1.0, 0.0, 0.0), (1.0, 0.0), others=[(-0.5, 0.2, 0.0)]) == "robot"
+    # attack: the run ends at the meeting point; carrying the ball straight at the goal is a long clean run
+    assert why((-0.5, 0.0, 0.0), (0.2, 0.0), carry=(0.2, 0.0), intercept=(0.2, 0.0)) == "short"  # 0.7 m to it
+    assert why((-1.0, 0.0, 0.0), (-0.6, 0.0), carry=(-0.75, 0.0), intercept=(-0.75, 0.0)) is None
+    B = (-1.0 + 0.25 * math.cos(0.5), 0.25 * math.sin(0.5))   # carried on the nose, but the goal 29 deg off it
+    assert why((-1.0, 0.0, 0.5), (-0.6, 0.2), carry=B, intercept=B) == "ball"
+    off_b = Brain(BLUE, F)
+    off_b._fast_gate(Pose(-1.0, 0.0, 0.0), {"target": [1.0, 0.8]}, None, [], FAST)
+    assert off_b.gate_why is None
+
+
+def test_fast_gate_in_a_walk():
+    """goto walk at 0.75, gate on: facing the target it still reaches the fast gait; held 17 deg off it (an arc) it
+    trots (dbg gait "gated", heading) and never commands inside the band; off, the same arc up-shifts (today)."""
+    q = {**GATE, "role_mode": "goto", "goto_x": 1.2, "goto_y": 0.0}
+    res = run(Brain(BLUE, WF), lambda t: world(t, (-1.4, 0.0, 0.0), ball=None), 45, q)
+    assert max(c.vx for c, _ in res) > 0.7
+    res = run(Brain(BLUE, WF), lambda t: world(t, (-1.4, 0.0, 0.3), ball=None), 45, q)
+    vxs = [c.vx for c, _ in res]
+    assert not [v for v in vxs if 0.45 + 1e-9 < v < 0.6 - 1e-9] and max(vxs) <= 0.45
+    assert res[-1][1].get("gait") == "gated" and res[-1][1].get("gate") == "heading"
+    res = run(Brain(BLUE, WF), lambda t: world(t, (-1.4, 0.0, 0.3), ball=None), 45, {**q, "fast_gate_deg": 0.0})
+    assert max(c.vx for c, _ in res) >= 0.6 and not any(d.get("gait") == "gated" for _, d in res)
 
 
 def test_gait_commitment_in_a_walk_and_guards_still_slow():
