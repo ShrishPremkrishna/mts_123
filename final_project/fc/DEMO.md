@@ -67,8 +67,8 @@ The one authoritative list. Close an item by deleting it here (and updating STAT
 | 5 | **Keeper vs close dribbles**: red in goal, 20 shots | No fall; saves counted (informs the keeper-speed decision) |
 | 6 | **Corner push-off**: 3 open, 3 wall, 2 corner balls on a straight fence | No tip; robot backs off a pinned ball after 2.5 s; referee push-off after ~3 s restarts play |
 | 7 | **Battery endurance**, per pack | Minutes of stand + play from full to the 25 % warning; sets the swap plan |
-| 8 | **Network: CODA rehearsal** (`net up coda`, `camera --venue coda`) | Banner `(lan)` for both; RTT p95 ≤ 120 ms; Space, Esc and R3 stop each robot |
-| 9 | **Network fallbacks**: Visitor (`net up visitor`, `--venue visitor`); then router internet unplugged / Tailscale off | Visitor: both robots online with no hand sign-in. Tailscale off: Home, Ready, Battery still work (mDNS fallback); a rebooted robot rejoins by itself |
+| 8 | **Network: CODA rehearsal** (`net up coda`, then `fc/run.sh camera`) | Banner `(lan)` for both; RTT p95 ≤ 120 ms; Space, Esc and R3 stop each robot |
+| 9 | **Network fallbacks**: Visitor (`net up visitor`); then router internet unplugged / Tailscale off | Visitor: both robots online with no hand sign-in. Tailscale off: Home, Ready, Battery still work (mDNS fallback); a rebooted robot rejoins by itself |
 | 10 | **Camera on USB** for a full session | No app restart; one unplug/replug recovers by itself |
 | 11 | **Red**: `ctl robotcal red`, east/west step test | Red tracked; heading bias < 5° both ways |
 | 12 | **Full show ×5** with operator and referee | ≥ 2 goals in 3 of 5; every phase runs; no restart |

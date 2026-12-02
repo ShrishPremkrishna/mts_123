@@ -20,7 +20,7 @@ it, never `down --force`. Pi side: [robot/README.md](robot/README.md).
 |---|---|---|---|
 | 1 | Charged batteries in, Pis power-cycled (clears a stuck I2C bus). Corner tags on their raised mounts (0.311 m), field empty, stands ready | `ssh mts hostname -I` / `ssh pupper-red hostname -I` answer | Wait 1 min; [network](#network) |
 | 2 | **Stage both** only when robot files changed: `bash fc/robot/stage.sh mts` and `… pupper-red`, then `bash fc/robot/sha_check.sh <host>`. After a Visitor hook change also `ssh <host> bash ~/fc-v1/robot/dispatcher/install.sh`. (Dec 1 night: both MATCH, 47 files; hook installed on both) | `MATCH`; install prints `"ok":true` | Read the diff; restage |
-| 3 | Phone on its **USB cable** (0.5× lens), straight into the Mac. From **Terminal**: `fc/run.sh camera` at home (robots.json addresses) or `fc/run.sh camera --venue <name>` elsewhere. New site or camera moved: FIELD CAM **Fit field** (field empty, four corner tags; fits to the measured rectangle in `config/field.json`). **Edit goals** (L) only if a drawn goal mouth is off the real one | No `WARNING: the phone camera is WIRELESS`; banner names both robots (`(lan)` with `--venue`); fit error < 3 px (limit 6), lens ~101°, camera ~2.48 m; field lines on the real fence; eye ≥ 15 fps | `macOS refused the camera`: start from Terminal / allow Camera for it. `CAL SUSPECT` / `not calibrated: <reason>`: fix what it names, Fit field. Camera dropped: it reconnects by itself; replug if it keeps saying not connected |
+| 3 | Phone on its **USB cable** (0.5× lens), straight into the Mac. From **Terminal**: `fc/run.sh camera` (finds each robot's address by itself, at home or a venue). New site or camera moved: FIELD CAM **Fit field** (field empty, four corner tags; fits to the measured rectangle in `config/field.json`). **Edit goals** (L) only if a drawn goal mouth is off the real one | No `WARNING: the phone camera is WIRELESS`; banner names both robots, `(lan)`; fit error < 3 px (limit 6), lens ~101°, camera ~2.48 m; field lines on the real fence; eye ≥ 15 fps | `macOS refused the camera`: start from Terminal / allow Camera for it. `CAL SUSPECT` / `not calibrated: <reason>`: fix what it names, Fit field. Camera dropped: it reconnects by itself; replug if it keeps saying not connected |
 | 4 | **Battery** on each card (idle only) | ≥ 25 % (below: the line is red and the Ready question says swap) | Swap; re-home on the stand |
 | 5 | Each card says what to do; press its one button. Unknown: **Check**. PUT … ON THE STAND, THEN HOME: both on stands, **Home all** (one question, Enter). MOVE … TO THE FLOOR, THEN READY: both on the floor, **Ready all** | BLUE / RED IS READY (needs link acks); card: auth ok, loss ≤ 2 %, RTT p95 ≤ 120 ms | The card names the failed step. READY RAN, NO LINK: Wi-Fi / `udp_host`. Ready `imu` (exit 5) = at-rest tilt > 6°, robot left standing: lie it down keeping the stack (`python -m fc.ctl down <robot> --keep-stack`; this card's More has only Stack off), level on the stand, `ssh <host> bash ~/fc-v1/robot/fcctl.sh imu-level check` (needs the stack running; expect < 2°; else `imu-level` re-levels), then Ready |
 | 6 | Play modes strip: **Pupper vs Pupper** (or Goalie / Offense / Human vs Pupper), **W**, **W**, then Start. K, P and the tiles need every playing robot READY | Every phase runs; calibration holds | Kickoff waiting (misread ball, or a halted / hidden robot within ~0.45 m of the other's spot): **P** starts now; note the stuck phase |
@@ -44,7 +44,7 @@ and the run folder. A tilt over 20° or a ball overrun: back to auto and note wh
 ## Network
 
 Two links: **ssh** (Home/Ready/Battery) goes to the robots.json host (Tailscale alias); silent for 3 s → `pi@<mdns>`,
-then the venue address. **Control** (UDP 9870) goes over the room's Wi-Fi (`--venue` resolves each robot's address;
+then the venue address. **Control** (UDP 9870) goes over the room's Wi-Fi (`fc/run.sh camera` asks each robot its address;
 Tailscale is relayed and slower). `fc/run.sh net …` does both robots over ssh ([fcnet](tools/fcnet.py) →
 [robot/net.sh](robot/net.sh)); venues and their order: [config/venues.json](config/venues.json). Change networks
 before **Ready** (a switching robot loses its link; the bridge holds zero).
@@ -55,10 +55,10 @@ before **Ready** (a switching robot loses its link; the bridge holds zero).
 
 **At the venue (2 min):** laptop on the venue network (never "Stanford": it blocks UDP to Visitor robots).
 `fc/run.sh net status coda` (SSID, address, online, `-> control <addr> (lan)`); wrong network → `fc/run.sh net up coda`
-(~10–30 s); then `fc/run.sh camera --venue coda`. `(tailscale)` in the banner = laptop and robot on different networks:
+(~10–30 s); then `fc/run.sh camera`. `(tailscale)` in the banner = laptop and robot on different networks:
 fix before a match.
 
-**Fallbacks, in order** (laptop joins the same network, then `--venue` with that name):
+**Fallbacks, in order** (laptop joins the same network, then `fc/run.sh camera`):
 1. `net up visitor` (laptop on **Stanford Visitor**; the hook on each robot presses the sign-in ACCEPT; by hand:
    `fc/run.sh net join "Stanford Visitor"`).
 2. TP-Link router: `net up tplink`.

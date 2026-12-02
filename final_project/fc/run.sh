@@ -3,7 +3,7 @@
 #
 #   fc/run.sh                         # sim: home http://127.0.0.1:8800/, Play /play, ops /ops
 #   fc/run.sh camera --robots blue --udp-host blue=10.19.203.20
-#   fc/run.sh camera --venue coda     # asks each robot its address (config/venues.json); no IPs to type
+#   fc/run.sh camera                  # asks each robot its address (venue "auto"; --venue NAME adds Wi-Fi checks)
 #   fc/run.sh net status coda         # robots' Wi-Fi over ssh (fc/tools/fcnet.py; RUNBOOK "Network on demo day")
 #   fc/run.sh camera --video synthetic --no-link --dry-run-ops    # offline rehearsal
 #
@@ -57,10 +57,19 @@ while [ $# -gt 0 ]; do
     *) args+=("$1"); shift ;;
   esac
 done
-udp=()
+udp=() auto=""
+# camera with no --venue / --udp-host: resolve anyway (venue "auto": LAN address when the laptop shares the robot's
+# subnet, else Tailscale), so a plain `fc/run.sh camera` works at any venue; a failed lookup starts the app as before.
+case " ${args[*]-} " in *" --udp-host"*|*" --no-link "*|*" --video"*) ;; *)
+  [ "$source" = camera ] && [ -z "$venue" ] && venue=auto auto=1 ;; esac
 if [ -n "$venue" ]; then
-  resolved=$("$VENV/bin/python" -m fc.tools.fcnet resolve "$venue" ${robots:+--robots "$robots"}) || exit 1
-  while IFS= read -r l; do [ -n "$l" ] && udp+=("$l"); done <<< "$resolved"
+  if resolved=$("$VENV/bin/python" -m fc.tools.fcnet resolve "$venue" ${robots:+--robots "$robots"}); then
+    while IFS= read -r l; do [ -n "$l" ] && udp+=("$l"); done <<< "$resolved"
+  elif [ -z "$auto" ]; then
+    exit 1
+  else
+    echo "fc/run.sh: robot address lookup failed; starting with config/robots.json addresses" >&2
+  fi
 fi
 # camera (a match): keep the Mac awake (display, idle, system, disk) while the app runs; -w follows this pid,
 # which the exec below hands to the app.

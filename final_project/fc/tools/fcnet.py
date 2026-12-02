@@ -32,7 +32,10 @@ from pathlib import Path
 CONFIG = Path(__file__).resolve().parents[1] / "config"
 REMOTE = "~/fc-v1/robot"
 RESULT = "~/fc-v1/net-last.json"
-SSH_OPTS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=6", "-o", "ControlPath=none"]
+# accept-new: a robot seen at a new address (a venue router) is trusted on first contact, a changed key still fails;
+# without it every new address needed a hand `ssh pi@<addr> true` first (BatchMode refuses the prompt).
+SSH_OPTS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=6", "-o", "ControlPath=none",
+            "-o", "StrictHostKeyChecking=accept-new"]
 SSID_BAD = re.compile(r'[\\"`$\x00-\x1f\x7f]')
 UDP_PORT = 9870
 

@@ -30,7 +30,7 @@ Below, `python` means `../.venv-fc/bin/python` (macOS has no bare `python`; or `
 
 ```bash
 fc/run.sh                                          # http://127.0.0.1:8800/: home (Play / Simulation / Test bench)
-fc/run.sh camera [--venue coda]                    # robots from robots.json; --venue resolves their addresses; keeps the Mac awake
+fc/run.sh camera [--venue coda]                    # resolves each robot's address (venue auto; --venue adds Wi-Fi checks); keeps the Mac awake
 fc/run.sh net status|add|prefer|up|join <venue>    # both robots' Wi-Fi over ssh (RUNBOOK network)
 python -m fc.app --source sim                      # what fc/run.sh runs, without the venv check
 
