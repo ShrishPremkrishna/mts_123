@@ -8,6 +8,7 @@
 // Every button has a data-k naming its action: kit.morph never hands a button's node to another action.
 // setupAllBar(): Home all / Ready all above the cards (both robots in parallel, one question).
 import { h, NAME, cap, ask } from "/kit/kit.js";
+import { fieldUi } from "/kit/pitch.js";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const busy = new Set();          // robots whose button sequence is running in this page
@@ -239,7 +240,28 @@ export function cameraCard(s, ops) {
     h("div", { class: "st" }, !e ? "Starts with Play" : e.paused ? "Picture frozen: check the phone" : ok ? `${field ? field[0] + ", " : ""}${Math.round(e.fps)} fps` : e.message),
     av && e ? h("div", { class: "why" }, "Fit field: field empty, 4 corner tags visible") : null,
     res ? h("div", { class: "why", "data-level": fit.ok ? "ok" : "bad" }, res) : null,
-    av && e ? h("div", { class: "acts" }, h("button", { class: "btn", type: "button", "data-k": "fit", "aria-disabled": String(!av.enabled || !!(fit && fit.busy)),
+    av && e ? goalsRow(s, ops) : null,
+    av && e ? h("div", { class: "acts" }, h("button", { class: "btn", type: "button", "data-k": "fit", "aria-disabled": String(!av.enabled || !!(fit && fit.busy) || fieldUi.editing),
       title: av.enabled ? "Re-fits lens, field size and camera pose from the corner tags (up to ~8 s)" : av.reason, onclick: run },
-      fit && fit.busy ? "Fitting…" : "Fit field")) : null);
+      fit && fit.busy ? "Fitting…" : "Fit field"),
+      h("button", { class: "btn", type: "button", "data-k": "goals", "aria-pressed": String(fieldUi.editing), "aria-disabled": String(!fieldUi.editing && !(s.goals || {}).editable),
+        title: fieldUi.editing ? "Leave Edit goals (L)" : (s.goals || {}).editable ? "Move each goal mouth on the camera view with the arrow keys (L)" : (s.goals || {}).reason,
+        onclick: () => ops.run("goals.edit") }, fieldUi.editing ? "Done" : "Edit goals", h("span", { class: "key" }, "L"))) : null);
+}
+
+// Goals line under Fit field: what the goals are now (fitted / edited, saved or not); while editing: which goal, the
+// keys, West / East, Save and Reset (goals.* ops, idle only). The goal edit moves where brains, keeper and referee
+// put each goal (app.goals_state, goals.py).
+function goalsRow(s, ops) {
+  const g = s.goals || {};
+  if (!fieldUi.editing) return h("div", { class: "why", "data-level": g.edit && Object.keys(g.edit).length ? (g.saved ? "ok" : "bad") : null },
+    g.edit && Object.keys(g.edit).length ? `Goals edited${g.saved ? "" : ", NOT saved"}: ${g.words}` : "Goals: centred on the fitted ends");
+  return h("div", { class: "goaledit" },
+    h("div", { class: "why", "data-level": g.saved ? null : "bad" }, `${g.words || "fitted"}${g.saved ? " (saved)" : " (not saved)"}`),
+    h("div", { class: "why" }, "Arrows move the goal (Shift ×5), +/− width, X other goal"),
+    h("div", { class: "acts" },
+      h("div", { class: "seg" }, ["west", "east"].map((k) => h("button", { type: "button", "data-k": `goal-${k}`, "aria-pressed": String(fieldUi.sel === k),
+        "data-team": k === "west" ? "blue" : "red", onclick: () => { fieldUi.sel = k; } }, k === "west" ? "West (blue)" : "East (red)"))),
+      h("button", { class: "btn", type: "button", "data-k": "goals-save", "data-tone": "go", onclick: () => ops.run("goals.enter") }, "Save", h("span", { class: "key" }, "Enter")),
+      h("button", { class: "btn", type: "button", "data-k": "goals-reset", onclick: () => ops.run("goals.reset", {}, { done: "Goals back to the fit" }) }, "Reset")));
 }

@@ -34,6 +34,7 @@ from .brain import DEFAULTS as BRAIN_DEFAULTS
 from .core import CONFIG, Cmd, RobotCfg, World, load_field, load_params, wrap
 from .link import CEIL, Link, resolve_host
 from .media import CamFeed, Recorder
+from . import goals as GOALS
 from . import ops as OPS
 from .play import (AUTO_AFTER_ROLL, AUTO_RESETS, FLOW_CHOICES, FLOW_DEFAULTS, FLOW_LIMITS, JOBS, RESTART_MODES, AutoPlay,
                    MatchFlow, Ticker, Warmup, action_label, banners, calibration_note, down_failed, estop_view, health, safety_banners,
@@ -546,6 +547,88 @@ def ball_crossing(b, x_line: float, decel: float) -> tuple[float, float | None]:
     return (sp - math.sqrt(disc)) / a, b.y + b.vy * (x_line - b.x) / b.vx
 
 
+# /frame.jpg field overlay (goals.geometry, play frame) drawn with the composed "floor" homography; BGR kit colours
+_BGR = {"blue": (255, 128, 47), "red": (61, 74, 255), "volt": (59, 212, 255), "chalk": (239, 246, 243), "ink": (0, 0, 0)}
+
+
+def _dashes(pts, closed: bool, on: float = 0.07, off: float = 0.05):
+    """Field-space dash segments along a polyline (metres)."""
+    out, pts = [], list(pts) + ([pts[0]] if closed else [])
+    for (x0, y0), (x1, y1) in zip(pts, pts[1:]):
+        d = math.hypot(x1 - x0, y1 - y0)
+        t = 0.0
+        while t < d:
+            t1 = min(d, t + on)
+            out.append([(x0 + (x1 - x0) * t / d, y0 + (y1 - y0) * t / d), (x0 + (x1 - x0) * t1 / d, y0 + (y1 - y0) * t1 / d)])
+            t = t1 + off
+    return out
+
+
+def draw_field_jpeg(jpg: bytes, ov: dict | None, goals: dict, quality: int = 75) -> bytes | None:
+    """The field overlay on an annotated camera JPEG: fence (white, outlined), keep-in band (dashed volt), centre line /
+    circle / spot, goal mouths (kit colour, both posts marked, labelled), kickoff spots. None = nothing drawn."""
+    if not ov or not ov.get("floor") or not goals or not goals.get("geom"):
+        return None
+    import cv2
+    import numpy as np
+    img = cv2.imdecode(np.frombuffer(jpg, np.uint8), cv2.IMREAD_COLOR)
+    if img is None:
+        return None
+    hgt, wid = img.shape[:2]
+    H, g = np.asarray(ov["floor"], dtype=np.float64), goals["geom"]
+    th = max(2, round(wid / 400))
+
+    def px(pts):
+        a = np.hstack([np.asarray(pts, dtype=np.float64).reshape(-1, 2), np.ones((len(pts), 1))]) @ H.T
+        return np.round(a[:, :2] / a[:, 2:3] * [wid, hgt]).astype(np.int32)
+
+    def line(pts, col, w, closed=False):
+        q = px(pts).reshape(-1, 1, 2)
+        cv2.polylines(img, [q], closed, _BGR["ink"], w + 2 * th, cv2.LINE_AA)
+        cv2.polylines(img, [q], closed, col, w, cv2.LINE_AA)
+
+    def label(text, at, col, scale=0.6):
+        x, y = (int(v) for v in px([at])[0])
+        fs = scale * wid / 1280
+        (tw, tht), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, fs, 2)
+        x, y = max(4, min(wid - tw - 4, x - tw // 2)), max(tht + 4, min(hgt - 4, y + tht // 2))
+        cv2.rectangle(img, (x - 4, y - tht - 4), (x + tw + 4, y + 6), (20, 15, 8), -1)
+        cv2.putText(img, text, (x, y), cv2.FONT_HERSHEY_SIMPLEX, fs, col, 2, cv2.LINE_AA)
+
+    shade = img.copy()
+    for gl in g["goals"].values():
+        cv2.fillPoly(shade, [px(gl["box"])], _BGR[gl["team"]], cv2.LINE_AA)
+    img[:] = cv2.addWeighted(shade, 0.35, img, 0.65, 0)
+    line(g["fence"], _BGR["chalk"], th + 1, closed=True)
+    for a, b in _dashes(g["keepin"], True):
+        cv2.line(img, *[tuple(int(v) for v in p) for p in px([a, b])], _BGR["volt"], th, cv2.LINE_AA)
+    line(g["centre"], _BGR["chalk"], th)
+    r = g["circle_r"]
+    line([(r * math.cos(t / 24 * math.pi), r * math.sin(t / 24 * math.pi)) for t in range(48)], _BGR["chalk"], th, closed=True)
+    cv2.circle(img, tuple(int(v) for v in px([(0.0, 0.0)])[0]), 2 * th, _BGR["chalk"], -1, cv2.LINE_AA)
+    for name, gl in g["goals"].items():
+        col = _BGR[gl["team"]]
+        line(gl["posts"], col, 3 * th)
+        for p in px(gl["posts"]):
+            cv2.circle(img, (int(p[0]), int(p[1])), 3 * th, _BGR["chalk"], -1, cv2.LINE_AA)
+            cv2.circle(img, (int(p[0]), int(p[1])), 3 * th, col, th, cv2.LINE_AA)
+        bx = gl["box"]
+        label(f"{gl['team'].upper()} GOAL ({name})", ((bx[1][0] + bx[2][0]) / 2, 0.0), col)
+    for team, (x, y) in g["kickoff"].items():
+        k = 0.06
+        line([(x - k, y), (x + k, y)], _BGR[team], th)
+        line([(x, y - k), (x, y + k)], _BGR[team], th)
+    fl = g["fence"]
+    label("FENCE (fit)", ((fl[0][0] + fl[1][0]) / 2, (fl[0][1] + fl[1][1]) / 2), _BGR["chalk"], 0.5)
+    kp = g["keepin"]
+    label(f"KEEP-IN {g['margin']:.2f} m", ((kp[2][0] + kp[3][0]) / 2, kp[2][1]), _BGR["volt"], 0.5)
+    if goals.get("edit"):
+        label(f"GOALS EDITED{'' if goals.get('saved') else ' (NOT SAVED)'}: {goals.get('words', '')}",
+              ((fl[2][0] + fl[3][0]) / 2, (fl[2][1] + fl[3][1]) / 2), _BGR["volt"], 0.5)
+    ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, quality])
+    return buf.tobytes() if ok else None
+
+
 class ShotCounter:
     """Shots on one team's goal from the overhead ball track (camera goalie test; the sim test
     counts its own scripted shots).
@@ -677,9 +760,18 @@ class App:
                  runs_root: Path = RUNS, presets_dir: Path = PRESETS, udp_hosts: dict[str, str] | None = None):
         self.source, self.dry_run_ops = source, dry_run_ops
         self.runs_root, self.presets_dir = runs_root, presets_dir
-        self.field = load_field()   # ONE live object: brains, referee, match flow, sim, eye, UI
+        self.field_path = CONFIG / "field.json"
+        self.field = load_field(self.field_path)   # ONE live object: brains, referee, match flow, sim, eye, UI
         self.field_json = (self.field.length, self.field.width)
         self.field_source = "field.json"
+        # Goal edits (goals.py): field.length is the PLAY frame's goal-to-goal length; fit_size is the camera fit
+        # (or field.json); the camera's World is mapped into the play frame each tick. Camera only.
+        self.fit_size = self.field_json
+        self.goal_width_json = self.field.goal_width
+        self.goal_edit = GOALS.load_edit(self.field_path) if source == "camera" else {}
+        self.goal_saved = dict(self.goal_edit)
+        self.pframe = GOALS.PlayFrame()
+        self._apply_goals()
         self.ball_color_path = CONFIG / "ball_color.json"
         self.all_robots, cfg_udp = load_robot_config()
         self.udp_hosts = {**cfg_udp, **(udp_hosts or {})}
@@ -857,6 +949,8 @@ class App:
             self._dt = dt
             now = time.monotonic()
             world = self.sim.observe(now) if self.sim else self.eye.latest()
+            if self.eye is not None and not self.pframe.identity:
+                world = self.pframe.world(world)   # camera frame -> play frame (edited goals)
             if world is not None and world.t != now:
                 world = replace(world, t=now)   # brain measures observation age against "now"
             self.world = world
@@ -1292,16 +1386,99 @@ class App:
                 want, src = size, "camera"
             elif self.field_source == "camera":
                 return
-        if abs(want[0] - self.field.length) > 0.005 or abs(want[1] - self.field.width) > 0.005 or src != self.field_source:
+        if abs(want[0] - self.fit_size[0]) > 0.005 or abs(want[1] - self.fit_size[1]) > 0.005 or src != self.field_source:
             if self.test is not None:   # never resize the live field under a match / show / test: next idle tick
                 self._throttled("field-frozen", f"field {want[0]:.2f} x {want[1]:.2f} m from {src}: applied when"
-                                f" {self.test.get('name')} ends (field kept at {self.field.length:.2f} x"
-                                f" {self.field.width:.2f} m meanwhile)", every=30.0)
+                                f" {self.test.get('name')} ends (field kept at {self.fit_size[0]:.2f} x"
+                                f" {self.fit_size[1]:.2f} m meanwhile)", every=30.0)
                 return
-            self.field.resize(*want)
+            self.fit_size = (float(want[0]), float(want[1]))
             self.field_source = src
-            self.say(f"field {self.field.length:.2f} x {self.field.width:.2f} m from {src}"
-                     f" (goal mouth {self.field.goal_width:.2f} m from field.json)")
+            self._apply_goals()
+            self.say(f"field {self.fit_size[0]:.2f} x {self.fit_size[1]:.2f} m from {src}"
+                     + (f" (goal mouth {self.field.goal_width:.2f} m from field.json)" if not self.goal_edit else
+                        f" (goals edited: {GOALS.describe(self.goal_edit)}; play field {self.field.length:.2f} m goal to goal)"))
+
+    # ---- goal edits (goals.py; ops goals.*; idle + camera only) ---------------------------------------
+    def _apply_goals(self) -> None:
+        """Play frame + the shared Field from the fit and the edit (resized in place: every holder sees it)."""
+        self.pframe = GOALS.PlayFrame.build(self.fit_size[0], self.goal_edit)
+        self.field.resize(self.pframe.length, self.fit_size[1])
+        self.field.goal_width = float(self.goal_edit.get("goal_width", self.goal_width_json))
+
+    def goals_busy(self) -> str | None:
+        """Why goals cannot be edited now (None = they can). Caller holds the lock."""
+        if self.eye is None:
+            return "camera only: goals follow the field camera"
+        if self.mode != "idle" or self.test is not None or self.flow is not None:
+            return f"{(self.test or {}).get('name') or self.mode} is running: edit goals only while idle"
+        return None
+
+    def goals_nudge(self, goal: str, dx: float = 0.0, dy: float = 0.0, dw: float = 0.0) -> dict:
+        with self.lock:
+            why = self.goals_busy()
+            if why:
+                return {"ok": False, "error": why}
+            self.goal_edit, clamped = GOALS.nudge(self.goal_edit, goal, dx, dy, dw, self.goal_width_json)
+            self._apply_goals()
+            out = {"ok": True, "edit": self.goal_edit, "saved": self.goal_edit == self.goal_saved,
+                   "field": [round(self.field.length, 3), round(self.field.width, 3), round(self.field.goal_width, 3)]}
+            if clamped:
+                out["warnings"] = [f"at the limit (goal lines / mouths +-{GOALS.LIM_M:.2f} m, width"
+                                   f" {GOALS.WIDTH_M[0]:.2f}-{GOALS.WIDTH_M[1]:.2f} m): Fit field if it is that far off"]
+            return out
+
+    def goals_save(self, reset: bool = False) -> dict:
+        with self.lock:
+            why = self.goals_busy()
+            if why:
+                return {"ok": False, "error": why}
+            if reset:
+                self.goal_edit = {}
+                self._apply_goals()
+            try:
+                GOALS.save_edit(self.field_path, self.goal_edit)
+            except (OSError, ValueError) as e:
+                return {"ok": False, "error": f"not saved: {e}"}
+            self.goal_saved = dict(self.goal_edit)
+            word = "reset to the fitted field" if reset else "saved"
+            self.say(f"goals {word}: {GOALS.describe(self.goal_edit)} (play field {self.field.length:.2f} m goal to goal,"
+                     f" mouth {self.field.goal_width:.2f} m) -> {self.field_path.name}", goal_edit=self.goal_edit)
+            return {"ok": True, "edit": self.goal_edit, "saved": True, "path": str(self.field_path)}
+
+    def goals_state(self) -> dict:
+        """/state "goals": the edit, whether it is saved, and what the camera views draw (play frame). Caller holds the lock."""
+        f, p = self.field, self.params
+        margin = max(float(p.get("field_margin", 0.0)), float(p.get("wall_margin_m", 0.0)))
+        why = self.goals_busy()
+        return {"edit": self.goal_edit, "saved": self.goal_edit == self.goal_saved, "words": GOALS.describe(self.goal_edit),
+                "editable": why is None, "reason": why, "default_width": self.goal_width_json,
+                "step": [GOALS.STEP_M, GOALS.BIG_STEP_M],
+                "geom": GOALS.geometry(self.pframe, self.fit_size[0], f.width, f.goal_width, f.goal_depth, margin,
+                                       float(p.get("kickoff_x_frac", 0.27))) if self.eye is not None else None}
+
+    def overlay(self) -> dict | None:
+        """The eye's homographies (camera field frame -> image) composed with play -> camera, so the UI draws
+        play-frame positions (world, targets, edited goals) on the picture."""
+        ov = self.eye.overlay() if self.eye else None
+        if not ov or self.pframe.identity:
+            return ov
+        a = self.pframe.affine()
+        return {**ov, **{k: [[round(v, 9) for v in row] for row in GOALS.compose(ov[k], a)]
+                         for k in ("floor", "tag") if k in ov}}
+
+    def frame_jpeg(self) -> bytes | None:
+        """/frame.jpg: the eye's annotated frame with the field overlay drawn on top (thick fence, keep-in band,
+        goal mouths, centre, kickoff spots). Drawing problems fall back to the eye's own picture."""
+        jpg = self.eye.jpeg() if self.eye else None
+        if not jpg:
+            return jpg
+        try:
+            with self.lock:
+                ov, g = self.overlay(), self.goals_state()
+            return draw_field_jpeg(jpg, ov, g) or jpg
+        except Exception:  # noqa: BLE001 - a drawing bug must not take the picture away
+            return jpg
 
     def _watch_eye(self) -> None:
         """CAMERA PAUSED (frozen feed / no frames): the eye stops refreshing observations, so robots
@@ -1668,6 +1845,7 @@ class App:
         lstat = self.link_status()
         meta = {"test": name, "robot": robot, "source": self.source, "impl": self.impl_note,
                 "field": asdict(self.field), "field_source": self.field_source,
+                "goal_edit": self.goal_edit, "fit_size": list(self.fit_size),
                 "active": [r.id for r in self.active], "extra": clean(extra),
                 "preset": self.preset_name, "preset_modified": self.preset_modified(),
                 "preset_profile": self.preset_profile, "preset_stack": self.preset_stack,
@@ -2683,7 +2861,8 @@ class App:
                 "play": self.play_state(now),
             })
             # homographies need more than clean()'s 4 decimals (perspective terms are ~1e-4)
-            out["play"]["overlay"] = self.eye.overlay() if self.eye else None
+            out["play"]["overlay"] = self.overlay()
+            out["goals"] = clean(self.goals_state())
             out["schema"] = self.STATE_SCHEMA
             out["avail"] = OPS.availability(self)
             if lite:
@@ -2908,7 +3087,7 @@ def make_handler(app: App):
                 pts = [[round(v, 4) for v in p] for p in app.ball_track(since - 1e-3)]
                 return self._json({"now": time.monotonic(), "points": [p for p in pts if p[0] > since]})
             if path == "/frame.jpg":
-                jpg = app.eye.jpeg() if app.eye else None
+                jpg = app.frame_jpeg()
                 return self._send(200, jpg, "image/jpeg") if jpg else self._send(404, b"no frame", "text/plain")
             m = re.fullmatch(r"/runs/([\w\-]+)/(summary\.json|params\.json|sim_eval\.txt)", path)
             if m and (app.runs_root / m[1] / m[2]).exists():

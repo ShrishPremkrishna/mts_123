@@ -63,8 +63,8 @@ class Cmd:
 
 @dataclass
 class Field:
-    """One live object shared by brain, referee, match flow and UI. Only length/width change at
-    run time (resize, from the camera's corner-tag calibration); everything reads them live."""
+    """One live object shared by brain, referee, match flow and UI. Only length/width/goal_width change at
+    run time (resize from the camera's corner-tag calibration; goal edits, goals.py); everything reads them live."""
     length: float       # goal line to goal line, m
     width: float        # sideline to sideline, m
     goal_width: float   # mouth width, m
@@ -95,7 +95,8 @@ class RobotCfg:
 
 
 def load_field(path: Path = CONFIG / "field.json") -> Field:
-    return Field(**json.loads(path.read_text()))
+    """Field geometry keys only (field.json also holds the operator's "goal_edit", see goals.py)."""
+    return Field(**{k: v for k, v in json.loads(path.read_text()).items() if k in Field.__dataclass_fields__})
 
 
 def load_params(path: Path = CONFIG / "params.json") -> dict:

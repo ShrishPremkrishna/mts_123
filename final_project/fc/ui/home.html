@@ -78,7 +78,7 @@
 <div class="offline" id="offline"><b>App not reachable</b><span>Robots stop by themselves within 0.25 s. Restart fc/run.sh.</span></div>
 <script type="module">
 import { h, patch, keyOf, NAME, createStore, createOps, createToast } from "/kit/kit.js";
-import { createPitch } from "/kit/pitch.js";
+import { createPitch, fieldKeys, fieldUi, FIELD_SHIFT } from "/kit/pitch.js";
 import { robotCard, cameraCard, setupAllBar } from "/kit/robots.js";
 const $ = (id) => document.getElementById(id);
 const store = createStore(), toast = createToast();
@@ -109,10 +109,13 @@ async function start() {
   const r = await ops.run("app.source", { source: it.source }, { ask: q, label: `Switch to ${it.label}` });
   if (r && r.ok) { switching = it.source; $("switchingT").textContent = `STARTING ${it.label}`; $("switching").dataset.on = ""; }
 }
-ops.local({ name: "menu.down", label: "Choose", key: "ArrowDown", run: () => { cur = (cur + 1) % ITEMS.length; render(store.get()); } })
-   .local({ name: "menu.up", label: "Choose", key: "ArrowUp", run: () => { cur = (cur + ITEMS.length - 1) % ITEMS.length; render(store.get()); } })
+// while Edit goals is on, the arrows and Enter belong to it (fieldKeys), not to the menu
+const menuFree = () => fieldUi.editing ? { reason: "editing goals: L when done" } : null;
+ops.local({ name: "menu.down", label: "Choose", key: "ArrowDown", run: () => { cur = (cur + 1) % ITEMS.length; render(store.get()); }, avail: () => menuFree() || {} })
+   .local({ name: "menu.up", label: "Choose", key: "ArrowUp", run: () => { cur = (cur + ITEMS.length - 1) % ITEMS.length; render(store.get()); }, avail: () => menuFree() || {} })
    .local({ name: "menu.start", label: "Start", key: "Enter", run: start,
-            avail: (s) => !s || item().href || s.source === item().source ? {} : (s.avail["app.source"] || {}).enabled ? {} : { reason: s.avail["app.source"].reason } });
+            avail: (s) => menuFree() || (!s || item().href || s.source === item().source ? {} : (s.avail["app.source"] || {}).enabled ? {} : { reason: s.avail["app.source"].reason }) });
+fieldKeys(ops);
 
 function render(s) {
   patch($("menu"), `${cur}|${s && s.source}`, () => ITEMS.map((it, i) => h("button", { class: "item", type: "button", "aria-current": String(i === cur),
@@ -139,10 +142,10 @@ function render(s) {
   patch($("allbar"), keyOf(bar), () => bar);
 }
 
-const prompts = [ops.prompt("ArrowUp"), ops.prompt("Enter"), h("i", { class: "grow" }), ops.prompt("Space"), ops.prompt("Esc")];
+const prompts = [ops.prompt("ArrowUp"), ops.prompt("Enter"), h("i", { class: "grow" }), ops.prompt("F"), ops.prompt("L"), ops.prompt("Space"), ops.prompt("Esc")];
 prompts[0].querySelector(".key").textContent = "↑↓";
 $("foot").replaceChildren(...prompts);
-ops.bindKeys({ opts: { stop: { done: "Stopped" }, estop: { done: "E-stop sent", level: "bad" } } });
+ops.bindKeys({ shift: FIELD_SHIFT, opts: { stop: { done: "Stopped" }, estop: { done: "E-stop sent", level: "bad" } } });
 
 store.subscribe((s, online) => {
   if (s && !picked) { picked = true; const i = ITEMS.findIndex((x) => x.source === s.source); if (i >= 0) cur = i; }

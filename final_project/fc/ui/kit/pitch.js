@@ -9,6 +9,62 @@
 // the observation's age) and a playhead ~0.11 s behind the newest one, so 10 Hz state draws smoothly at 60 fps.
 // Past the newest sample it extrapolates at most 0.15 s, then holds: a robot that is not seen stops on screen.
 // Colours come from the CSS tokens, so the canvas and the HTML always agree.
+//
+// Field overlay (Dec 1 floor ask): fence, keep-in band (the brain's wall margin, dashed), goal mouths with both posts,
+// centre line / circle / spot and kickoff spots, from /state goals.geom (play frame, app.goals_state). Full and labelled
+// while idle or editing, faint during a match / test, hidden with F (fieldUi.show). Edit goals (L, fieldKeys): the
+// arrows move the selected goal the way they point on the picture, +/- the mouth width, X the other goal, Enter saves.
+
+export const fieldUi = { show: true, editing: false, sel: "west", axes: null };
+// Shift+arrow = the big step: merge into bindKeys({ shift })
+export const FIELD_SHIFT = Object.fromEntries(["left", "right", "up", "down"].map((d) => [`goals.${d}`, { big: true }]));
+
+// the field axis (+-x or +-y, camera field frame) whose picture direction best matches an arrow key
+function fieldDir(dir) {
+  const want = { left: [-1, 0], right: [1, 0], up: [0, -1], down: [0, 1] }[dir];
+  const A = fieldUi.axes || { ex: [1, 0], ey: [0, -1] };
+  let best = null;
+  for (const [fx, fy, v] of [[1, 0, A.ex], [-1, 0, [-A.ex[0], -A.ex[1]]], [0, 1, A.ey], [0, -1, [-A.ey[0], -A.ey[1]]]]) {
+    const d = (v[0] * want[0] + v[1] * want[1]) / (Math.hypot(v[0], v[1]) || 1);
+    if (!best || d > best.d) best = { d, f: [fx, fy] };
+  }
+  return best.f;
+}
+
+// keys for the field overlay and Edit goals (screen-local ops; the edits themselves are the goals.* server ops,
+// idle + camera only). Returns ops for chaining.
+export function fieldKeys(ops) {
+  const G = (s) => (s && s.goals) || {};
+  const editing = () => fieldUi.editing ? {} : { reason: "Edit goals first (L)" };
+  const step = (s, a) => { const st = G(s).step || [0.01, 0.05]; return a && a.big ? st[1] : st[0]; };
+  const move = (dir) => (s, a) => { const [fx, fy] = fieldDir(dir), k = step(s, a);
+    return ops.run("goals.nudge", { goal: fieldUi.sel, dx: fx * k, dy: fy * k }); };
+  const width = (k) => (s) => ops.run("goals.nudge", { goal: fieldUi.sel, dw: k * step(s) });
+  const toggle = (s) => {
+    if (fieldUi.editing) {
+      fieldUi.editing = false;
+      if (!G(s).saved) ops.toast("Goal edit is live but NOT saved: L, then Enter saves it (Reset goes back to the fit)", "bad");
+      return;
+    }
+    if (!G(s).editable) { ops.toast(G(s).reason || "Edit goals: camera only, idle only", "bad"); return; }
+    fieldUi.editing = true; fieldUi.show = true;
+  };
+  ops.local({ name: "field.lines", label: "Lines", key: "F", run: () => { fieldUi.show = !fieldUi.show; },
+              avail: () => ({ label: fieldUi.show ? "Hide lines" : "Show lines" }) })
+     .local({ name: "goals.edit", label: "Edit goals", key: "L", run: toggle,
+              avail: (s) => fieldUi.editing ? { label: "Done", state: "on" } : G(s).editable ? { label: "Edit goals" }
+                : { reason: G(s).reason || "camera only", label: "Edit goals" } });
+  for (const d of ["left", "right", "up", "down"])
+    ops.local({ name: `goals.${d}`, label: "Move goal", key: `Arrow${d[0].toUpperCase()}${d.slice(1)}`, run: move(d), avail: editing });
+  ops.local({ name: "goals.switch", label: "Other goal", key: "X", run: () => { fieldUi.sel = fieldUi.sel === "west" ? "east" : "west"; }, avail: editing })
+     .local({ name: "goals.wider", label: "Wider", key: "=", run: width(1), avail: editing })
+     .local({ name: "goals.wider2", label: "Wider", key: "+", run: width(1), avail: editing })
+     .local({ name: "goals.narrower", label: "Narrower", key: "-", run: width(-1), avail: editing })
+     .local({ name: "goals.narrower2", label: "Narrower", key: "_", run: width(-1), avail: editing })
+     .local({ name: "goals.enter", label: "Save goals", key: "Enter", avail: editing,
+              run: async () => { const r = await ops.run("goals.save", {}, { done: "Goals saved to field.json" }); if (r && r.ok) fieldUi.editing = false; } });
+  return ops;
+}
 
 const D = 0.11, EXTRAP = 0.15, TRAIL_S = 1.4, PRED_H = 3.0, PRED_STEP = 0.1, TAU = Math.PI * 2;
 
@@ -132,17 +188,98 @@ export function createPitch(cv, opts) {
     const v = cx.createRadialGradient(ox, oy, Math.min(W, H) * .35, ox, oy, Math.max(W, H) * .75);
     v.addColorStop(0, "#00000000"); v.addColorStop(1, "#00000070"); cx.fillStyle = v; cx.fillRect(0, 0, W, H);
   }
+  // ---- field overlay ----
+  // 0 hidden (F), 1 faint (a match / test runs), 2 full + labels (idle, or editing goals)
+  function overlayLevel() {
+    if (fieldUi.editing) return 2;
+    if (!fieldUi.show) return 0;
+    return S.mode === "idle" && !S.play.flow ? 2 : 1;
+  }
+  function tagText(text, at, col, fs, sel) {   // a label in screen space on a dark pill, kept inside the canvas
+    const [x0, y0] = M.p(at[0], at[1]);
+    if (!isFinite(x0) || !isFinite(y0)) return;
+    cx.save(); cx.font = `700 ${fs}px ${DISPLAY}`; cx.textBaseline = "middle";
+    const w = cx.measureText(text).width + fs * .9, h = fs * 1.45;
+    const x = Math.max(2, Math.min(cv.width - w - 2, x0 - w / 2)), y = Math.max(2, Math.min(cv.height - h - 2, y0 - h / 2));
+    cx.fillStyle = sel ? VOLT : "#08131fd9"; cx.beginPath(); cx.roundRect(x, y, w, h, h * .25); cx.fill();
+    if (!sel) { cx.strokeStyle = col; cx.lineWidth = Math.max(1, fs * .08); cx.stroke(); }
+    cx.fillStyle = sel ? "#08131f" : col; cx.fillText(text, x + fs * .45, y + h / 2 + fs * .06); cx.restore();
+  }
+  function drawOverlay(level, now) {
+    const g = S.goals && S.goals.geom;
+    if (!g) return false;
+    const lw = (k) => Math.max(1, k * dpr()), full = level === 2, edit = fieldUi.editing;
+    const stroke2 = (pts, col, w, close) => {   // dark outline under a bright line: readable on any floor
+      cx.strokeStyle = "#000000b3"; cx.lineWidth = w + lw(3); poly(pts, close); cx.stroke();
+      cx.strokeStyle = col; cx.lineWidth = w; poly(pts, close); cx.stroke();
+    };
+    cx.save(); cx.lineJoin = "round"; cx.lineCap = "round";
+    if (!full) {                                  // during play: faint fence + goal lines only
+      cx.globalAlpha = .5;
+      cx.strokeStyle = CHALK; cx.lineWidth = lw(1.5); poly(g.fence); cx.stroke();
+      for (const gl of Object.values(g.goals)) { cx.strokeStyle = COL[gl.team]; cx.lineWidth = lw(3); poly(gl.posts, false); cx.stroke(); }
+      cx.restore(); return true;
+    }
+    for (const gl of Object.values(g.goals)) { cx.fillStyle = COL[gl.team] + "44"; poly(gl.box); cx.fill(); }
+    stroke2(g.fence, CHALK, lw(3), true);
+    cx.save(); cx.setLineDash([lw(11), lw(7)]); cx.lineCap = "butt"; cx.strokeStyle = "#000000a0"; cx.lineWidth = lw(5); poly(g.keepin); cx.stroke();
+    cx.strokeStyle = VOLT; cx.lineWidth = lw(2.5); poly(g.keepin); cx.stroke(); cx.restore();
+    stroke2(g.centre, CHALK, lw(2.5), false);
+    stroke2(circlePts(0, 0, g.circle_r, 48), CHALK, lw(2.5), true);
+    cx.fillStyle = CHALK; poly(circlePts(0, 0, 0.025, 14)); cx.fill();
+    for (const [team, [x, y]] of Object.entries(g.kickoff)) {   // kickoff spots: a cross in the kit colour
+      const k = 0.07;
+      stroke2([[x - k, y], [x + k, y]], SOFT[team], lw(2.5), false); stroke2([[x, y - k], [x, y + k]], SOFT[team], lw(2.5), false);
+    }
+    const fs = Math.max(11 * dpr(), Math.min(17 * dpr(), cv.width / 75));
+    for (const [name, gl] of Object.entries(g.goals)) {
+      const sel = edit && fieldUi.sel === name, col = COL[gl.team];
+      if (sel) { cx.save(); cx.globalAlpha = CALM ? .7 : .45 + .35 * Math.sin(now / 220); cx.strokeStyle = VOLT; cx.lineWidth = lw(16); poly(gl.posts, false); cx.stroke(); cx.restore(); }
+      stroke2(gl.posts, col, lw(sel ? 7 : 6), false);
+      for (const [px0, py0] of gl.posts) {        // both posts: white disc, kit ring
+        const [qx, qy] = M.p(px0, py0), R = lw(6.5);
+        cx.fillStyle = "#fff"; cx.beginPath(); cx.arc(qx, qy, R, 0, TAU); cx.fill();
+        cx.strokeStyle = col; cx.lineWidth = lw(2.5); cx.stroke();
+      }
+      const bx = gl.box, out = [(bx[1][0] + bx[2][0]) / 2, 0];
+      tagText(`${gl.team.toUpperCase()} GOAL${sel ? " · EDITING" : ""}`, out, gl.team === "blue" ? SOFT.blue : SOFT.red, fs, sel);
+    }
+    const fl = g.fence, kp = g.keepin;
+    tagText("FENCE", [(fl[0][0] + fl[1][0]) / 2, (fl[0][1] + fl[1][1]) / 2], CHALK, fs * .85);
+    tagText(`KEEP-IN ${g.margin.toFixed(2)} m`, [(kp[2][0] + kp[3][0]) / 2, kp[2][1]], VOLT, fs * .85);
+    for (const [team, [x, y]] of Object.entries(g.kickoff)) tagText("KICKOFF", [x, y - 0.13], SOFT[team], fs * .75);
+    cx.restore();
+    if (edit) drawEditHud(fs);
+    return true;
+  }
+  function drawEditHud(fs) {   // what is selected, the edit so far, the keys
+    const G = S.goals || {}, e = G.edit || {}, sel = fieldUi.sel, cm = (v) => { const c = Math.round((v || 0) * 100); return `${c >= 0 ? "+" : "−"}${Math.abs(c)} cm`; };
+    const team = sel === "west" ? "BLUE" : "RED", wd = (e.goal_width != null ? e.goal_width : G.default_width || 0).toFixed(2);
+    const lines = [[`EDIT GOALS · ${team} GOAL (${sel})`, VOLT],
+      [`line ${cm(e[sel + "_dx"])} · mouth ${cm(e[sel + "_dy"])} · width ${wd} m · ${G.saved ? "saved" : "NOT SAVED"}`, G.saved ? CHALK : "#ffb020"],
+      ["←→↑↓ move (Shift ×5) · +/− width · X other goal · Enter save · L done", "#a9b8c9"]];
+    const x0 = (M.img ? M.img[0] : 0) + fs * .8, y0 = (M.img ? M.img[1] : 0) + fs * 3, lh = fs * 1.4;   // below the chips
+    cx.save(); cx.font = `700 ${fs}px ${DISPLAY}`; cx.textBaseline = "middle";
+    const w = Math.max(...lines.map(([t]) => cx.measureText(t).width)) + fs * 1.4;
+    cx.fillStyle = "#08131fe6"; cx.beginPath(); cx.roundRect(x0, y0, w, lh * lines.length + fs * .6, fs * .4); cx.fill();
+    cx.fillStyle = VOLT; cx.fillRect(x0, y0, fs * .25, lh * lines.length + fs * .6);
+    lines.forEach(([t, c], i) => { cx.fillStyle = c; cx.fillText(t, x0 + fs * .8, y0 + fs * .3 + lh * (i + .5)); });
+    cx.restore();
+  }
   function drawField(W, H, now) {
     const F = S.field, L = F.length / 2, Wd = F.width / 2, G = F.goal_width / 2, Dp = F.goal_depth;
     if (M.cam) {
       cx.drawImage(camImg, ...M.img);
       if (!M.ok) return;
-      cx.strokeStyle = "#ffffff66"; cx.lineWidth = 1.5 * dpr();
-      poly([[-L, Wd], [L, Wd], [L, -Wd], [-L, -Wd]]); cx.stroke();
-      poly([[0, Wd], [0, -Wd]], false); cx.stroke(); poly(circlePts(0, 0, 0.25, 48)); cx.stroke();
-      for (const [sx, team] of [[-1, "blue"], [1, "red"]]) {
-        cx.fillStyle = COL[team] + "38"; poly([[sx * L, G], [sx * (L + Dp), G], [sx * (L + Dp), -G], [sx * L, -G]]); cx.fill();
-        cx.strokeStyle = COL[team]; cx.lineWidth = 5 * dpr(); poly([[sx * L, G], [sx * L, -G]], false); cx.stroke();
+      const lv = overlayLevel();
+      if (lv && !drawOverlay(lv, now)) {   // (an app without goals.geom: the old thin lines)
+        cx.strokeStyle = "#ffffff66"; cx.lineWidth = 1.5 * dpr();
+        poly([[-L, Wd], [L, Wd], [L, -Wd], [-L, -Wd]]); cx.stroke();
+        poly([[0, Wd], [0, -Wd]], false); cx.stroke(); poly(circlePts(0, 0, 0.25, 48)); cx.stroke();
+        for (const [sx, team] of [[-1, "blue"], [1, "red"]]) {
+          cx.fillStyle = COL[team] + "38"; poly([[sx * L, G], [sx * (L + Dp), G], [sx * (L + Dp), -G], [sx * L, -G]]); cx.fill();
+          cx.strokeStyle = COL[team]; cx.lineWidth = 5 * dpr(); poly([[sx * L, G], [sx * L, -G]], false); cx.stroke();
+        }
       }
     } else {
       const key = [W, H, F.length, F.width, F.goal_width, F.goal_depth].join();
@@ -151,6 +288,7 @@ export function createPitch(cv, opts) {
         const keep = cx; cx = pitchCache.getContext("2d"); drawPitch(W, H); cx = keep;
       }
       cx.drawImage(pitchCache, 0, 0);
+      if (fieldUi.editing) drawOverlay(2, now);
     }
     const f = S.play.flow;
     if (f && f.phase === "kickoff") {        // kickoff spots, breathing
@@ -339,6 +477,9 @@ export function createPitch(cv, opts) {
     if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; }
     cx.clearRect(0, 0, W, H);
     M = mapping(W, H);
+    if (M.ok) { const o = M.p(0, 0), ax = M.p(1, 0), ay = M.p(0, 1);   // picture directions of +x / +y (arrow keys)
+      if ([...o, ...ax, ...ay].every(isFinite)) fieldUi.axes = { ex: [ax[0] - o[0], ax[1] - o[1]], ey: [ay[0] - o[0], ay[1] - o[1]] }; }
+    if (fieldUi.editing && S.goals && !S.goals.editable) fieldUi.editing = false;   // a match / test started
     drawField(W, H, now);
     if (!M.ok) return;
     const nowS = now / 1000, T = S.truth, Wd = S.world || { robots: {} }, stale = +S.params.stale_stop_s || 0.5;

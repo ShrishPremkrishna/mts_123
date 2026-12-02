@@ -156,7 +156,7 @@
 <div class="offline" id="offline"><b>App not reachable</b><span>Robots stop by themselves within 0.25 s. Restart fc/run.sh.</span></div>
 <script type="module">
 import { h, patch, pulse, keyOf, icon, NAME, cap, clock, ask, createStore, createOps, createToast } from "/kit/kit.js";
-import { createPitch } from "/kit/pitch.js";
+import { createPitch, fieldKeys, FIELD_SHIFT } from "/kit/pitch.js";
 import { robotCard, setupPress, setupAllBar } from "/kit/robots.js";
 import { createRobotFeed, hasFeed } from "/kit/feeds.js";
 const $ = (id) => document.getElementById(id);
@@ -182,6 +182,7 @@ ops.local({ name: "view.toggle", label: "Map", key: "C",
    .local({ name: "drawer.toggle", label: "Robots", key: "Tab", run: () => $("drawer").toggleAttribute("data-open") })
    .local({ name: "card.hide", label: "Hide card", key: "H", run: () => { hideCard = true; } })
    .local({ name: "robot.getup_next", label: "Get up", key: "G", run: getUpNext, avail: getUpAvail });
+fieldKeys(ops);   // F field lines, L Edit goals (arrows, +/-, X, Enter while editing)
 
 // G = Get up the robot that needs it (e-stopped / fallen; first one if both). Real robot: robot.getup (asks first,
 // tilt gate on the Pi); sim: clears the emulated latch. An IMU-fault latch is not a Get up: Ready after an IMU check.
@@ -430,10 +431,10 @@ function endCard(s) {
 const touchN = h("span", { class: "count num" }, "0");
 const touch = ops.prompt("T", touchN); touch.shiftArgs = { delta: -1 };
 const prompts = [ops.prompt("Space"), ops.prompt("Esc"), h("i", { class: "sep" }), ops.prompt("W"), ops.prompt("K"), ops.prompt("P"), ops.prompt("R"), ops.prompt("E"), touch, ops.prompt("G"),
-  h("i", { class: "grow" }), ops.prompt("C"), ops.prompt("1"), ops.prompt("2"), h("i", { class: "sep" }), ops.prompt("Tab")];
+  h("i", { class: "grow" }), ops.prompt("F"), ops.prompt("L"), ops.prompt("C"), ops.prompt("1"), ops.prompt("2"), h("i", { class: "sep" }), ops.prompt("Tab")];
 $("bar").replaceChildren(...prompts);
 // A (autoplay with the robot carrying the ball back) and V (cycle players) live in the modes strip now
-ops.bindKeys({ shift: { "match.touch": { delta: -1 } }, opts: { stop: { done: "Stopped" }, estop: { done: "E-stop sent", level: "bad" } } });
+ops.bindKeys({ shift: { "match.touch": { delta: -1 }, ...FIELD_SHIFT }, opts: { stop: { done: "Stopped" }, estop: { done: "E-stop sent", level: "bad" } } });
 
 // ---- robots drawer: the operator's menu (cards shared with the home screen) ----
 function renderDrawer(s) {

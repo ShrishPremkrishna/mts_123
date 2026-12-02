@@ -603,6 +603,35 @@ def _recalibrate(app, a):
     return app.recalibrate(timeout=8.0)
 
 
+def _when_goals(app):
+    why = app.goals_busy()
+    return {"reason": why} if why else {}
+
+
+@op("goals.nudge", "Move goal", "Camera only, idle only: move one goal mouth on the fitted field (metres, camera field "
+    "frame): dx along the length (+ = east), dy sideways (+ = north), dw widens both mouths. Live at once (brains, "
+    "keeper, referee, overlays); goals.save keeps it over a restart.", "camera", safety="params", when=_when_goals,
+    goal=P("str", "west (blue's goal) or east (red's)", required=True, choices=["west", "east"]),
+    dx=P("num", lo=-0.1, hi=0.1, default=0.0), dy=P("num", lo=-0.1, hi=0.1, default=0.0),
+    dw=P("num", lo=-0.1, hi=0.1, default=0.0))
+def _goals_nudge(app, a):
+    return app.goals_nudge(a["goal"], float(a["dx"]), float(a["dy"]), float(a["dw"]))
+
+
+@op("goals.save", "Save goals", "Camera only, idle only: write the goal edit to config/field.json (goal_edit), so it "
+    "survives a restart.", "camera", safety="params", when=_when_goals)
+def _goals_save(app, a):
+    return app.goals_save()
+
+
+@op("goals.reset", "Reset goals", "Camera only, idle only: back to the fitted goals (mouths centred on each end, "
+    "field.json width) and remove the saved edit.", "camera", safety="params", when=_when_goals,
+    ask="Back to the fitted goals: both goal lines, mouth centres and width. The saved goal edit is removed.",
+    confirm=P("bool", "set by the UI's question", choices=[True]))
+def _goals_reset(app, a):
+    return app.goals_save(reset=True)
+
+
 @op("ballcal", "Ball colour", "Camera only: ball HSV range at pixel (x, y) or (u, v) in [0, 1], else the most likely "
     "blob; show=true only reports.", "camera", extra=True)
 def _ballcal(app, a):
