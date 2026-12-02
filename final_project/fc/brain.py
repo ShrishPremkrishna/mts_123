@@ -1623,6 +1623,8 @@ class Brain:
         segment): walk through the ball at shot_vx (absolute), so it leaves with the trot's full speed. Release: once
         the ball runs clearly ahead (surface gap > shot_gap_m + 0.05) or another robot is within the guard's floor +
         shot_rel_m, stop pushing (v_des 0) for shot_hold_s or until the ball is slower than shot_roll_v, then play on.
+        A strike never starts with that robot already within the release distance (Dec 2 review: it struck one tick,
+        released >= 0.3 s and repeated, so the attacker barely pushed near the keeper).
         The guards stay on the body as always: the shot gives the ball speed before they bite, it never loosens them."""
         if p["shot_vx"] <= 0:
             self.shot = 0
@@ -1643,12 +1645,12 @@ class Brain:
             G = (self.att_x, B[1] + s * u[1])
             ok = abs(G[1]) < f.goal_width / 2 - br and all(
                 seg_dist(B, G, (o.x, o.y)) > rr + br + p["shot_clear_m"] for o in others)
-        if self.shot == 1:
-            floor = max(p["opp_stop_m"] - 0.09 * clamp(p["aggression"], 0.0, 1.0), 2 * rr + p["opp_gap_m"])
-            near = any(math.hypot(pose.x - o.x, pose.y - o.y) < floor + p["shot_rel_m"] for o in others)
-            if gap > p["shot_gap_m"] + 0.05 or near:
-                self.shot, self.shot_t = 2, t
-                return 0.0
+        floor = max(p["opp_stop_m"] - 0.09 * clamp(p["aggression"], 0.0, 1.0), 2 * rr + p["opp_gap_m"])
+        near = any(math.hypot(pose.x - o.x, pose.y - o.y) < floor + p["shot_rel_m"] for o in others)
+        if self.shot == 1 and (gap > p["shot_gap_m"] + 0.05 or near):
+            self.shot, self.shot_t = 2, t
+            return 0.0
+        ok = ok and (self.shot == 1 or not near)   # a strike starts only where it would not release at once
         self.shot = 1 if ok else 0
         return min(p["max_vx"], p["shot_vx"]) if ok else v_des
 

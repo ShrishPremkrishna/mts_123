@@ -1533,6 +1533,15 @@ def test_shot_fires_only_lined_up_in_range_with_a_clear_path_then_releases():
     d = 2 * WF.robot_radius + P["opp_gap_m"] + TUNE["shot_rel_m"] - 0.01        # just inside the release ring
     near = Pose(me.x + 0.8 * d, me.y + 0.6 * d, 0.0)
     assert shot(b, others=(near,), t=0.1)[0] == 0.0 and b.shot == 2
+    # Dec 2 review: another robot already inside the release ring (path still clear): no strike starts, so no
+    # strike-one-tick / release-0.3 s loop; the dribble keeps its own speed every tick
+    beside = Pose(me.x - 0.6 * d, me.y + 0.8 * d, 0.0)
+    b = Brain(BLUE, WF)
+    for i in range(30):
+        v, b = shot(b, others=(beside,), t=i / 30)
+        assert v == 0.2 and b.shot == 0
+    v, b = shot(b, others=(clear_k,), t=1.1)                                    # it steps away: the strike starts
+    assert v == 0.45 and b.shot == 1
 
 
 def test_shot_strikes_and_releases_in_decide_and_the_guard_keeps_the_body_gap():
