@@ -41,6 +41,9 @@ constant in TUNE, measured or found in the sim; notes/brain.md has the experimen
   wall_brake        deceleration the fence guard allows for, m/s^2 (lower = brakes earlier)
   aggression        Coach, 0..1: how close the ball player may come to the other robot (stop at 0.45 - 0.09a m,
                     never under 2 robot_radius + opp_gap_m = 0.42 m)
+  gait_up_s, gait_min_fast_s   gait commitment, s (0 = off): the walker hard-switches trot -> fast gait at vx 0.5
+                    (no blend, trained on 3-8 s steps of one gait), so the brain up-shifts only after wanting the fast
+                    gait gait_up_s and then stays fast >= gait_min_fast_s unless it really must slow (_gait)
 """
 from __future__ import annotations
 
@@ -58,6 +61,9 @@ DEFAULTS = {
     # shimmied the robot sideways at the ball): the centripetal cap |vx wz| (m/s^2, 0 = off) and the dribble line's
     # offset beside the ball line (TUNE comments explain both)
     "max_alat": 0.4, "dribble_side_m": 0.09,
+    # gait commitment (_gait), s, 0 = off: up-shift to the fast gait only after wanting it this long; once fast stay
+    # fast at least this long unless a real slow-down is needed (stop, turn on the spot, guard, ball close, arrival)
+    "gait_up_s": 0.0, "gait_min_fast_s": 0.0,
 }
 
 TUNE = {
@@ -68,6 +74,9 @@ TUNE = {
     # sideways speed given up while turning (shape): no vy at |wz| >= vy_wz_full rad/s. Nov 30 floor: the keeper
     # rolled over 1 s after guard took over 40-75 deg off its heading (vy 0.3 + wz 0.65 + a vx reversal)
     "vy_wz_full": 1.0,
+    # the robot's heading hold (robot/imu/heading_hold.py yaw_threshold) replaces a walking |wz| < 0.1 with its own
+    # correction: shape sends 0 (below wz_min / 2) or +-wz_min, so what we send (and _predict rolls) is what happens
+    "wz_min": 0.1,
     # Nov 30 floor: every fall / near-fall came in a fast yaw swing, often with a speed change (tilt > 20 deg 0.1 % ->
     # 2.5 % of moving samples vs Nov 27). shape caps the centripetal |vx wz| at max_alat m/s^2: vx slows (at decel_vx)
     # toward max_alat / |wz| for the turn wanted or still running, and wz waits for it. A pose older than pose_turn_s
@@ -174,8 +183,9 @@ def shape(cmd: Cmd, prev: Cmd, dt: float, params: dict) -> Cmd:
     second; vx and wz toward zero at decel_vx / decel_wz if set). Centripetal cap |vx wz| <= max_alat: the vx target
     shrinks to max_alat / |wz| (the bigger of the wanted and the shaped wz) and ramps there; wz is held to max_alat / |vx|
     meanwhile, so a turn at speed slows first and a speed change never jumps. Sideways speed shrinks while turning: |vy|
-    <= max_vy * (1 - |wz| / vy_wz_full) (the shaped wz; vy gives way at once). Every reversal passes zero at the decel
-    rate, and so does every stop: an all-zero command ramps like any other (Nov 30: speed steps tip the robot). An
+    <= max_vy * (1 - |wz| / vy_wz_full) (the shaped wz; vy gives way at once). |wz| < wz_min (the robot's heading-hold
+    deadband) goes out as 0 or +-wz_min (toward a turn wanted >= wz_min / 2 that way). Every reversal passes zero at
+    the decel rate, and so does every stop: an all-zero command ramps like any other (Nov 30: speed steps tip the robot). An
     emergency stop never comes here: the app sends it as is and resets the ramp memory (App._decide). The caller keeps
     the returned Cmd as the next `prev`."""
     q = lambda k: params[k] if k in params else DEFAULTS[k] if k in DEFAULTS else TUNE[k]  # noqa: E731
@@ -196,6 +206,9 @@ def shape(cmd: Cmd, prev: Cmd, dt: float, params: dict) -> Cmd:
     vx = prev.vx + clamp(vx - prev.vx, -ax, ax)
     if ac > 0 and abs(vx * wz) > ac:  # ... and the turn waits for the speed
         wz = math.copysign(ac / abs(vx), wz)
+    hh = q("wz_min")  # the robot's heading hold replaces a walking |wz| < 0.1 with its own: send 0 or >= 0.1
+    if abs(wz) < hh:  # +-wz_min toward a turn wanted >= wz_min / 2 that way; 0 otherwise (a ramp to 0 never sticks)
+        wz = math.copysign(hh, wz) if wz * wz_t > 0 and abs(wz_t) >= hh / 2 else 0.0
     vym = q("max_vy") * clamp(1.0 - abs(wz) / max(1e-6, q("vy_wz_full")), 0.0, 1.0)  # turning: less sideways
     vy = clamp(cmd.vy, -q("max_vy"), q("max_vy"))
     vy = clamp(prev.vy + clamp(vy - prev.vy, -ay, ay), -vym, vym)
@@ -288,6 +301,11 @@ class Brain:
         self.unstick_until = -1.0
         self.fast = False         # commanding the walker's fast gait (vx >= gait_hi)
         self.upshift_t = -1e9     # earliest time the next up-shift is allowed
+        self.fast_t = -1e9        # start of the current fast stint
+        self.want_fast_t = None   # since when the want has been >= gait_hi (None = not now)
+        self.slow = False         # this tick's want carries a real slow-down (guard, ball close, arrival, spin)
+        self.gait_note = None     # this tick's gait commitment event: "held" / "forced" (dbg "gait")
+        self.gait_forced = 0      # fast stints cut short by a real slow-down since reset
         self.dr_a = 0.0           # dribble: commanded vx acceleration (jerk-limited)
         self.dr_bv: tuple | None = None  # dribble: filtered ball velocity
         self.dr_P: tuple | None = None   # dribble: filtered meeting point
@@ -324,7 +342,7 @@ class Brain:
         dt = 1.0 / p.get("loop_hz", 30) if self.last_t is None else clamp(t - self.last_t, 0.0, 0.25)
         self.last_t = t
         task = p.get("coach_task")
-        self.solo, self.fenced = not task, False
+        self.solo, self.fenced, self.slow = not task, False, False
         me = world.robots.get(self.cfg.id)
         dr_s = p["occl_pose_s"] if self.solo else 0.0  # own tag hidden: keep playing this long (vs a human)
         if me is None or t - me.t > max(p["pose_stale_s"], dr_s):  # own tag lost: an ordinary stop, ramped
@@ -350,6 +368,8 @@ class Brain:
             want, dbg = self._goto_test(pose, others, p)
             cmd = self._smooth(self._guards(pose, want, dbg, world, t, p), dt, p, t)
             dbg.update(role="goto", pose=[round(pose.x, 3), round(pose.y, 3), round(pose.yaw, 3)])
+            if self.gait_note:
+                dbg["gait"] = self.gait_note
             return cmd, dbg
         est = self._ball_est(world.ball, pose, t, p)
         occ = "+".join(k for k, v in (("pose", pose_hid), ("ball", self.b_state in ("occluded", "lost"))) if v)
@@ -399,6 +419,8 @@ class Brain:
         cmd = self._smooth(want, dt, p, t)
         dbg.update(role=role, pose=[round(pose.x, 3), round(pose.y, 3), round(pose.yaw, 3)],
                    ball=[round(B[0], 3), round(B[1], 3)], **info)
+        if self.gait_note:   # gait commitment: "held" fast through a dip, or "forced" down by a real slow-down
+            dbg["gait"] = self.gait_note
         if role == "defend" and task and self.jk:  # Play screen: the shadow line ball -> J
             dbg["shadow"] = [[round(B[0], 3), round(B[1], 3)], [round(self.jk[0], 3), round(self.jk[1], 3)]]
         if self.solo:
@@ -409,11 +431,14 @@ class Brain:
     def _guards(self, pose: Pose, want: Cmd, dbg: dict, world: World, t: float, p: dict) -> Cmd:
         """Safety on every walking command, any role and goto: the fence guard, then no rams on any other robot on
         the field (with or without a Coach task)."""
+        w0 = want.vx
         want, self.fenced = self._fence_guard(pose, want, p)  # (a fence guard's command passes the reversal hold)
         if self.fenced:
             dbg["fence"] = 1
         near, vel = self._movers(world, t, p)
-        return self._opp_guard(pose, want, near, p, vel) if near else want
+        want = self._opp_guard(pose, want, near, p, vel) if near else want
+        self.slow |= want.vx < w0 - 1e-6   # a guard slowed us: a real slow-down for the gait commitment
+        return want
 
     def sent(self, cmd: Cmd) -> None:
         """Tell the brain what actually went to the robot when the caller overrode it (stale stop,
@@ -593,6 +618,7 @@ class Brain:
         if not pose_occ:
             return want
         k = p["occl_speed"]
+        self.slow = True
         return Cmd(want.vx * k, want.vy * k, want.wz * k, want.tag)
 
     # ------------------------------------------------------------------ ball prediction
@@ -926,6 +952,7 @@ class Brain:
         hx, hy = ux + avoid * rx, uy + avoid * ry
         err = wrap(math.atan2(hy, hx) - pose.yaw)
         speed = vmax * (min(1.0, d / slow_r) if slow_r > 0 else 1.0)
+        self.slow |= d < slow_r   # arriving: a real slow-down
         sign = 1.0
         if allow_back and abs(err) > 2.0 and d < 0.4:
             err, sign = wrap(err + math.pi), -1.0
@@ -1185,6 +1212,7 @@ class Brain:
         spin = abs(alpha) > math.radians(75) and not self.dr_line
         if spin:
             v_des = 0.0
+        self.slow |= spin or gap < 0.25   # turn on the spot / the ball close: real slow-downs (_gait)
         # jerk-limited speed (time constant 0.25 s toward v_des)
         dec = p["decel_vx"] or p["accel_vx"]
         a_t = clamp((v_des - v_now) / 0.25, -dec, p["accel_vx"])
@@ -1464,23 +1492,42 @@ class Brain:
             return want
         cap = p["contact_vx"] + max(0.0, gap) / p["contact_slow_m"] * max(0.0, p["max_vx"] - p["contact_vx"])
         cap /= max(bear, 0.5)
-        return want if want.vx <= cap else Cmd(cap, want.vy, want.wz, want.tag)
+        if want.vx <= cap:
+            return want
+        self.slow = True
+        return Cmd(cap, want.vy, want.wz, want.tag)
 
     def _gait(self, want: Cmd, t: float, p: dict) -> Cmd:
-        """The walker switches gait at vx 0.5: keep the forward target out of (gait_lo, gait_hi). Below the band
-        unless the want reaches gait_hi; once fast, stay >= gait_hi while the want is above the band middle.
-        Down-shifts are immediate; an up-shift waits gait_hold_s after the last down-shift."""
+        """The walker hard-switches gait at vx 0.5 (no blend, no hysteresis): keep the forward target out of
+        (gait_lo, gait_hi). Below the band unless the want reaches gait_hi; once fast, stay >= gait_hi while the want
+        is above the band middle. An up-shift waits gait_hold_s after the last down-shift and needs the want >=
+        gait_hi for gait_up_s. Commitment: a fast stint lasts >= gait_min_fast_s; inside it a want below the middle
+        is held at gait_hi (the turn gives way: |wz| <= max_alat / vx) unless it is a real slow-down (vx <= 0.02:
+        stop, turn on the spot, reverse; or self.slow: a guard, the ball close, arrival, own tag hidden), which
+        down-shifts at once and is counted (gait_forced, dbg gait "forced")."""
         lo, hi = p["gait_lo"], p["gait_hi"]
         v = min(want.vx, p["max_vx"])
+        wz, self.gait_note = want.wz, None
+        self.want_fast_t = (t if self.want_fast_t is None else self.want_fast_t) if v >= hi else None
         if self.fast and v < 0.5 * (lo + hi):
-            self.fast, self.upshift_t = False, t + p["gait_hold_s"]
-        elif not self.fast and v >= hi and t >= self.upshift_t and p["max_vx"] >= hi:
-            self.fast = True
+            if t - self.fast_t < p["gait_min_fast_s"] and v > 0.02 and not self.slow:
+                self.gait_note, v = "held", hi
+                ac = p["max_alat"]
+                if ac > 0:   # the committed speed keeps its gait; the turn gives way instead of the speed
+                    wz = clamp(wz, -ac / hi, ac / hi)
+            else:
+                if t - self.fast_t < p["gait_min_fast_s"]:
+                    self.gait_note = "forced"
+                    self.gait_forced += 1
+                self.fast, self.upshift_t = False, t + p["gait_hold_s"]
+        elif (not self.fast and v >= hi and t >= self.upshift_t and p["max_vx"] >= hi
+              and t - self.want_fast_t >= p["gait_up_s"]):
+            self.fast, self.fast_t = True, t
         if self.fast:
             v = max(v, hi)
         elif v > lo:
             v = lo
-        return want if v == want.vx else Cmd(v, want.vy, want.wz, want.tag)
+        return want if (v, wz) == (want.vx, want.wz) else Cmd(v, want.vy, wz, want.tag)
 
     def _smooth(self, want: Cmd, dt: float, p: dict, t: float) -> Cmd:
         o = self.out

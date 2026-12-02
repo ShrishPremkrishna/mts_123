@@ -30,7 +30,7 @@ def run(brain, w_fn, n, params=P, dt=1 / 30):
 
 
 def test_settings_are_few_and_everything_else_is_fixed_tuning():
-    assert len(DEFAULTS) <= 17 and not set(DEFAULTS) & set(TUNE)
+    assert len(DEFAULTS) <= 20 and not set(DEFAULTS) & set(TUNE)
     assert merged({"max_vx": 0.9})["max_vx"] == 0.9 and merged({})["dribble_close"] == 0.55
 
 
@@ -129,7 +129,7 @@ def test_clamps_and_rate_limits():
     for cmd, _ in res:
         assert abs(cmd.vx) <= 0.1 + 1e-9 and abs(cmd.wz) <= 0.4 + 1e-9 and abs(cmd.vy) <= q["max_vy"] + 1e-9
         assert abs(cmd.vx - prev.vx) <= q["accel_vx"] / 30 + 1e-9
-        assert abs(cmd.wz - prev.wz) <= q["accel_wz"] / 30 + 1e-9
+        assert abs(cmd.wz - prev.wz) <= max(q["accel_wz"] / 30, TUNE["wz_min"]) + 1e-9  # (heading-hold step)
         prev = cmd
 
 
@@ -227,7 +227,7 @@ def test_goto_mode_reaches_then_turns_then_stops():
     _, d = b.decide(world(0.1, (0.5, 0.2, 0.0), ball=None), q)
     assert d["phase"] == "goto_turn"
     cmd, d = b.decide(world(0.2, (0.5, 0.21, math.pi / 2), ball=None), q)
-    assert d["done"] and cmd.vx == 0.0 and cmd.vy == 0.0 and abs(cmd.wz) < 0.1  # a brain stop ramps (ramp_stop)
+    assert d["done"] and cmd.vx == 0.0 and cmd.vy == 0.0 and abs(cmd.wz) <= 0.1 + 1e-9  # a brain stop ramps
     _, d = b.decide(world(0.3, (0.5, 0.21, 0.0), ball=None), {**q, "goto_yaw": None})
     assert d["done"]  # no heading requested
 
@@ -251,6 +251,51 @@ def test_fast_mode_skips_the_gait_band_and_cruises():
     assert c._gait(Cmd(0.5, 0, 0), 0.0, FAST).vx == 0.45 and not c.fast  # below the middle: down-shift
     assert c._gait(Cmd(0.7, 0, 0), 0.1, FAST).vx == 0.45  # up-shift waits gait_hold_s
     assert c._gait(Cmd(0.7, 0, 0), 0.7, FAST).vx == 0.7
+
+
+GAIT = {**FAST, "gait_up_s": 1.5, "gait_min_fast_s": 1.5}
+
+
+def test_gait_commitment_upshifts_late_and_holds_a_fast_stint():
+    """The walker hard-switches trot -> fast at vx 0.5: up-shift only after wanting fast gait_up_s, then stay fast
+    gait_min_fast_s through dips (the turn gives way); a real slow-down still passes and is counted."""
+    c = Brain(BLUE, F)
+    assert c._gait(Cmd(0.7, 0, 0), 0.0, GAIT).vx == 0.45          # wanting fast: still trotting
+    assert c._gait(Cmd(0.7, 0, 0), 1.0, GAIT).vx == 0.45
+    assert c._gait(Cmd(0.4, 0, 0), 1.2, GAIT).vx == 0.4           # a dip restarts the wait
+    assert c._gait(Cmd(0.7, 0, 0), 1.3, GAIT).vx == 0.45
+    assert c._gait(Cmd(0.7, 0, 0), 2.7, GAIT).vx == 0.45 and not c.fast
+    assert c._gait(Cmd(0.7, 0, 0), 2.85, GAIT).vx == 0.7 and c.fast  # wanted fast 1.5 s: up-shift
+    held = c._gait(Cmd(0.3, 0, 2.0), 3.5, GAIT)                    # a dip inside the stint: held fast
+    assert held.vx == 0.6 and c.fast and c.gait_note == "held"
+    assert abs(held.wz - GAIT["max_alat"] / 0.6) < 1e-9            # ... and the turn gives way (|vx wz| <= max_alat)
+    assert c._gait(Cmd(0.3, 0, 0), 4.4, GAIT).vx == 0.3 and not c.fast and c.gait_note is None  # stint over
+    assert c.gait_forced == 0
+    # real slow-downs inside a stint pass at once and are counted: a stop, and a flagged slow-down (guard, ball close)
+    for want, slow in ((Cmd(0.0, 0, 1.0), False), (Cmd(0.3, 0, 0), True)):
+        c = Brain(BLUE, F)
+        c.fast, c.fast_t = True, 0.0
+        c.slow = slow
+        assert c._gait(want, 0.5, GAIT).vx == want.vx and not c.fast and c.gait_note == "forced" and c.gait_forced == 1
+    # off (0): today's behaviour, an immediate down-shift
+    c = Brain(BLUE, F)
+    c.fast, c.fast_t = True, 0.0
+    assert c._gait(Cmd(0.3, 0, 0), 0.1, FAST).vx == 0.3 and not c.fast and c.gait_note is None
+
+
+def test_gait_commitment_in_a_walk_and_guards_still_slow():
+    """goto walk at 0.75 with commitment on: trots gait_up_s before the fast gait, never inside the band; a fence
+    guard's slow-down marks the want as a real slow-down."""
+    b = Brain(BLUE, WF)
+    q = {**GAIT, "role_mode": "goto", "goto_x": 1.2, "goto_y": 0.0}
+    res = run(b, lambda t: world(t, (-1.4, 0.0, 0.0), ball=None), 75, q)
+    vxs = [c.vx for c, _ in res]
+    assert not [v for v in vxs if 0.45 + 1e-9 < v < 0.6 - 1e-9]
+    first_fast = next(i for i, v in enumerate(vxs) if v >= 0.6)
+    assert first_fast / 30 >= GAIT["gait_up_s"] - 0.05 and max(vxs) > 0.7
+    b = Brain(BLUE, WF)
+    b._guards(Pose(0.0, WF.width / 2 - 0.25, math.pi / 2), Cmd(0.75, 0, 0), {}, World(0.0, None, {}), 0.0, q)
+    assert b.slow   # walking at the fence: capped, a real slow-down
 
 
 def test_pace_caps_the_closing_speed_near_the_ball():
@@ -921,7 +966,7 @@ def test_shape_caps_the_centripetal_acceleration_by_slowing_first():
     prev = Cmd(0.8, 0, 0)
     for c in seq:
         assert abs(c.vx * c.wz) <= ac + 1e-9
-        assert abs(c.vx - prev.vx) <= q["decel_vx"] * dt + 1e-9 and abs(c.wz - prev.wz) <= q["accel_wz"] * dt + 1e-9
+        assert abs(c.vx - prev.vx) <= q["decel_vx"] * dt + 1e-9 and abs(c.wz - prev.wz) <= max(q["accel_wz"] * dt, TUNE["wz_min"]) + 1e-9
         prev = c
     assert abs(seq[-1].vx - ac / 1.2) < 1e-6 and abs(seq[-1].wz - 1.2) < 1e-6  # settles on the turn, slower
     assert abs(seq[0].vx - (0.8 - q["decel_vx"] * dt)) < 1e-9  # braking starts on the first tick
@@ -939,8 +984,8 @@ def test_shape_reversals_pass_zero_at_the_decel_rate():
     assert (first_back + 1) * dt >= 0.8 / q["decel_vx"] - 1e-9  # 0.67 s to zero, not a jump
     assert all(abs(b.vx - a.vx) <= q["decel_vx"] * dt + 1e-9 for a, b in zip(seq, seq[1:]))
     seq = _shaped(q, Cmd(0, 0, 1.2), [Cmd(0, 0, -1.2)] * 60)
-    assert all(abs(b.wz - a.wz) <= q["decel_wz"] * dt + 1e-9 for a, b in zip(seq, seq[1:]))
-    assert sum(c.wz > 0 for c in seq) >= int(1.2 / q["decel_wz"] / dt) - 1
+    assert all(abs(b.wz - a.wz) <= q["decel_wz"] * dt + TUNE["wz_min"] + 1e-9 for a, b in zip(seq, seq[1:]))  # + deadband
+    assert sum(c.wz > 0 for c in seq) >= int((1.2 - TUNE["wz_min"]) / q["decel_wz"] / dt) - 1
     # every zero ramps at decel (only the app's emergency stops bypass shape)
     assert abs(shape(Cmd(0, 0, 0), Cmd(0.8, 0, 0.3), dt, q).vx - (0.8 - q["decel_vx"] * dt)) < 1e-9
     seq = _shaped(q, Cmd(0.8, 0, 0.3), [Cmd.stop("stale")] * 30)
