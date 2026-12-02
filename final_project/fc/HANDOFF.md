@@ -34,6 +34,8 @@ Read this first, then [AGENTS.md](../../AGENTS.md) (rules: git, docs, robot safe
 
 - **First principles.** Find the mechanism before the fix: read the logs, run folders and video; measure.
 - **Root cause, not patches.** Fix why it broke (e.g. fsync the state file, don't just delete it).
+  Break a symptom down by cause from floor logs before fixing; any stopgap (rate limit, hold, hysteresis) is a
+  flag that defaults off, used only when truly necessary.
 - **Iterate.** Smallest change → test (sim, then floor) → measure → next. No big one-shot builds.
 - **Simplicity.** Deletions over rewrites; reuse what exists; no new layers, modes or params without a measured gain.
   Owner dislikes bloat and preset layering.
