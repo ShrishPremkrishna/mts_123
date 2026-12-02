@@ -186,8 +186,13 @@ class MatchFlow:
         self._set("countdown" if self.paused_from in ("play", "countdown") else self.paused_from, now)
         return True
 
-    def reposition(self, now: float) -> None:
+    def reposition(self, now: float) -> bool:
+        """Robots walk back to their kickoff spots. Refused while paused (a pause is only left by Resume, with its
+        countdown: Reset used to send a paused match straight into the kickoff walk) and at full time."""
+        if self.phase in ("paused", "full_time"):
+            return False
         self._set("kickoff", now)
+        return True
 
     def force_start(self, now: float) -> bool:
         """Operator: start now without waiting for positions / the ball."""
@@ -239,10 +244,7 @@ class MatchFlow:
         out = []
         ph, el = self.phase, now - self.t_phase
         if ph == "play":
-            for team in goals:
-                self.score[team] += 1
-                self.goals.append({"team": team, "clock": round(self.clock, 1), "n": len(self.goals) + 1})
-                out.append(f"goal:{team}")
+            out += self._count(goals)
             if goals:
                 self.scorer = goals[-1]
                 # celebrate only a goal by a playing robot's team (a human scoring vs one robot: plain goal pause)
@@ -275,9 +277,20 @@ class MatchFlow:
                 self._set("play", now)
                 out.append("play")
         elif ph == "paused":
+            if goals and self.paused_from == "play":
+                # the ball rolled in after a pause from play (Space, P, a fall): the goal counts, and Resume goes on
+                # from the after-goal step (a kickoff walk or a ball-at-rest restart), not straight back into play
+                out += self._count(goals)
+                self.scorer, self.paused_from = goals[-1], self._after_goal(p)
             if self.pause_end_left(now, p) <= 0.0:
                 out.append("pause_timeout")    # the app ends the match (one event per tick until it does)
         return out
+
+    def _count(self, goals: list[str]) -> list[str]:
+        for team in goals:
+            self.score[team] += 1
+            self.goals.append({"team": team, "clock": round(self.clock, 1), "n": len(self.goals) + 1})
+        return [f"goal:{team}" for team in goals]
 
     def _after_goal(self, p: dict) -> str:
         return "kickoff" if p.get("restart_mode", self.restart_mode) == "kickoff" else "restart"
@@ -800,6 +813,15 @@ class Warmup:
         st["step"], st["t"], st["near_t"] = step, now, None
         out.append(f"step:{rid}:{step}")
 
+    def _home_done(self, rid: str, now: float, out: list[str]) -> None:
+        """rid's home step is over (at its spot, or timed out): done, or the next warm-up loop."""
+        st = self.st[rid]
+        if self.finishing or (self.loops and st["loop"] >= self.loops):
+            self._go(rid, "done", now, out)
+        else:
+            st["loop"] += 1
+            self._go(rid, WARM_MOVES[0], now, out)
+
     def update(self, now: float, world: World | None, debug: dict, params: dict) -> list[str]:
         """Advance every robot. Returns events "step:<rid>:<step>", "recentre:<rid>" and "done"."""
         out: list[str] = []
@@ -815,6 +837,8 @@ class Warmup:
                 self._go(rid, "home", now, out)
             if pose is None:
                 self.want[rid] = ("stop", "stale")
+                if st["step"] == "home" and now - st["t"] > WARM["home_max_s"]:   # unseen: home still times out
+                    self._home_done(rid, now, out)
                 continue
             step, t = st["step"], now - st["t"]
             if step == "home":
@@ -823,11 +847,7 @@ class Warmup:
                         or bool((debug.get(rid) or {}).get("done")))
                 st["near_t"] = (now if st.get("near_t") is None else st["near_t"]) if near else None
                 if (near and now - st["near_t"] >= WARM["home_hold_s"]) or t > WARM["home_max_s"]:
-                    if self.finishing or (self.loops and st["loop"] >= self.loops):
-                        self._go(rid, "done", now, out)
-                    else:
-                        st["loop"] += 1
-                        self._go(rid, WARM_MOVES[0], now, out)
+                    self._home_done(rid, now, out)
                 else:
                     self.want[rid] = ("goto", (spot[0], spot[1], spot[2], WALK_VX))
                     continue

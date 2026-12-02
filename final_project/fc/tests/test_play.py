@@ -630,3 +630,26 @@ def test_every_brain_phase_has_an_action_label():
     missing = {ph for ph in found if phase_key("clear_" + ph if ph in clear else ph) not in ACTION}
     assert not missing
     assert not {"line_up", "charge", "approach", "push"} & set(ACTION)   # no labels for phases the brain lost
+
+
+def test_a_goal_while_paused_from_play_counts_and_resume_restarts():
+    """Dec 2 audit: a ball rolling in after Space / P / a fall was dropped (goals were read only in play), and the
+    match resumed into play with the ball in the net. Now it counts and Resume goes to the after-goal restart."""
+    f = MatchFlow([BLUE, RED], F, 0.0, kickoff=False)
+    run(f, 0, 1.5, ball=(0.3, 0.2))
+    assert f.phase == "play" and f.pause(1.5, "STOP (Space)")
+    evs, t = run(f, 1.5, 2.0, ball=(1.6, 0.0), goals_at=[(1.6, "red")])
+    assert evs == ["goal:red"] and f.score["red"] == 1 and f.phase == "paused"
+    assert f.resume(t) and f.phase == "restart"
+    g = MatchFlow([BLUE, RED], F, 0.0, kickoff=False)            # paused before play (countdown): no goal possible
+    g.pause(0.1)
+    assert run(g, 0.1, 0.5, ball=(1.6, 0.0), goals_at=[(0.2, "red")])[0] == [] and g.score["red"] == 0
+
+
+def test_reposition_refused_while_paused_or_at_full_time():
+    f = MatchFlow([BLUE, RED], F, 0.0, kickoff=False)
+    run(f, 0, 1.5, ball=(0.3, 0.2))
+    f.pause(1.5)
+    assert not f.reposition(1.6) and f.phase == "paused"
+    f.resume(1.7)
+    assert f.reposition(1.8) and f.phase == "kickoff"

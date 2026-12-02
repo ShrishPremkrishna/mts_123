@@ -150,7 +150,8 @@ STACK_HEADING_HOLD = ("on", "off")
 STOCK_SPEED_CAP = 0.49                             # walker cap without --speed-cap
 STACK_BACK_CAP = (0.30, 0.60)                      # = robot/stack_overlay.py BACK_CAP_RANGE (walker max_vx_backward)
 ESTOP_RESEND_S = 3.0                               # after the burst, resend e-stop each tick until an ack confirms it
-KICKOFF_ABSENT_S = 3.0     # kickoff stops waiting for a playing robot not seen this long (a tag blip is shorter)
+KICKOFF_ABSENT_S = 3.0     # a playing robot not seen this long is gone (a tag blip is shorter): the kickoff stops
+                           # waiting for it; no playing robot seen this long pauses a match (camera lost)
 
 
 def _dur(s: float) -> str:
@@ -1180,6 +1181,10 @@ class App:
                 self._restart_from_zero(r.id, "no_link")
                 if self.mode != "idle":
                     self.say(f"NO LINK to {r.id}: sending zero, brain and ramp reset", robot=r.id)
+                # a playing robot losing its link pauses the match like a fall (the clock ran to full time with both
+                # links lost: run 20261202T114551Z). Resume (P) goes on without it if the operator wants.
+                if self.flow is not None and r.id in self.flow.cfg and self.flow.phase in ("countdown", "play"):
+                    self._pause_match(f"{r.id.upper()} NO LINK")
             elif up and r.id in self.link_lost:
                 self.link_lost.discard(r.id)
                 self._restart_from_zero(r.id, "link_back")
@@ -1984,6 +1989,8 @@ class App:
                 self._finish("full_time", score=dict(f.score), touches=f.touches, goals=f.goals,
                              time_s=round(now - t["t0"], 1))
                 return
+        if f.phase in ("countdown", "play") and all(now - self._seen_t.get(r, -math.inf) > KICKOFF_ABSENT_S for r in f.cfg):
+            self._pause_match("NO CAMERA: no robot seen")    # the camera is gone: nobody can play, the clock stops
         self.score = dict(f.score)
         if f.phase != before:
             if f.phase == "celebrate":
@@ -2190,6 +2197,8 @@ class App:
             if a == "estop_clear":
                 return self._estop_clear_sim(body.get("robot"))
             if a == "go":
+                if self.flow is not None:
+                    return self._match_running()
                 self._begin("play", None)
                 return {"ok": True}
             if a == "teleop":
@@ -2246,7 +2255,13 @@ class App:
             f.touches = max(0, f.touches + d)
             self.say(f"referee touch {'+1' if d > 0 else '-1'} -> {f.touches}", touches=f.touches)
             return {"ok": True, "touches": f.touches}
-        if a in ("kickoff", "play_here"):
+        if a in ("kickoff", "play_here", "restart"):
+            # one match at a time: K / P used to replace a running match (score wiped, no question). Restart is the
+            # only way to start over, and its op asks first (ops.match.restart).
+            if a == "restart" and not f:
+                return {"ok": False, "error": "no match running"}
+            if a != "restart" and f:
+                return {"ok": False, "error": "a match is running: Restart (asks first) or End match"}
             halted = [r for r in self.playing if self.halted(r)]
             if halted:
                 return {"ok": False, "error": self.halt_reason(halted)}
@@ -2283,7 +2298,8 @@ class App:
                 self.say("Resumed without " + "; ".join(out.values()))
             return {"ok": True, "phase": f.phase, "without": sorted(out)}
         if a == "reposition":
-            f.reposition(now)
+            if not f.reposition(now):
+                return {"ok": False, "error": f"cannot reset in phase {f.phase}" + (": Resume first" if f.phase == "paused" else "")}
             return {"ok": True}
         if a == "job":
             rid, job = body.get("robot"), body.get("job")
@@ -2293,7 +2309,9 @@ class App:
             self.ticker.add(rid, self.cfg[rid].team, f"Operator: {rid.capitalize()} plays "
                             + {"auto": "either job (auto)", "attack": "attack", "defend": "goalie"}[job])
             return {"ok": True}
-        self._finish("ended", score=dict(f.score), touches=f.touches, goals=f.goals)   # a == "end"
+        if a != "end":                # an unknown action never ends a match
+            return {"ok": False, "error": f"unknown match action {a!r}"}
+        self._finish("ended", score=dict(f.score), touches=f.touches, goals=f.goals)
         return {"ok": True}
 
     @staticmethod
@@ -2305,7 +2323,15 @@ class App:
             raise ValueError(f"{key} must be a number in [{lo}, {hi}]")
         return float(v)
 
+    def _match_running(self) -> dict:
+        """The refusal for anything that would end a live match by replacing it (a test, free play, /action go) or
+        change its settings under it (a preset load): only End match / Restart (both ask) or full time end a match.
+        Dec 2 audit: free play, a test run or a preset load mid-match ended it as "replaced", unasked."""
+        return {"ok": False, "error": "a match is running: End match first"}
+
     def _start_test(self, body: dict) -> dict:
+        if self.flow is not None:
+            return self._match_running()
         name = body.get("test")
         if name not in TESTS:
             return {"ok": False, "error": f"unknown test {name!r}; one of {TESTS}"}
@@ -2385,6 +2411,7 @@ class App:
                 if not set(self.playing) <= in_sim:
                     self._reset_sim("kickoff")
             self._begin("warmup", None, loops=int(loops), playing=list(self.playing))
+            self.last_match = None    # the scoreboard shows this show's 0-0, not the last match's score
             self.warm = Warmup([self.cfg[r] for r in self.playing], self.field, time.monotonic(), loops=int(loops))
             self.ticker.add(None, None, "Warm-up: robots stretch their legs at their kickoff spots")
             return {"ok": True, "run": self.test["run_dir"], "robots": list(self.playing)}
@@ -2685,6 +2712,10 @@ class App:
         from base (plus the preset's robot profile). op base: back to base params.
         Keys starting with "_" are metadata: _profile (robot profile for start), _note, _stack."""
         op = body.get("op")
+        if op in ("load", "base"):
+            with self.lock:
+                if self.flow is not None:      # a load rebuilds from base params: it reset a tile's match_s mid-match
+                    return self._match_running()
         if op == "base":
             with self.lock:
                 self._apply_params(dict(self.base_params))

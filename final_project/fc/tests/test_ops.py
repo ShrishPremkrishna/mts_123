@@ -72,13 +72,42 @@ def test_one_p_op_enabled_in_every_flow_phase(app):
             av = ops.availability(app)
         return [n for n in p_ops if av[n]["enabled"]]
 
-    assert enabled() == ["match.play_here"]            # no match
+    assert enabled() == []            # no match: P never starts one (Start is a button; was: P after full time began a match)
     assert ops.call(app, "match.kickoff")["ok"]
     for phase, want in (("kickoff", "match.start_now"), ("restart", "match.start_now"), ("countdown", "match.pause"),
                         ("play", "match.pause"), ("goal", "match.pause"), ("celebrate", "match.pause"),
                         ("paused", "match.resume")):
         app.flow.phase = phase
         assert enabled() == [want], phase
+
+
+def test_a_running_match_is_only_replaced_by_restart_which_asks(app):
+    """Dec 2 audit: K mid-match read "Restart" and wiped a 2-0 match unasked. Now K and Start refuse while a match
+    runs (op and the legacy /action path alike); Restart needs confirm=true and starts over at 0-0."""
+    assert ops.call(app, "match.play_here")["ok"]
+    app.flow.score["blue"] = 2
+    for name in ("match.kickoff", "match.play_here"):
+        assert ops.call(app, name)["code"] == "unavailable", name
+    with app.lock:
+        assert not app._play_action("kickoff", {})["ok"] and app.flow.score["blue"] == 2
+        assert not app._play_action("nonsense", {})["ok"] and app.flow is not None    # unknown never ends it
+    assert ops.call(app, "match.restart")["code"] == "bad_args"                     # confirm required
+    assert ops.REGISTRY["match.restart"].ask
+    assert ops.call(app, "match.restart", {"confirm": True})["ok"]
+    assert app.flow.score == {"blue": 0, "red": 0} and app.flow.phase == "countdown"
+
+
+def test_reset_never_leaves_a_pause(app):
+    """Dec 2 audit: R while paused sent both robots straight into the kickoff walk, no countdown."""
+    assert ops.call(app, "match.play_here")["ok"]
+    app.flow._set("play", time.monotonic())
+    assert ops.call(app, "match.pause")["ok"]
+    r = ops.call(app, "match.reposition")
+    assert r["code"] == "unavailable" and "Resume first" in r["error"]
+    with app.lock:
+        assert not app._play_action("reposition", {})["ok"]
+        app._play_action("variant", {"playing": ["blue"]})          # players change while paused: still paused
+    assert app.flow.phase == "paused"
 
 
 def test_validation_and_error_codes(app):

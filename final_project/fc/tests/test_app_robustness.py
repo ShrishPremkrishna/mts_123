@@ -1018,3 +1018,53 @@ def test_acks_say_legs_off_only_on_evidence(tmp_path, monkeypatch):
     finally:
         app.link = None
         app.close()
+
+
+def test_link_or_camera_loss_pauses_a_match(idle):
+    """Run 20261202T114551Z: both links lost ~9 s in, the camera picture gone, and the clock ran to full time 0-0.
+    A playing robot's link drop now pauses the match like a fall (Resume can go on without it, no re-pause); no
+    playing robot seen for KICKOFF_ABSENT_S (camera lost) pauses it too."""
+    app = idle
+    with app.lock:
+        assert app._play_action("play_here", {})["ok"]
+        f, now = app.flow, time.monotonic()
+        f._set("play", now)
+        app.link = object()
+        try:
+            app._link_watch({"blue": {"connected": True}, "red": {"connected": True}}, now)
+            assert f.phase == "play"
+            app._link_watch({"blue": {"connected": True}, "red": {"connected": False}}, now)
+            assert f.phase == "paused" and f.pause_why == "RED NO LINK"
+            assert f.resume(now) and f.phase == "countdown"
+            app._link_watch({"blue": {"connected": True}, "red": {"connected": False}}, now)   # still lost: no re-pause
+            assert f.phase == "countdown"
+        finally:
+            app.link = None
+            app.link_lost.clear()
+        app._seen_t = {"blue": now - 1.0, "red": now - 9.0}       # one robot unseen: plays on
+        app._flow_tick(None, now, [])
+        assert f.phase == "countdown"
+        app._seen_t = {"blue": now - fcapp.KICKOFF_ABSENT_S - 0.1, "red": now - 9.0}
+        app._flow_tick(None, now, [])
+        assert f.phase == "paused" and f.pause_why.startswith("NO CAMERA")
+
+
+def test_warmup_clears_the_last_match_score(idle):
+    app = idle
+    app.last_match = {"score": {"blue": 2, "red": 0}}
+    assert app.warmup()["ok"] and app.last_match is None
+
+
+def test_nothing_replaces_a_live_match_unasked(idle):
+    """Dec 2 audit: free play, a test run, /action go or a preset load mid-match ended it as "replaced" (or reset
+    its match_s under it). Only End match / Restart (both ask) or full time end a match."""
+    from fc import ops
+    app = idle
+    with app.lock:
+        assert app._play_action("play_here", {})["ok"]
+    f = app.flow
+    assert not ops.call(app, "freeplay.start")["ok"]
+    assert not app.action({"action": "go"})["ok"]
+    assert not app.action({"action": "test", "test": "goto", "robot": "blue"})["ok"]
+    assert not app.preset({"op": "load", "name": "play"})["ok"] and not app.preset({"op": "base"})["ok"]
+    assert app.flow is f and app.mode == "match"

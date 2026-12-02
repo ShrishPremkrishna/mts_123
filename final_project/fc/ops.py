@@ -216,7 +216,9 @@ def _players_next(app):
 
 
 def _when_kickoff(app):
-    if app.test and not app.flow and app.test.get("name") != "warmup":   # K ends a warm-up (the show: W, W, K), never
+    if app.flow:                       # one match at a time: K used to say "Restart" and wipe a live match unasked
+        return {"reason": "a match is running: Restart asks first"}
+    if app.test and app.test.get("name") != "warmup":   # K ends a warm-up (the show: W, W, K), never
         # a goalie / offense / test run silently (mode.start asks first)
         return {"reason": f"{app.mode_busy()} is running: Space ends it first", "label": "Kickoff"}
     halted = [r for r in app.playing if app.halted(r)]
@@ -225,14 +227,29 @@ def _when_kickoff(app):
     unready = [w for w in (app.not_ready(r) for r in app.playing) if w]   # the same check as the mode tiles
     if unready:
         return {"reason": "; ".join(unready)}
-    return {"label": "Restart" if app.flow else "Kickoff"}
+    return {}
 
 
 def _when_play_here(app):
-    if app.flow:
-        return {"reason": "a match is running"}
     k = _when_kickoff(app)
     return {"reason": k["reason"]} if "reason" in k else {}
+
+
+def _when_restart(app):
+    if not app.flow:
+        return {"reason": "no match running"}
+    halted = [r for r in app.playing if app.halted(r)]
+    if halted:
+        return {"reason": app.halt_reason(halted)}
+    unready = [w for w in (app.not_ready(r) for r in app.playing) if w]
+    return {"reason": "; ".join(unready)} if unready else {}
+
+
+def _when_reposition(app):
+    if not app.flow:
+        return {"reason": "no match running"}
+    ph = _flow_phase(app)
+    return {"reason": "paused: Resume first"} if ph == "paused" else {"reason": "full time"} if ph == "full_time" else {}
 
 
 def _when_start_now(app):
@@ -296,10 +313,18 @@ def _kickoff(app, a):
     return _play(app, "kickoff")
 
 
-@op("match.play_here", "Play", "New match from where everything is now (no kickoff walk).", "match",
-    key="P", safety="match", when=_when_play_here)
+@op("match.play_here", "Start", "New match from where everything is now (no kickoff walk): countdown, play.",
+    "match", safety="match", when=_when_play_here)          # no key: P (pause / resume) never starts a match
 def _play_here(app, a):
     return _play(app, "play_here")
+
+
+@op("match.restart", "Restart", "Start over: a new match at 0-0 from where everything is now (countdown, play).",
+    "match", safety="match", when=_when_restart,
+    ask="Restart: this match ends and a new one starts at 0-0.",
+    confirm=P("bool", "must be true", required=True, choices=[True]))
+def _restart(app, a):
+    return _play(app, "restart")
 
 
 @op("match.start_now", "Start now", "Skip the wait for kickoff positions or a still ball.", "match",
@@ -320,7 +345,7 @@ def _resume(app, a):
 
 
 @op("match.reposition", "Reset", "Robots walk back to their kickoff spots.", "match", key="R", safety="match",
-    when=_need_match)
+    when=_when_reposition)
 def _reposition(app, a):
     return _play(app, "reposition")
 
@@ -560,6 +585,8 @@ def _autoplay(app, a):
     safety="motion")
 def _freeplay(app, a):
     with app.lock:
+        if app.flow is not None:
+            return app._match_running()
         app._begin("play", None)
     return {"ok": True}
 
