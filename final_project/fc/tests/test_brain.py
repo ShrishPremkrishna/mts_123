@@ -30,7 +30,7 @@ def run(brain, w_fn, n, params=P, dt=1 / 30):
 
 
 def test_settings_are_few_and_everything_else_is_fixed_tuning():
-    assert len(DEFAULTS) <= 32 and not set(DEFAULTS) & set(TUNE)
+    assert len(DEFAULTS) <= 34 and not set(DEFAULTS) & set(TUNE)
     assert merged({"max_vx": 0.9})["max_vx"] == 0.9 and merged({})["dribble_close"] == 0.55
 
 
@@ -1450,3 +1450,81 @@ def test_defender_hold_is_calm_in_a_deadband_and_sharp_for_a_shot():
     assert abs(vx - TUNE["k_hold"] * (0.16 - TUNE["hold_db_m"])) < 1e-9
     assert TUNE["k_hold"] * 0.3 <= 0.6   # gain x worst-case loop delay (camera 0.15 + walker 0.15 s)
     assert Brain._hold(0.05, 0.0, True, P)[0] == TUNE["k_goalie"] * 0.05
+
+
+def test_striker_aims_at_the_open_side_away_from_the_keeper():
+    """aim_open_m (run 20261202T090914Z: 0-0, every push into the keeper): with a keeper in the attacked mouth the aim
+    goes aim_open_m inside the far post, on the side away from it; the side holds until the keeper is aim_switch_m
+    over; no keeper (or off): the old aim."""
+    q = {**P, **TASK, "aim_open_m": 0.15}
+    gx, hw = WF.length / 2, WF.goal_width / 2
+    b = Brain(BLUE, WF)
+    B = (gx - 0.8, 0.1)
+    b._open_side([Pose(gx - 0.25, 0.1, math.pi / 2)], q)       # keeper a bit to +y: aim at the -y post
+    assert b.aim_side == -1.0 and b._aim(B, q, 9.9) == (gx, -(hw - 0.15))
+    u = b._dr_dir(B, q)
+    assert abs(B[1] + u[1] / u[0] * (gx - B[0]) + (hw - 0.15)) < 1e-6   # the dribble pushes through that point
+    sw = TUNE["aim_switch_m"]
+    for ky, side in ((-0.1, -1.0), (-sw + 0.01, -1.0), (-sw - 0.01, 1.0), (0.1, 1.0), (-0.1, 1.0)):
+        b._open_side([Pose(gx - 0.25, ky, math.pi / 2)], q)     # the shuffle never flips it; a clear cross-over does
+        assert b.aim_side == side, ky
+    b._open_side([Pose(gx - 0.25 - TUNE["aim_gk_m"] - 0.25, 0.1, 0.0)], q)   # out of the mouth: no keeper
+    assert b.aim_side == 0.0 and b._aim(B, {**q, "coach_aim_y": 0.3}, 9.9) == (9.9, 0.3)
+    b._open_side([], q)
+    assert b.aim_side == 0.0 and b._aim(B, q, gx) == (gx, 0.0)   # aim_y_frac 0: the centre, as before
+    b._open_side([Pose(gx - 0.25, 0.1, math.pi / 2)], {**q, "aim_open_m": 0.0})
+    assert b.aim_side == 0.0                                     # off
+    q2 = {**q, "aim_open_m": 0.01}                               # never closer to the post than a ball radius
+    b._open_side([Pose(gx - 0.25, 0.1, math.pi / 2)], q2)
+    assert b._aim(B, q2, gx)[1] == -(hw - WF.ball_radius)
+    # through decide: the striker's push and the push frame aim past the keeper; off: the old centre aim
+    for on in (0.15, 0.0):
+        b = Brain(BLUE, WF)
+        qq = {**q, "aim_open_m": on}
+        for i in range(10):
+            _, d = b.decide(world(i / 30, (gx - 1.2, 0.1, 0.0), ball=B, other=(gx - 0.25, 0.15, math.pi / 2)), qq)
+        assert d["role"] == "attack"
+        aim_y = B[1] + d["push"][1] / d["push"][0] * (gx - B[0])
+        u, *_ = b._frame(Pose(gx - 1.2, 0.1, 0.0), B, qq)
+        if on:
+            assert abs(aim_y + (hw - 0.15)) < 0.02 and u[1] < 0
+        else:
+            assert abs(B[1] + u[1] / u[0] * (gx - B[0])) < 1e-6   # the centre
+
+
+def test_keeper_positions_on_the_ball_of_gk_lag_s_ago_and_decides_on_the_current_ball():
+    """gk_lag_s: the guard-line target follows the ball as it was gk_lag_s ago (a quick change of direction beats
+    it); off: no history, the old target. The clear decision stays on the current ball."""
+    q = {**P, "role_mode": "defend"}
+    gx = -WF.length / 2 + q["goalie_dist"]
+    lag = 0.35
+
+    def ball_at(t):     # rolls across in front of the goal at 0.4 m/s
+        return Ball(gx + 0.7, -0.5 + 0.4 * t, 0.0, 0.4, t)
+
+    def me(t, yaw=math.pi / 2):
+        return {"blue": RobotObs("blue", Pose(gx, 0.0, yaw), t)}
+
+    tg = {}
+    for L in (0.0, lag):
+        b = Brain(BLUE, WF)
+        tg[L] = []
+        for i in range(60):
+            t = i / 30
+            _, d = b.decide(World(t, ball_at(t), me(t)), {**q, "gk_lag_s": L})
+            tg[L].append(d["target"][1])
+        if L == 0.0:
+            assert b.bh == []
+        else:   # the keeper's ball is the one of lag ago
+            Bg, bvg = b._gk_ball((0.0, 0.0), (0.0, 0.0), t, {**q, "gk_lag_s": L})
+            assert abs(Bg[1] - ball_at(t - lag).y) < 0.4 / 30 + 1e-6 and bvg == (0.0, 0.4)
+    k = round(lag * 30)
+    assert max(abs(tg[lag][i] - tg[0.0][i - k]) for i in range(k + 5, 60)) < 0.01   # the same target, lag later
+    assert tg[lag][-1] < tg[0.0][-1] - 0.02
+    # a slow ball arriving in the clear zone is cleared at once, whatever the delayed view says
+    b = Brain(BLUE, WF)
+    ql = {**q, "gk_lag_s": lag}
+    for i in range(30):
+        b.decide(World(i / 30, Ball(1.0, 0.5, 0.0, 0.0, i / 30), me(i / 30, 0.0)), ql)
+    _, d = b.decide(World(1.0, Ball(gx + 0.25, 0.0, -0.05, 0.0, 1.0), me(1.0, 0.0)), ql)
+    assert d["phase"].startswith("clear")

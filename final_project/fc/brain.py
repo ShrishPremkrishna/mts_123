@@ -80,6 +80,14 @@ constant in TUNE, measured or found in the sim; notes/brain.md has the experimen
   opp_push_v, opp_ball_gap_m   lean on a shared ball, m/s (0 = off) and m: with the ball between us and the other
                     robot the body floor is opp_ball_gap_m (-0.08: 0.28 m centres, the ball keeps them apart) and the
                     closing speed is capped at opp_push_v, so both push the ball and it squeezes out (_opp_guard)
+  aim_open_m        shoot past the keeper, m (0 = off: aim at the goal centre, or the Coach's coach_aim_y): with a
+                    keeper in the attacked mouth (the other robot nearest that goal line, within aim_gk_m of it) every
+                    aim (the dribble, the push frame, the fast-gait gate, the fence-ball aim) goes to the goal line
+                    aim_open_m inside the post on the side away from it; the side is kept until the keeper is
+                    aim_switch_m over onto it (_open_side, _aim)
+  gk_lag_s          keeper reaction delay, s (0 = off): the guard-line target (_gk_target) follows the ball as it was
+                    gk_lag_s ago, so a quick change of direction beats it; the clear / sweep / block decisions, the
+                    sweep's goal guard and the safety guards stay on the current ball (_gk_ball)
 """
 from __future__ import annotations
 
@@ -130,6 +138,11 @@ DEFAULTS = {
     # opp_push_v (m/s, 0 = off): with the ball between the two, the floor is opp_ball_gap_m instead (the ball keeps
     # the bodies apart) and the closing speed is capped at opp_push_v: both lean on the ball
     "opp_gap_m": 0.06, "opp_push_v": 0.0, "opp_ball_gap_m": -0.08,
+    # shoot past the keeper (_open_side, _aim), m, 0 = off: aim this far inside the post on the side away from the
+    # keeper of the attacked goal
+    "aim_open_m": 0.0,
+    # keeper reaction delay (_gk_ball), s, 0 = off: the guard-line target follows the ball as it was this long ago
+    "gk_lag_s": 0.0,
 }
 
 TUNE = {
@@ -233,6 +246,11 @@ TUNE = {
     "gk_sweep_depth": 0.55, "gk_sweep_reach": 0.7, "gk_sweep_deg": 10.0, "gk_sweep_len": 0.4,
     # off by default: a forward <-> backward change of a small vx (|wanted| < 0.2 m/s) waits this long at zero
     "vx_reversal_hold_s": 0.0,
+    # shooting past the keeper (aim_open_m on): the keeper is the other robot nearest the attacked goal line within
+    # aim_gk_m of it (m; + 0.2 to stay one) and in front of the mouth; the aim side changes only once the keeper is
+    # aim_switch_m (m) over onto it: about where its body (+ a ball radius, 0.27 m) starts to cover the aim point
+    # (keeper tag noise and its shuffle are a few cm)
+    "aim_gk_m": 0.6, "aim_switch_m": 0.2,
 }
 
 
@@ -430,6 +448,8 @@ class Brain:
         self.clear_sw_t = -1e9       # wide-mouth goalie: last clear <-> guard switch
         self.jk: tuple | None = None  # coach: low-passed shadow point J (x, y, t)
         self.ot: dict = {}           # other robots: id -> (t, x, y, vx, vy) last fix and low-passed velocity
+        self.aim_side = 0.0          # aim_open_m: side of the attacked mouth away from its keeper (+-1 = +-y; 0 none)
+        self.bh: list = []           # gk_lag_s: recent ball estimates (t, B, bv) for the keeper's positioning
         self._wk, self._wl = None, []  # fence / net segments (_walls) and the field + margins they were built for
 
     # ------------------------------------------------------------------ entry
@@ -462,6 +482,7 @@ class Brain:
                 "role": "idle", "phase": "pose_stale", "target": None, "occluded": "pose", "blind": 1}
         others = [o.pose for k, o in world.robots.items()   # steering round them (_repel); the guard uses _movers
                   if k != self.cfg.id and t - o.t < p["opp_keep_s"]]
+        self._open_side(others, p)
         if p["role_mode"] == "goto":  # walks (kickoff spot, warm-up, celebrate): the same guards as play
             self.role, self.pushing = "goto", False
             want, dbg = self._goto_test(pose, others, p)
@@ -495,6 +516,8 @@ class Brain:
                 dbg["occluded"] = occ
             return cmd, dbg
         B, bv = est
+        if p["gk_lag_s"] > 0:  # the keeper's delayed view (_gk_ball): the ball it would play, every tick
+            self.bh = [h for h in self.bh if h[0] >= t - p["gk_lag_s"] - 0.5] + [(t, *(self.b_raw or est))]
         if self.b_state == "contested":  # someone else is playing it: short predictions, no deflection snaps
             p = {**p, "dribble_horizon_s": min(p["dribble_horizon_s"], p["contest_horizon_s"]), "dribble_cone_deg": 180}
         role, info = self._role(pose, B, t, p, bv)
@@ -1211,11 +1234,33 @@ class Brain:
             return 0.0
         return math.copysign(max(abs(wz), p["wz_floor"]), wz)
 
-    def _frame(self, pose: Pose, B, p: dict, u0=None):
-        """Push frame at ball B: u (toward the attack goal, or u0 as given), n, a, l, phi (module doc)."""
+    def _open_side(self, others, p: dict) -> None:
+        """aim_open_m on: self.aim_side = the side of the attacked mouth away from its keeper (+-1), 0 = no keeper.
+        The keeper: the other robot nearest the attack goal line, within aim_gk_m of it (aim_gk_m + 0.2 once found)
+        and in front of the mouth (|y| < half the mouth + robot_radius). The side is kept until the keeper stands
+        aim_switch_m over onto it, so its shuffle and tag noise never flip the aim."""
+        f = self.f
+        gk = min(others, key=lambda o: abs(self.att_x - o.x), default=None)
+        if (p["aim_open_m"] <= 0 or gk is None or abs(gk.y) > f.goal_width / 2 + f.robot_radius
+                or abs(self.att_x - gk.x) > p["aim_gk_m"] + (0.2 if self.aim_side else 0.0)):
+            self.aim_side = 0.0
+        elif not self.aim_side or gk.y * self.aim_side > p["aim_switch_m"]:
+            self.aim_side = -1.0 if gk.y >= 0 else 1.0
+
+    def _aim(self, B, p: dict, x: float):
+        """Aim point in the attacked mouth for ball B: past its keeper (aim_side, aim_open_m on) on the goal line
+        aim_open_m inside the far post (never closer than a ball radius); else at x the Coach's coach_aim_y, or the
+        ball's y times aim_y_frac."""
         f = self.f
         hw = f.goal_width / 2 - f.ball_radius
-        aim = (self.att_x, clamp(B[1] * p["aim_y_frac"], -hw, hw))
+        if self.aim_side:
+            return self.att_x, self.aim_side * min(hw, f.goal_width / 2 - p["aim_open_m"])
+        ay = p.get("coach_aim_y")  # coach: the side of the mouth away from the opponent
+        return x, clamp(B[1] * p["aim_y_frac"] if ay is None else ay, -hw, hw)
+
+    def _frame(self, pose: Pose, B, p: dict, u0=None):
+        """Push frame at ball B: u (toward the attack goal, or u0 as given), n, a, l, phi (module doc)."""
+        aim = self._aim(B, p, self.att_x)
         ux, uy = u0 or self._feasible_dir(B, self._wall_aim(B, aim, p) or unit(aim[0] - B[0], aim[1] - B[1]), p)
         nx, ny = -uy, ux
         rx, ry = pose.x - B[0], pose.y - B[1]
@@ -1332,11 +1377,7 @@ class Brain:
         return p["dribble_onset_s"] * (1.0 - min(1.0, v0 / v)) + d / v + 0.5 * turn / max(0.1, p["max_wz"])
 
     def _dr_dir(self, P, p: dict):
-        f = self.f
-        hw = f.goal_width / 2 - f.ball_radius
-        ay = p.get("coach_aim_y")  # coach: the side of the mouth away from the opponent
-        aim = (self.att_x * (1 + f.goal_depth / max(1e-3, abs(self.att_x))),
-               clamp(P[1] * p["aim_y_frac"] if ay is None else ay, -hw, hw))
+        aim = self._aim(P, p, self.att_x * (1 + self.f.goal_depth / max(1e-3, abs(self.att_x))))
         return self._feasible_dir(P, self._wall_aim(P, aim, p) or unit(aim[0] - P[0], aim[1] - P[1]), p)
 
     def _attack_dribble(self, pose: Pose, B, bv, others, p: dict, t: float, dt: float):
@@ -1595,7 +1636,8 @@ class Brain:
         self.pushing = False
         x_line = self.own_x - s * p["goalie_dist"]
         lim = f.goal_width / 2 + p["goalie_margin"]
-        G, shot = self._gk_target(B, bv, x_line, approach, t, p, pose)
+        Bg, bvg = self._gk_ball(B, bv, t, p)  # positioning only: the ball as the keeper saw it gk_lag_s ago
+        G, shot = self._gk_target(Bg, bvg, x_line, s * bvg[0], t, p, pose)
         jockey = False
         if coach:
             J, on_line = self._shadow(B, p)
@@ -1759,6 +1801,20 @@ class Brain:
         y = clamp(w * y_aim + sh, -hw, hw)
         return (x_line, y), T < 3.0
 
+    def _gk_ball(self, B, bv, t: float, p: dict):
+        """(B, bv) for the keeper's guard-line target: with gk_lag_s on, the ball estimate of gk_lag_s ago (the oldest
+        kept while the history is shorter), so a quick change of direction beats the keeper the way it beats a human
+        one; the current ball while it is hidden (hold_goal) or with gk_lag_s 0."""
+        lag = p["gk_lag_s"]
+        if lag <= 0 or self.hold_goal or not self.bh:
+            return B, bv
+        old = self.bh[0]
+        for h in self.bh:
+            if h[0] > t - lag:
+                break
+            old = h
+        return old[1], old[2]
+
     def _block(self, pose: Pose, B, bv, p: dict):
         """Earliest point on the ball's path to our goal that we reach before the ball, if the guard line
         is not reachable in time; None when the line is (or nothing is) reachable."""
@@ -1865,9 +1921,7 @@ class Brain:
             run = math.hypot(P[0] - pose.x, P[1] - pose.y)
         B = carry_ball if carry_ball is not None else ball
         if B is not None and math.hypot(B[0] - pose.x, B[1] - pose.y) < p["gate_ball_m"]:
-            hw = f.goal_width / 2 - f.ball_radius
-            ay = p.get("coach_aim_y")
-            G = (self.att_x, clamp(B[1] * p["aim_y_frac"] if ay is None else ay, -hw, hw))
+            G = self._aim(B, p, self.att_x)
             gerr = abs(wrap(math.atan2(G[1] - pose.y, G[0] - pose.x) - pose.yaw))
             berr = abs(wrap(math.atan2(B[1] - pose.y, B[0] - pose.x) - pose.yaw))
             if carry_ball is None or gerr >= g or berr >= g:
