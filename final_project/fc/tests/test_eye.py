@@ -26,7 +26,14 @@ BLUE = RobotCfg("blue", "blue", 10, "", "stock")
 RED = RobotCfg("red", "red", 11, "", "stock")   # configured, not on the field
 
 
-def run_eye(seconds: float):
+def calibrated_frames(eye) -> list[dict]:
+    return [r for r in list(eye.trace) if r.get("seen") and "calibrate" not in r]
+
+
+def run_eye(samples: int = 30, frames: int = 20, timeout_s: float = 60.0):
+    """Run the synthetic eye until `samples` tracked readings (polled at 10 Hz), `frames` calibrated frames and one
+    whole-frame search for the absent robot, or timeout_s: a loaded machine only takes longer, it does not get fewer frames (a fixed 8 s gave 2 readings
+    under nice 19)."""
     field = load_field(TEST_FIELD)
     eye = Eye(field, [BLUE, RED], {}, source="synthetic")
     src = {}
@@ -35,10 +42,22 @@ def run_eye(seconds: float):
         src["s"] = SyntheticSource(eye.cfg, field, [BLUE], 1920, 1080)
         return src["s"]
     eye._open_source = only_blue
+    hot, wide = set(), []   # the thread(s) running process(); every whole-frame _look (half >= 1000 px) and its thread
+    process, look = eye.process, eye._look
+
+    def traced_process(*a, **k):
+        hot.add(threading.get_ident())
+        return process(*a, **k)
+
+    def traced_look(gray, centre, half, *a, **k):
+        if half >= 1000:
+            wide.append(threading.get_ident())
+        return look(gray, centre, half, *a, **k)
+    eye.process, eye._look, eye.wide_looks, eye.hot_threads = traced_process, traced_look, wide, hot
     eye.start()
-    t_end, errs = time.monotonic() + seconds, []
+    t_end, errs = time.monotonic() + timeout_s, []
     try:
-        while time.monotonic() < t_end:
+        while time.monotonic() < t_end and (len(errs) < samples or len(calibrated_frames(eye)) < frames or not wide):
             time.sleep(0.1)
             w = eye.latest()
             o = w.robots.get("blue") if w else None
@@ -52,17 +71,18 @@ def run_eye(seconds: float):
 
 @needs_cv2
 def test_tracks_robot_and_never_stalls_for_an_absent_one():
-    eye, errs = run_eye(8.0)   # the synthetic renderer gives ~5 fps
+    eye, errs = run_eye()   # the synthetic renderer gives ~5 fps unloaded: ~8 s
     assert eye.perc.calibration_valid, eye.message
     assert len(errs) > 20
     pos = sorted(e[0] for e in errs)
     assert pos[len(pos) // 2] < 0.03 and max(e[1] for e in errs) < math.radians(8)
-    frames = [r for r in eye.trace if r.get("seen") and "calibrate" not in r]   # calibrated frames
+    frames = calibrated_frames(eye)
     assert len(frames) > 15
     assert sum(r["seen"].get("blue", False) for r in frames) > 0.9 * len(frames)
     assert sum(r["seen"]["ball"] for r in frames) > 0.9 * len(frames)
-    # the hot path never runs the whole-frame search: generous bound for a loaded CI machine
-    assert max(r["process"] for r in frames) < 150, max(r["process"] for r in frames)
+    # the hot path never runs the whole-frame search (it runs on the scan thread; checked by thread, not by
+    # milliseconds, which a loaded machine stretches past any bound)
+    assert eye.wide_looks and not set(eye.wide_looks) & eye.hot_threads
     assert "deep" in eye.stage_ms and "scan" in eye.stage_ms
     assert "stage_ms" in eye.status()
 

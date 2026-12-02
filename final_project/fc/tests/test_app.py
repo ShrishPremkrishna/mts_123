@@ -399,13 +399,26 @@ def test_mux_lost_stops_robot_and_ends_test(server):
 
 def test_step_pipeline_in_sim(server):
     app, base = server
+    # The app steps the sim a fixed 1/loop_hz per tick, but stamps commands with the wall clock: on a starved CPU
+    # (nice 19, full suite) late ticks lose sim time and the robot walks less than commanded (gain 0.45 at 0.54 sim
+    # s per wall s; 0.91 unloaded). Divide that out so the check is about the step analysis, not the CPU.
+    clock = {"sim": 0.0, "t": []}
+    real_step = app.sim.step
+
+    def step(cmds, dt):
+        clock["sim"] += dt
+        clock["t"].append(time.monotonic())
+        real_step(cmds, dt)
+    app.sim.step = step
     code, r = post(base, "/action", {"action": "test", "test": "step", "robot": "blue", "vx": 0.2, "seconds": 1.5})
     assert code == 200
     assert wait(lambda: state(base)["mode"] == "idle", 8)
     ls = state(base)["last_summary"]
     assert ls["result"] == "done", ls
     assert ls["cmd"] == [0.2, 0.0, 0.0] and 0.15 < ls["cmd_dist_m"] < 0.35
-    assert 0.5 < ls["gain_lin"] < 1.5 and ls["latency_s"] is not None and abs(ls["heading_bias_deg"]) < 20
+    sim_per_wall = clock["sim"] / (clock["t"][-1] - clock["t"][0])
+    assert 0.5 < ls["gain_lin"] / min(sim_per_wall, 1.0) < 1.5, (ls["gain_lin"], sim_per_wall)
+    assert ls["latency_s"] is not None and abs(ls["heading_bias_deg"]) < 20
     m = ls["metrics"]
     assert m["time_s"] > 3 and m["robots"]["blue"]["path_m"] > 0.1 and "fast_reversals" in m["robots"]["blue"]
     assert post(base, "/action", {"action": "test", "test": "step", "robot": "blue"})[0] == 400        # all zero
