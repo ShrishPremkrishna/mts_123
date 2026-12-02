@@ -246,7 +246,8 @@ export function cameraCard(s, ops) {
       fit && fit.busy ? "Fitting…" : "Fit field"),
       h("button", { class: "btn", type: "button", "data-k": "goals", "aria-pressed": String(fieldUi.editing), "aria-disabled": String(!fieldUi.editing && !(s.goals || {}).editable),
         title: fieldUi.editing ? "Leave Edit goals (L)" : (s.goals || {}).editable ? "Move each goal mouth on the camera view with the arrow keys (L)" : (s.goals || {}).reason,
-        onclick: () => ops.run("goals.edit") }, fieldUi.editing ? "Done" : "Edit goals", h("span", { class: "key" }, "L"))) : null);
+        onclick: () => ops.run("goals.edit") }, fieldUi.editing ? "Done" : "Edit goals", h("span", { class: "key" }, "L"))) : null,
+    av && e && s.ball ? ballRow(s, ops) : null);
 }
 
 // Goals line under Fit field: what the goals are now (fitted / edited, saved or not); while editing: which goal, the
@@ -264,4 +265,42 @@ function goalsRow(s, ops) {
         "data-team": k === "west" ? "blue" : "red", onclick: () => { fieldUi.sel = k; } }, k === "west" ? "West (blue)" : "East (red)"))),
       h("button", { class: "btn", type: "button", "data-k": "goals-save", "data-tone": "go", onclick: () => ops.run("goals.enter") }, "Save", h("span", { class: "key" }, "Enter")),
       h("button", { class: "btn", type: "button", "data-k": "goals-reset", onclick: () => ops.run("goals.reset", {}, { done: "Goals back to the fit" }) }, "Reset")));
+}
+
+// Ball line under the goals (ball.* ops, idle only; app.ball_state): which saved ball is in use (purple / orange), Pick
+// colour (then click the ball in the camera view: pitch.js hands the click to fieldUi.pick) and the radius in cm.
+const BALL_COL = { purple: "#8a4fd8", orange: "#f28c28" };
+function ballRow(s, ops) {
+  const b = s.ball, off = !!b.busy, picking = !!fieldUi.pick, cm = (b.radius * 100).toFixed(1);
+  const stopPick = () => { fieldUi.pick = null; };
+  const pick = () => {
+    if (picking) { stopPick(); return; }
+    fieldUi.pick = async (u, v) => {
+      stopPick();
+      const r = await ops.run("ball.pick", { u, v }, { done: (j) => `${j.profile} ball colour picked: ${j.candidates} patch(es) in the field` });
+      if (r && r.ok && !r.warnings && r.candidates === 0) ops.toast("no ball-coloured patch found after the pick: try again on the ball", "bad");
+    };
+  };
+  const setR = (el) => {
+    const v = parseFloat(el.value);
+    if (!isFinite(v)) return;
+    ops.run("ball.radius", { cm: v }, { done: (j) => `${j.ball.profile} ball radius ${(j.ball.radius * 100).toFixed(1)} cm` });
+  };
+  return h("div", { class: "ballrow" },
+    h("div", { class: "why", "data-level": b.warnings && b.warnings.length ? "bad" : null },
+      picking ? "Click the ball in the camera view (Pick colour again cancels)"
+        : b.warnings && b.warnings.length ? b.warnings.join(" · ")
+        : `Ball: ${b.profile}, r ${cm} cm${b.unchecked && b.unchecked.length ? ` (no board colour for ${b.unchecked.join(", ")}: overlap not checked)` : ""}`),
+    h("div", { class: "acts" },
+      h("div", { class: "seg", "aria-disabled": String(off), title: off ? b.busy : "Switch the ball: its saved colour and size" },
+        b.profiles.map((k) => h("button", { type: "button", "data-k": `ball-${k}`, "aria-pressed": String(b.profile === k), style: `--team:${BALL_COL[k] || "var(--c-ink)"}`,
+          onclick: () => { stopPick(); if (b.profile !== k) ops.run("ball.use", { profile: k }, { done: `Ball: ${k}` }); } }, k[0].toUpperCase() + k.slice(1)))),
+      h("button", { class: "btn", type: "button", "data-k": "ball-pick", "aria-pressed": String(picking), "aria-disabled": String(off),
+        title: off ? b.busy : `Sample the ${b.profile} ball's colour: click this, then click the ball in the camera view`, onclick: pick },
+        picking ? "Cancel pick" : "Pick colour"),
+      h("label", { class: "ballr", title: off ? b.busy : "Ball radius in cm (Set applies it live and saves it)" }, "r",
+        h("input", { type: "number", "data-k": `ball-r-${b.profile}`, min: "3", max: "20", step: "0.1", value: cm, disabled: off || null,
+          onkeydown: (e) => { if (e.key === "Enter") { e.preventDefault(); setR(e.currentTarget); } } }), "cm"),
+      h("button", { class: "btn", type: "button", "data-k": "ball-r-set", "aria-disabled": String(off),
+        onclick: (e) => setR(e.currentTarget.parentNode.querySelector("input")) }, "Set")));
 }

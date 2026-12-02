@@ -774,6 +774,8 @@ class App:
         self.pframe = GOALS.PlayFrame()
         self._apply_goals()
         self.ball_color_path = CONFIG / "ball_color.json"
+        self.ball_profiles_path = CONFIG / "ball_profiles.json"   # purple / orange side by side (ballcal.py)
+        self._ball_profiles: dict | None = None                    # loaded on first use (_balls)
         self.all_robots, cfg_udp = load_robot_config()
         self.udp_hosts = {**cfg_udp, **(udp_hosts or {})}
         self.ssh_probe = ssh_port_open   # tests swap in a fake
@@ -1518,14 +1520,127 @@ class App:
             if getattr(self.eye, "synthetic", False):   # never overwrite the floor calibration from a rendered ball
                 return {"ok": True, **res, "saved": None, "warnings": ["synthetic video: range not saved"]}
             from . import ballcal
-            ballcal.save(self.ball_color_path, res["colors"], how=res["how"], u=res["u"], v=res["v"], k=k,
-                         saved=time.strftime("%Y-%m-%d %H:%M:%S"))
+            stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+            ballcal.save(self.ball_color_path, res["colors"], how=res["how"], u=res["u"], v=res["v"], k=k, saved=stamp)
             res["saved"] = str(self.ball_color_path)
+            with self.lock:   # the active ball profile keeps the new colour too
+                b = self._balls()
+                b["profiles"][b["active"]].update(colors=res["colors"], how=f"picked ({res['how']} at "
+                                                  f"{res['u']:.0f},{res['v']:.0f})", saved=stamp)
+                ballcal.save_profiles(self.ball_profiles_path, b)
+                res["profile"] = b["active"]
+            warn = ballcal.overlap_warnings(res["colors"], getattr(self.eye, "robot_colors", {}))
+            if (res.get("candidates") or 0) > 1:
+                warn.append(f"{res['candidates']} ball-coloured patches in the field: a robot or the floor may share "
+                            "the ball's colour (check the camera view, pick again on the ball)")
+            if warn:
+                res["warnings"] = warn
             self.say(f"ball colour calibrated ({res['how']} at {res['u']:.0f},{res['v']:.0f}): {res['colors']}"
                      f", {res['candidates']} candidate(s)")
             return {"ok": True, **res}
         except (ValueError, TypeError) as e:
             return {"ok": False, "error": str(e)}
+
+    # ---- ball profiles: purple / orange saved side by side (ballcal.py), switched on the Home camera card ----
+    def _balls(self) -> dict:
+        """The ball profiles (loaded once; a missing file starts from the ball in use now). Caller holds the lock."""
+        if self._ball_profiles is None:
+            from . import ballcal
+            cols = self.eye.ball_colors() if self.eye is not None else ballcal.load(self.ball_color_path)
+            self._ball_profiles = ballcal.load_profiles(self.ball_profiles_path, cols, self.field.ball_radius)
+        return self._ball_profiles
+
+    def ball_busy(self) -> str | None:
+        """Why the ball cannot be switched now (None = it can). Caller holds the lock."""
+        return None if self.mode == "idle" else f"{self.mode} is running: change the ball only while idle"
+
+    def ball_state(self) -> dict:
+        """Active ball profile, its radius and colour warnings for the UI. Caller holds the lock."""
+        from . import ballcal
+        b = self._balls()
+        p = b["profiles"][b["active"]]
+        robots = getattr(self.eye, "robot_colors", {}) if self.eye is not None else {}
+        cols = self.eye.ball_colors() if self.eye is not None else p["colors"]
+        warn = ballcal.overlap_warnings(cols, robots) if self.eye is not None else []
+        if self.eye is not None and not cols:
+            warn.append(f"no colour for the {b['active']} ball: pick colour, then click the ball")
+        return {"profile": b["active"], "profiles": list(ballcal.PROFILES), "radius": self.field.ball_radius,
+                "how": p.get("how", ""), "saved": p.get("saved"), "warnings": warn,
+                "unchecked": [r.id for r in self.all_robots if self.eye is not None and not robots.get(r.id)],
+                "busy": self.ball_busy()}
+
+    def _apply_ball(self, colors: list[dict] | None, radius: float, why: str) -> None:
+        """The ball live everywhere: Field.ball_radius (brains, sim, referee, UI share it), the Eye's ball height and
+        expected size, and (camera, not the synthetic renderer) its colour. Caller holds the lock."""
+        from . import ballcal
+        self.field.ball_radius = float(radius)
+        if self.eye is not None:
+            ballcal.set_eye_radius(self.eye, radius)
+            if colors is not None and not getattr(self.eye, "synthetic", False):
+                self.eye.set_ball_colors(colors)
+                self.eye.ball_color_source = why
+
+    def _save_ball(self, colors: bool) -> None:
+        """Profiles file, plus the active ball where the Eye / brain / sim read it at startup. Caller holds the lock."""
+        from . import ballcal
+        b = self._balls()
+        p = b["profiles"][b["active"]]
+        ballcal.save_profiles(self.ball_profiles_path, b)
+        ballcal.save_field_radius(self.field_path, p["radius"])
+        if colors and p["colors"] and not getattr(self.eye, "synthetic", False):
+            ballcal.save(self.ball_color_path, p["colors"], how=f"ball profile {b['active']}: {p.get('how', '')}",
+                         profile=b["active"], saved=p.get("saved") or time.strftime("%Y-%m-%d %H:%M:%S"))
+
+    def ball_use(self, name: str) -> dict:
+        """op ball.use: switch to a saved ball profile (colour + radius), live and saved. Idle only."""
+        with self.lock:
+            why = self.ball_busy()
+            if why:
+                return {"ok": False, "error": why}
+            b = self._balls()
+            if name not in b["profiles"]:
+                return {"ok": False, "error": f"unknown ball {name!r} (have {sorted(b['profiles'])})"}
+            b["active"] = name
+            p = b["profiles"][name]
+            self._apply_ball(p["colors"], p["radius"], f"ball profile {name}")
+            try:
+                self._save_ball(colors=True)
+            except (OSError, ValueError) as e:
+                return {"ok": False, "error": f"switched live but not saved: {e}"}
+            st = self.ball_state()
+        self.say(f"ball: {name}, radius {p['radius'] * 100:.1f} cm")
+        return {"ok": True, "ball": st, **({"warnings": st["warnings"]} if st["warnings"] else {})}
+
+    def ball_set_radius(self, cm: float) -> dict:
+        """op ball.radius: the active ball's radius in cm, live (eye ball height, brains, sim) and saved. Idle only."""
+        from . import ballcal
+        r = float(cm) / 100.0
+        lo, hi = ballcal.RADIUS_LIMITS
+        if not lo <= r <= hi:
+            return {"ok": False, "error": f"radius must be {lo * 100:.0f}-{hi * 100:.0f} cm"}
+        with self.lock:
+            why = self.ball_busy()
+            if why:
+                return {"ok": False, "error": why}
+            b = self._balls()
+            b["profiles"][b["active"]]["radius"] = round(r, 4)
+            self._apply_ball(None, round(r, 4), "")
+            try:
+                self._save_ball(colors=False)
+            except (OSError, ValueError) as e:
+                return {"ok": False, "error": f"set live but not saved: {e}"}
+            st = self.ball_state()
+        self.say(f"ball {b['active']}: radius {r * 100:.1f} cm")
+        return {"ok": True, "ball": st}
+
+    def ball_pick(self, u: float, v: float) -> dict:
+        """op ball.pick: sample the active ball's colour at (u, v) in [0, 1] of the camera frame (ballcal), live and
+        saved into the active profile and ball_color.json. Idle only."""
+        with self.lock:
+            why = self.ball_busy()
+        if why:
+            return {"ok": False, "error": why}
+        return self.ballcal({"u": float(u), "v": float(v)})
 
     def robotcal(self, body: dict) -> dict:
         """Robot tag-board colour (eye blob tracking) from the live frame. body: {robot, k?} calibrate
@@ -2864,6 +2979,10 @@ class App:
             # homographies need more than clean()'s 4 decimals (perspective terms are ~1e-4)
             out["play"]["overlay"] = self.overlay()
             out["goals"] = clean(self.goals_state())
+            try:
+                out["ball"] = clean(self.ball_state())
+            except Exception as e:  # noqa: BLE001 - a status read must never break /state
+                out["ball"] = {"error": str(e)}
             out["schema"] = self.STATE_SCHEMA
             out["avail"] = OPS.availability(self)
             if lite:

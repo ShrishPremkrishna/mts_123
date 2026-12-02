@@ -12,8 +12,11 @@ import json
 import math
 from pathlib import Path
 
-import cv2
-import numpy as np
+try:   # the calibration needs OpenCV; the profile / overlap helpers below are stdlib only
+    import cv2
+    import numpy as np
+except ImportError:  # pragma: no cover - the app runs from .venv-fc, which has both
+    cv2 = np = None
 
 K_MAD = 3.0          # range = median +- K_MAD * 1.4826 * MAD (MAD scaled to a std-dev estimate)
 MIN_HALF = (6, 40, 50)   # never narrower than this either side of the median (H, S, V)
@@ -127,3 +130,110 @@ def load(path: Path) -> list[dict] | None:
 
 def save(path: Path, colors: list[dict], **meta) -> None:
     Path(path).write_text(json.dumps({"colors": colors, **meta}, indent=1) + "\n")
+
+
+# ---- ball profiles: several balls saved side by side (config/ball_profiles.json) --------------------------------
+# The app switches between them (ops ball.use / ball.radius / ball.pick, Home camera card). The ACTIVE ball is also
+# written to ball_color.json (colours) and field.json "ball_radius", the files the Eye, brain and sim read at startup,
+# so a restart comes back with the ball that was active.
+PROFILES = ("purple", "orange")
+# A starting guess for an orange ball under the floor lights (OpenCV HSV): pick the colour on the real ball.
+ORANGE_GUESS = [{"lo": [5, 120, 120], "hi": [22, 255, 255]}]
+ORANGE_RADIUS_GUESS = 0.10   # m; "a bit bigger" than the purple 0.089 m ball, set the measured one with ball.radius
+RADIUS_LIMITS = (0.03, 0.20)  # m
+
+
+def _clean_colors(cols) -> list[dict]:
+    try:
+        ok = [{"lo": [int(x) for x in c["lo"]], "hi": [int(x) for x in c["hi"]]} for c in cols or []]
+    except (KeyError, TypeError, ValueError):
+        return []
+    return ok if all(len(c["lo"]) == 3 and len(c["hi"]) == 3 for c in ok) else []
+
+
+def default_profiles(colors: list[dict] | None, radius: float) -> dict:
+    """The profiles when no file exists yet: purple = the ball in use now, orange = a guess to calibrate."""
+    return {"active": "purple", "profiles": {
+        "purple": {"colors": _clean_colors(colors), "radius": float(radius), "how": "ball_color.json + field.json"},
+        "orange": {"colors": [dict(c) for c in ORANGE_GUESS], "radius": ORANGE_RADIUS_GUESS,
+                   "how": "guess: pick the colour on the real ball"}}}
+
+
+def load_profiles(path: Path, colors: list[dict] | None, radius: float) -> dict:
+    """{"active": name, "profiles": {name: {"colors": [...], "radius": m, ...}}}; a missing, unreadable or partial
+    file is filled in from default_profiles(colors, radius) (colors / radius: what is in use now)."""
+    base = default_profiles(colors, radius)
+    try:
+        data = json.loads(Path(path).read_text())
+        got = data.get("profiles") or {}
+    except (OSError, ValueError, AttributeError):
+        return base
+    for name in PROFILES:
+        p = got.get(name)
+        if not isinstance(p, dict):
+            continue
+        q = dict(base["profiles"][name])
+        q.update({k: v for k, v in p.items() if k not in ("colors", "radius")})
+        q["colors"] = _clean_colors(p.get("colors"))
+        try:
+            r = float(p.get("radius"))
+            q["radius"] = r if RADIUS_LIMITS[0] <= r <= RADIUS_LIMITS[1] else base["profiles"][name]["radius"]
+        except (TypeError, ValueError):
+            pass
+        base["profiles"][name] = q
+    if data.get("active") in PROFILES:
+        base["active"] = data["active"]
+    if isinstance(data.get("_note"), str):
+        base["_note"] = data["_note"]
+    return base
+
+
+def save_profiles(path: Path, data: dict) -> None:
+    path = Path(path)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(data, indent=1) + "\n")
+    tmp.replace(path)
+
+
+def save_field_radius(path: Path, radius: float) -> None:
+    """Set "ball_radius" in field.json, keeping every other key (geometry, goal_edit) as it was."""
+    path = Path(path)
+    data = json.loads(path.read_text())
+    data["ball_radius"] = round(float(radius), 4)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(data, indent=2) + "\n")
+    tmp.replace(path)
+
+
+def set_eye_radius(eye, radius: float) -> None:
+    """Apply a new ball radius to a running Eye: the ball's height in the pixel -> floor mapping and the size the
+    detector expects (perc.cfg is the Eye's cfg dict; ball_radius_px is recomputed at calibration, scaled here)."""
+    cfg = eye.cfg["ball"]
+    old = float(cfg["radius"])
+    cfg["radius"] = float(radius)
+    perc = getattr(eye, "perc", None)
+    if perc is not None:
+        if perc.cfg is not eye.cfg:
+            perc.cfg["ball"]["radius"] = float(radius)
+        if getattr(perc, "ball_radius_px", None) and old > 0:
+            perc.ball_radius_px = perc.ball_radius_px * float(radius) / old
+
+
+def _box_overlap(a: dict, b: dict) -> tuple[int, int] | None:
+    """Hue interval shared by two HSV boxes (both non-wrapping), or None when they share no colour."""
+    lo = [max(x, y) for x, y in zip(a["lo"], b["lo"])]
+    hi = [min(x, y) for x, y in zip(a["hi"], b["hi"])]
+    return (lo[0], hi[0]) if all(l <= h for l, h in zip(lo, hi)) else None
+
+
+def overlap_warnings(ball: list[dict], robots: dict[str, list[dict]]) -> list[str]:
+    """A warning per robot whose tag-board colour (robot_colors.json) shares colours with the ball's range: the
+    ball detector would also see that board (it rejects only patches of the wrong size / without a round outline)."""
+    out = []
+    for rid, cols in sorted((robots or {}).items()):
+        hues = [o for a in ball or [] for b in cols or [] if (o := _box_overlap(a, b))]
+        if hues:
+            span = ", ".join(f"H {lo}-{hi}" for lo, hi in hues)
+            out.append(f"ball colour overlaps the {rid} robot's board colour ({span}): the board can be taken for "
+                       f"the ball; pick the colour again on the ball, or recalibrate {rid} (robotcal)")
+    return out

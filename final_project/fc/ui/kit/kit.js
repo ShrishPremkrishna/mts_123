@@ -188,6 +188,7 @@ export async function createOps(store, toast) {
         const k = name(e); if (!k) return;
         const safety = k === "Space" || k === "Esc";
         if (safety && window.FC_SAFETY_KEYS) return;                       // already sent by the inline safety block
+        if (!safety && e.target && e.target.tagName === "INPUT") return;   // typing in a field (ball radius): its keys
         if (!safety && (e.metaKey || e.ctrlKey || e.altKey || e.repeat || dlg.open)) return;   // a dialog owns its keys
         const op = api.forKey(k);
         // Enter confirms only inside a dialog (above): with no Enter op on this screen it must not re-press whatever

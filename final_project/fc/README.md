@@ -50,6 +50,7 @@ python -m fc.ctl show warmup [loops=N] [--wait]    # warm-up at the kickoff spot
 python -m fc.ctl show kickoff --wait               # K, then follow the match: 3-2-1, goals, full time (show watch / show go = P)
 python -m fc.ctl rollcal --apply                   # roll the ball a few times: fits ball_decel (brain prediction), sets it live
 python -m fc.ctl ballcal [X Y]                     # ball colour from the ball (or pixel X Y); --show; also Shift-click on /ops
+python -m fc.ctl op ball.use profile=orange        # switch ball (purple/orange: colour + radius, live, saved; idle); Home camera card: Ball, Pick colour, r cm
 ```
 
 Flags: `--port 8800`, `--host <LAN IP>` (UI from another device; default 127.0.0.1), `--camera NAME|INDEX`,

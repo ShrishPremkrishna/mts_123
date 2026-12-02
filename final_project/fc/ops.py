@@ -636,3 +636,35 @@ def _goals_reset(app, a):
     "blob; show=true only reports.", "camera", extra=True)
 def _ballcal(app, a):
     return app.ballcal(a)
+
+
+def _when_ball(app):
+    why = app.ball_busy()
+    return {"reason": why} if why else {}
+
+
+def _when_ball_pick(app):
+    if app.eye is None:
+        return {"reason": "camera only: the ball colour is picked on the field camera"}
+    return _when_ball(app)
+
+
+@op("ball.use", "Ball", "Idle only: switch to a saved ball (purple / orange): its colour and radius, live (eye, brains, "
+    "sim) and saved (ball_profiles.json; the active one also in ball_color.json and field.json ball_radius).", "camera",
+    safety="params", when=_when_ball, profile=P("str", "which ball", required=True, choices=["purple", "orange"]))
+def _ball_use(app, a):
+    return app.ball_use(a["profile"])
+
+
+@op("ball.radius", "Ball size", "Idle only: the active ball's radius in cm, live (eye ball height and expected size, "
+    "brains, sim) and saved with its profile and in field.json.", "camera", safety="params", when=_when_ball,
+    cm=P("num", "radius, cm", required=True, lo=3.0, hi=20.0))
+def _ball_radius(app, a):
+    return app.ball_set_radius(float(a["cm"]))
+
+
+@op("ball.pick", "Pick ball colour", "Camera only, idle only: sample the ball's colour at (u, v) in [0, 1] of the camera "
+    "frame (the ball's pixel); applied live and saved into the active ball's profile.", "camera", safety="params",
+    when=_when_ball_pick, u=P("num", required=True, lo=0.0, hi=1.0), v=P("num", required=True, lo=0.0, hi=1.0))
+def _ball_pick(app, a):
+    return app.ball_pick(float(a["u"]), float(a["v"]))

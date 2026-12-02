@@ -15,7 +15,7 @@
 // while idle or editing, faint during a match / test, hidden with F (fieldUi.show). Edit goals (L, fieldKeys): the
 // arrows move the selected goal the way they point on the picture, +/- the mouth width, X the other goal, Enter saves.
 
-export const fieldUi = { show: true, editing: false, sel: "west", axes: null };
+export const fieldUi = { show: true, editing: false, sel: "west", axes: null, pick: null };   // pick(u, v): next camera click
 // Shift+arrow = the big step: merge into bindKeys({ shift })
 export const FIELD_SHIFT = Object.fromEntries(["left", "right", "up", "down"].map((d) => [`goals.${d}`, { big: true }]));
 
@@ -118,6 +118,15 @@ export function createPitch(cv, opts) {
     }
     for (const k of Object.keys(tracks)) if (!keys.has(k)) delete tracks[k];
   }
+
+  // Pick colour (Home camera card): the next click on the camera picture goes to fieldUi.pick(u, v), u, v in [0, 1]
+  // of the camera frame.
+  cv.addEventListener("click", (e) => {
+    if (!fieldUi.pick || !M || !M.cam) return;
+    const rc = cv.getBoundingClientRect(), [ix, iy, iw, ih] = M.img;
+    const u = ((e.clientX - rc.left) / rc.width * cv.width - ix) / iw, v = ((e.clientY - rc.top) / rc.height * cv.height - iy) / ih;
+    if (u >= 0 && u <= 1 && v >= 0 && v <= 1) fieldUi.pick(u, v);
+  });
 
   // ---- field camera picture ----
   let camImg = null, camBusy = false, camT = 0, camOk = false;
@@ -477,6 +486,7 @@ export function createPitch(cv, opts) {
     if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; }
     cx.clearRect(0, 0, W, H);
     M = mapping(W, H);
+    cv.style.cursor = fieldUi.pick && M.cam ? "crosshair" : "";
     if (M.ok) { const o = M.p(0, 0), ax = M.p(1, 0), ay = M.p(0, 1);   // picture directions of +x / +y (arrow keys)
       if ([...o, ...ax, ...ay].every(isFinite)) fieldUi.axes = { ex: [ax[0] - o[0], ax[1] - o[1]], ey: [ay[0] - o[0], ay[1] - o[1]] }; }
     if (fieldUi.editing && S.goals && !S.goals.editable) fieldUi.editing = false;   // a match / test started
