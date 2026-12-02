@@ -45,6 +45,8 @@ constant in TUNE, measured or found in the sim; notes/brain.md has the experimen
                     and hold this long (it rebounds / the referee frees it), then play on; 0 = off (_wall_room)
   goto_db_deg       heading deadband, deg (0 = off): heading error below it -> wz exactly 0 (the robot's IMU heading
                     hold steers); turning again only above twice it, never with |wz| < wz_floor 0.15 (_head_db)
+  yaw_tau_s         steering heading low-pass, s (0 = off): the yaw the steering laws use is smoothed (rolled on by the
+                    executing turn, so no lag on a commanded turn); positions use the raw yaw (_steer_yaw)
   gait_up_s, gait_min_fast_s   gait commitment, s (0 = off): the walker hard-switches trot -> fast gait at vx 0.5
                     (no blend, trained on 3-8 s steps of one gait), so the brain up-shifts only after wanting the fast
                     gait gait_up_s and then stays fast >= gait_min_fast_s unless it really must slow (_gait)
@@ -74,6 +76,8 @@ DEFAULTS = {
     # heading deadband (Brain._head_db), deg, 0 = off: below it wz is exactly 0 (the robot's IMU heading hold
     # steers), the turn comes back above twice it, and a nonzero wz is >= wz_floor
     "goto_db_deg": 0.0,
+    # steering heading low-pass time constant (Brain._steer_yaw), s, 0 = off
+    "yaw_tau_s": 0.0,
 }
 
 TUNE = {
@@ -332,6 +336,7 @@ class Brain:
         self.dr_sg, self.dr_flip_t = 0.0, None  # turn commitment: committed direction, start of a pending reversal
         self.vx_sg, self.vx_flip_t = 0.0, None  # vx direction last sent, start of a pending reversal (_smooth)
         self.fenced = False       # the fence guard changed this tick's command
+        self.yf, self.yf_t = None, -1e9  # steering heading (low-passed yaw, _steer_yaw) and its time
         self.head_on = False      # heading deadband: turning (error went above 2 goto_db_deg, not yet below it)
         self.room: list | None = None  # fence ball room: [since, ball x, y, standoff x, y, held since] (_wall_room)
         self.bs: list | None = None  # contest: smoothed ball (x, y, vx, vy) at observation time bs_tobs
@@ -375,6 +380,7 @@ class Brain:
         pose_hid = dr_s > 0 and t - me.t > p["occl_slow_s"] and p["role_mode"] != "goto"
         pose_occ = pose_hid and (self.b_press or t - me.t > p["pose_stale_s"])
         pose = self._predict(me.pose, me.t, t, p, p["occl_gain"] if pose_occ else 1.0)
+        pose = Pose(pose.x, pose.y, self._steer_yaw(pose.yaw, t, p))  # position as predicted, heading low-passed
         if self.blind_m > p["blind_max_m"] or me.t <= self.blind_t:  # walked blind far enough: stop until a new fix
             self.blind_t, self.pushing = max(self.blind_t, me.t), False
             return self._smooth(Cmd.stop("pose_stale"), dt, p, t), {
@@ -516,6 +522,24 @@ class Brain:
             yaw += wz * seg
             self.blind_m += math.hypot(vx, vy) * seg * gain
         return Pose(x, y, wrap(yaw + bias(v_now)))
+
+    def _steer_yaw(self, yaw: float, t: float, p: dict) -> float:
+        """The heading every steering law uses: the predicted yaw low-passed with time constant yaw_tau_s, rolled on
+        between ticks by the turn the walker is executing now (the command sent act_lag_s ago), so a commanded turn
+        is followed without lag and only the tag's frame-to-frame noise is smoothed (Dec 1 floor: raw tag yaw ~7 deg
+        std about its 0.5 s mean, 3-6 deg frame jumps; the commanded wz derivative flipped sign 5-10 times a second).
+        Positions (and _predict's own position roll-forward) use the raw yaw. Restarts after a 0.5 s gap.
+        yaw_tau_s 0 = off."""
+        tau = p["yaw_tau_s"]
+        if tau <= 0 or self.yf is None or t - self.yf_t > 0.5:
+            self.yf = yaw if tau > 0 else None
+        else:
+            h = t - self.yf_t
+            lagged = [hc[3] for hc in self.hist if hc[0] <= t - p["act_lag_s"]]
+            pred = self.yf + (lagged[-1] if lagged else 0.0) * h
+            self.yf = wrap(pred + h / (tau + h) * wrap(yaw - pred))
+        self.yf_t = t
+        return yaw if self.yf is None else self.yf
 
     # ------------------------------------------------------------------ ball: contested model, occlusion
     def _ball_est(self, ball, pose: Pose, t: float, p: dict):

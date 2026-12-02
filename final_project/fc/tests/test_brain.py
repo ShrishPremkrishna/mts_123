@@ -2,7 +2,7 @@
 import math
 
 from fc.brain import DEFAULTS, TUNE, Brain, Coach, merged, seg_dist, shape, to_body, unit
-from fc.core import Ball, Cmd, Field, Pose, RobotCfg, RobotObs, World
+from fc.core import Ball, Cmd, Field, Pose, RobotCfg, RobotObs, World, wrap
 
 F = Field(length=2.63, width=1.93, goal_width=0.61, goal_depth=0.30, ball_radius=0.09, robot_radius=0.18)
 WF = Field(length=3.36, width=2.70, goal_width=1.22, goal_depth=0.30, ball_radius=0.089, robot_radius=0.18)
@@ -338,6 +338,41 @@ def test_heading_deadband_in_a_walk_reaches_the_target():
     assert math.hypot(x - 0.8, y - 0.5) < 2 * q["goto_tol_m"]
     assert not [w for w in wzs if 0.0 < abs(w) < TUNE["wz_floor"] - 1e-9]
     assert sum(w == 0.0 for w in wzs) > 0.2 * len(wzs)   # the IMU hold steers a good share of the walk
+
+
+YLP = {**P, "yaw_tau_s": 0.25}
+
+
+def test_steering_yaw_low_pass_smooths_tag_noise_without_lagging_a_commanded_turn():
+    import statistics
+    dt = 1 / 30
+    noise = [0.12 * math.sin(2.3 * i) * (1 if i % 3 else -1) for i in range(120)]   # ~5 deg std, frame jumps
+    for base in (0.3, math.pi - 0.02):                                             # also across the +-pi seam
+        b = Brain(BLUE, F)
+        out = [b._steer_yaw(wrap(base + n), i * dt, YLP) for i, n in enumerate(noise)][30:]
+        err = [wrap(y - base) for y in out]
+        assert statistics.pstdev(err) < 0.35 * statistics.pstdev(noise) and abs(statistics.mean(err)) < 0.02
+    # a commanded turn (1 rad/s, executing after act_lag_s): followed without the 0.25 rad lag of a plain low-pass
+    b = Brain(BLUE, F)
+    for i in range(60):
+        t = i * dt
+        b.hist.append((t, 0.0, 0.0, 1.0))
+        y = b._steer_yaw(wrap(max(0.0, t - YLP["act_lag_s"])), t, YLP)
+    assert abs(wrap(y - (t - YLP["act_lag_s"]))) < 0.03
+    # off: the raw yaw; a gap restarts it on the raw yaw
+    assert Brain(BLUE, F)._steer_yaw(1.0, 0.0, P) == 1.0
+    assert b._steer_yaw(2.0, 60.0, YLP) == 2.0
+
+
+def test_steering_yaw_low_pass_leaves_positions_alone():
+    q = {**YLP, "role_mode": "goto", "goto_x": 0.8, "goto_y": 0.0}
+    res = {}
+    for name, params in (("raw", {**q, "yaw_tau_s": 0.0}), ("lp", q)):
+        b = Brain(BLUE, F)
+        res[name] = [b.decide(world(i / 30, (-0.5, 0.0, 0.1 * (-1) ** i), ball=None), params)[1]["pose"]
+                     for i in range(30)]
+    assert all(abs(r[0] - s[0]) < 0.005 and abs(r[1] - s[1]) < 0.005 for r, s in zip(res["raw"], res["lp"]))
+    assert max(abs(s[2]) for s in res["lp"][10:]) < 0.5 * max(abs(r[2]) for r in res["raw"][10:])  # calmer heading
 
 
 def test_pace_caps_the_closing_speed_near_the_ball():
