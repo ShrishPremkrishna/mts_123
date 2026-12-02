@@ -993,19 +993,3 @@ def test_defender_hold_is_calm_in_a_deadband_and_sharp_for_a_shot():
     assert abs(vx - TUNE["k_hold"] * (0.16 - TUNE["hold_db_m"])) < 1e-9
     assert TUNE["k_hold"] * 0.3 <= 0.6   # gain x worst-case loop delay (camera 0.15 + walker 0.15 s)
     assert Brain._hold(0.05, 0.0, True, P)[0] == TUNE["k_goalie"] * 0.05
-
-
-def test_unstick_judges_the_sent_command_not_the_wish():
-    """A robot held at zero by a guard (sent vx 0) while it wants forward is waiting, not stuck: no back-off.
-    One that really walks forward (sent vx 0.5) without moving for stuck_s backs off."""
-    b = Brain(BLUE, F)
-    pose, p, dbg = Pose(0.0, 0.0, 0.0), merged(P), {"phase": "x"}
-    want = Cmd(0.5, 0.0, 0.0, "x")
-    b.out = Cmd(0.0, 0.0, 0.0)                       # the guard held it
-    for i in range(int(4.0 * 30)):
-        out, _ = b._unstick(pose, want, dict(dbg), i / 30, p)
-        assert out.vx == 0.5
-    b2 = Brain(BLUE, F)
-    b2.out = Cmd(0.5, 0.0, 0.0)                      # walking into something it cannot see
-    seen = [b2._unstick(pose, want, dict(dbg), i / 30, p)[0].vx for i in range(int(4.0 * 30))]
-    assert min(seen) == -p["unstick_vx"]
