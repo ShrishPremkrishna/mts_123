@@ -28,7 +28,7 @@ Then read, in this order:
 | [fc/robot/README.md](final_project/fc/robot/README.md) | Pi side: bridge, `fcctl.sh`, stops, IMU driver |
 | [AGENTS.md](AGENTS.md) | How agents (and people) work in this repo |
 
-`python3 foundation/scripts/session_status.py` prints the dated session checkpoint (robot access, owners, next actions;
+`python3 foundation/scripts/session_status.py` prints the dated session checkpoint (robot access, owners, pointers to fc/HANDOFF.md and fc/DEMO.md;
 it never contacts a robot).
 
 ## Code map
