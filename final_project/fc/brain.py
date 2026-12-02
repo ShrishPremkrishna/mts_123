@@ -193,8 +193,8 @@ TUNE = {
     "gk_edge_m": 0.15, "gk_far_m": 2.2, "gk_near_m": 1.0, "gk_tgoal_s": 2.5,
     "gk_asym_m": 0.15,     # pre-shot keeper offset toward its slow (backward) side, m (_gk_target)
     "gk_line_min": 0.6,    # no shot coming: guard y >= this share of the ball's y (ball-goal line nearer in)
-    # stuck: forward command but < stuck_dist progress for stuck_s -> reverse for unstick_s
-    "stuck_s": 2.5, "stuck_dist": 0.06, "unstick_s": 1.0, "unstick_vx": 0.15,
+    # square up at the ball (push_max_heading_deg off the line): step back this fast while the body is that close
+    "square_back_vx": 0.15,
     "avoid_radius": 0.55, "avoid_gain": 1.0, "field_margin": 0.12, "goto_yaw_tol_deg": 8,
     # solo roles (no Coach): defend a ball reaching our goal line within the horizon (or moving in our third)
     "solo_hold_s": 1.0, "solo_def_vmin": 0.15, "solo_def_horizon_s": 3.0, "solo_def_margin": 0.3, "solo_third": 0.333,
@@ -451,8 +451,6 @@ class Brain:
         self.returning = False
         self.clearing = False
         self.sweeping, self.sweep_sg = False, 0.0  # keeper sweep on, and its latched side (+-1 = toward +-y)
-        self.stuck_ref: tuple | None = None  # (t, x, y) where forward progress was last seen
-        self.unstick_until = -1.0
         self.fast = False         # commanding the walker's fast gait (vx >= gait_hi)
         self.upshift_t = -1e9     # earliest time the next up-shift is allowed
         self.fast_t = -1e9        # start of the current fast stint
@@ -462,6 +460,7 @@ class Brain:
         self.gate_why = None      # this tick's fast-gait entry gate block reason (None = clear or gate off)
         self.gait_forced = 0      # fast stints cut short by a real slow-down since reset
         self.dr_a = 0.0           # dribble: commanded vx acceleration (jerk-limited)
+        self.dr_v = 0.0           # dribble: its own planned vx (the ramp's state; guards trim the output, not this)
         self.dr_bv: tuple | None = None  # dribble: filtered ball velocity
         self.dr_P: tuple | None = None   # dribble: filtered meeting point
         self.dr_t = -1e9          # dribble: time of the last update
@@ -581,7 +580,6 @@ class Brain:
             want, dbg = self._defend(pose, Bd, bvd, others, p, t)
             if self.solo and not dbg["phase"].startswith("clear"):  # the dribble turn commitment, also
                 want = Cmd(want.vx, want.vy, self._turn_commit(want.wz, False, t, p), want.tag)  # for the goalie
-        want, dbg = self._unstick(pose, want, dbg, t, p)
         f = self.f
         if (not self.solo and abs(pose.x) > f.length / 2 - p["blind_goal_m"] and abs(pose.y) < f.goal_width / 2 + 0.3
                 and (self.pose_age > p["pose_turn_s"] or world.ball is None or t - world.ball.t > p["pose_turn_s"])):
@@ -1029,6 +1027,13 @@ class Brain:
                 break
         return (x, y)
 
+    @staticmethod
+    def _brake(b: float, p: dict) -> float:
+        """A guard's braking assumption, never more than the shaping can deliver (_smooth's decel_vx, else accel_vx):
+        planning a stop at 0.8 m/s^2 that the shaping executes at 0.6 runs the body past the stop line (Dec 2: hidden
+        while guard trims fed back into the dribble ramp kept the carry at a crawl)."""
+        return min(b, p["decel_vx"] or p["accel_vx"])
+
     def _fence_guard(self, pose: Pose, want: Cmd, p: dict) -> tuple[Cmd, bool]:
         """Fence guard on the final command, every role: the world velocity toward each fence / net / post is capped
         at what can still brake (wall_brake, after act_lag_s of travel) before its stop line (a fence: the body
@@ -1050,7 +1055,7 @@ class Brain:
             stop = self._reach((c, s), nx, ny, p) if w[7] else min(self.f.robot_radius, m)
             vin = -(vx * nx + vy * ny)  # commanded speed toward the wall
             d_eff = d - max(0.0, -(ox * nx + oy * ny)) * p["act_lag_s"]
-            cap = math.sqrt(2 * p["wall_brake"] * max(0.0, d_eff - stop))
+            cap = math.sqrt(2 * self._brake(p["wall_brake"], p) * max(0.0, d_eff - stop))
             if d < m:
                 hit = True
                 cap = max(0.0, cap - p["wall_rep_v"] * clamp((m - d) / max(1e-3, m - stop), 0.0, 1.0))
@@ -1155,7 +1160,7 @@ class Brain:
             vin = -(vx * nx + vy * ny)
             va = max(0.0, vel[i][0] * nx + vel[i][1] * ny) if vel else 0.0  # the other robot coming at us
             lag = (max(0.0, -(ox * nx + oy * ny)) + va) * p["act_lag_s"]
-            cap = max(0.0, math.sqrt(2 * p["opp_brake"] * max(0.0, d - lag - stop)) - va)
+            cap = max(0.0, math.sqrt(2 * self._brake(p["opp_brake"], p) * max(0.0, d - lag - stop)) - va)
             if p["opp_push_v"] > 0 and ball is not None and d > 1e-6:
                 bx_, by_ = ball[0] - pose.x, ball[1] - pose.y
                 along = -(bx_ * nx + by_ * ny)       # toward the other robot
@@ -1163,7 +1168,7 @@ class Brain:
                     # the normal braking law down to the normal floor, then at most opp_push_v down to the ball floor
                     # (Dec 2 run 20261202T090914Z: a flat opp_push_v cap at any distance held every carry toward
                     # the other robot, 0.8 m away, at 0.15 m/s: red 95 % of its carry frames)
-                    cap_b = max(0.0, math.sqrt(2 * p["opp_brake"] * max(0.0, d - lag - 2 * rr - p["opp_ball_gap_m"])) - va)
+                    cap_b = max(0.0, math.sqrt(2 * self._brake(p["opp_brake"], p) * max(0.0, d - lag - 2 * rr - p["opp_ball_gap_m"])) - va)
                     cap = min(cap_b, max(cap, p["opp_push_v"]))
             if vin > cap:
                 hit, vx, vy = True, vx + (vin - cap) * nx, vy + (vin - cap) * ny
@@ -1395,7 +1400,7 @@ class Brain:
             # stepping back while the body is within clear_margin of the ball so turning can't clip it
             self.pushing = False
             bx, _ = to_body(pose, B[0] - pose.x, B[1] - pose.y)
-            vx = -p["unstick_vx"] if dB < clear and bx > 0 else 0.0
+            vx = -p["square_back_vx"] if dB < clear and bx > 0 else 0.0
             return Cmd(vx, clamp(-p["k_vy"] * l, -p["max_vy"], p["max_vy"]), p["k_turn"] * herr, "square"), \
                 {"phase": "square", "target": [round(B[0], 3), round(B[1], 3)], "lat": round(l, 3)}
         self.pushing = on_line
@@ -1492,8 +1497,15 @@ class Brain:
         self.behind = abs(phi) > (cone - math.radians(15) if self.behind else cone)
         d_side = self._dr_side(P, u, n, p)
         le = l - d_side  # lateral error from our (offset) line
-        v_now = max(0.0, self.out.vx)
-        L = p["dribble_look_m"] + p["dribble_look_s"] * v_now
+        # The speed ramp runs from the dribble's own last plan, not the sent command: a guard's trim (fence, robot)
+        # is a filter on the output; fed back as the ramp's start it compounded every tick and the carry settled at
+        # a few cm/s against a 0.55 plan (Dec 2 run 20261202T105229Z, ~80 s at a fence ball twice). _smooth still
+        # limits the real acceleration from what was sent. A fresh dribble starts from the sent speed.
+        v_out = max(0.0, self.out.vx)
+        if fresh:
+            self.dr_v = v_out
+        v_now = self.dr_v
+        L = p["dribble_look_m"] + p["dribble_look_s"] * v_out
         gap = math.hypot(pose.x - B[0], pose.y - B[1]) - c
 
         def route_carrot():
@@ -1587,6 +1599,7 @@ class Brain:
         if lo < v < hi:  # the walker's gait switch: step across the band, don't stall in it
             v = hi if v_des >= hi else lo if v_des <= lo else v
         self.dr_a = (v - v_now) / max(1e-3, dt)  # back-calculated: no wind-up at a clamp
+        self.dr_v = v
         herr_s = alpha  # the heading error this law steers out (for the heading deadband, _head_db)
         if spin:
             wz = clamp(1.5 * alpha, -p["max_wz"], p["max_wz"])
@@ -1954,19 +1967,6 @@ class Brain:
             if self._out(W[0], W[1], p) <= 0.0:
                 return W
         return self._clamp_field(W, p)
-
-    def _unstick(self, pose: Pose, want: Cmd, dbg: dict, t: float, p: dict):
-        """Walking forward but not moving for stuck_s (pinned ball, wall, opponent) -> back off briefly."""
-        if t < self.unstick_until:
-            dbg["phase"] = "unstick"
-            return Cmd(-p["unstick_vx"], 0.0, 0.0, "unstick"), dbg
-        ref = self.stuck_ref
-        if abs(want.vx) < 0.08 or ref is None or math.hypot(pose.x - ref[1], pose.y - ref[2]) > p["stuck_dist"]:
-            self.stuck_ref = (t, pose.x, pose.y)
-        elif t - ref[0] > p["stuck_s"]:
-            self.unstick_until, self.stuck_ref = t + p["unstick_s"], None
-            self.pushing = False
-        return want, dbg
 
     # ------------------------------------------------------------------ output shaping
     def _pace(self, pose: Pose, B, want: Cmd, p: dict) -> Cmd:

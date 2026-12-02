@@ -1567,5 +1567,7 @@ def test_shot_strikes_and_releases_in_decide_and_the_guard_keeps_the_body_gap():
             nb = max(bx, x + 0.27)
             bvx, bx = (nb - bx) * 30, nb
             dmin = min(dmin, math.hypot(x - K[0], y - K[1]))
-        assert dmin > floor - 0.01, dmin
+        # one control tick of travel at the guard's speeds (0.24 m/s / 30 Hz = 8 mm; Dec 2: the dribble ramp no longer
+        # crawls once a guard trims it, so the body reaches the floor at real speed)
+        assert dmin > floor - 0.015, dmin
         assert ({"strike", "release"} <= seen) if on else (seen == {None})

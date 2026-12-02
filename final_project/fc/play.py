@@ -58,7 +58,7 @@ JOBS = ["auto", "attack", "defend"]
 ACTION = {
     "route": "circling the ball", "chase": "chasing the ball", "carry": "pushing to goal", "shot": "shooting",
     "follow": "following through", "backoff": "backing off", "jockey": "shadowing", "hold_goal": "guarding the goal",
-    "guard": "blocking", "block": "blocking", "return": "back to goal", "clear": "clearing", "unstick": "unsticking",
+    "guard": "blocking", "block": "blocking", "return": "back to goal", "clear": "clearing",
     "ball_lost": "looking for ball", "pose_stale": "can't see itself",
     "goto": "to kickoff spot", "goto_turn": "facing the field", "goto_done": "in position",
     "corner_hold": "leaving the corner ball", "sweep": "sweeping off the line",
@@ -76,7 +76,7 @@ TICKER = {
     "route": "circling round the ball to get behind it", "carry": "pushing the ball at the goal",
     "shot": "shooting from range", "jockey": "shadowing goal-side, waiting for an opening",
     "guard": "guarding the goal mouth", "block": "stepping out to block", "return": "running back to its goal",
-    "clear": "clearing the ball away from its goal", "unstick": "stuck: backing out",
+    "clear": "clearing the ball away from its goal",
     "ball_lost": "lost the ball: holding still", "hold_goal": "lost the ball: guarding the goal centre",
     "pose_stale": "can't see its own tag: stopped",
     "goto": "walking to its kickoff spot", "goto_done": "in position",
