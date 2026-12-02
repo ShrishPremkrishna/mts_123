@@ -30,7 +30,7 @@ def run(brain, w_fn, n, params=P, dt=1 / 30):
 
 
 def test_settings_are_few_and_everything_else_is_fixed_tuning():
-    assert len(DEFAULTS) <= 22 and not set(DEFAULTS) & set(TUNE)
+    assert len(DEFAULTS) <= 25 and not set(DEFAULTS) & set(TUNE)
     assert merged({"max_vx": 0.9})["max_vx"] == 0.9 and merged({})["dribble_close"] == 0.55
 
 
@@ -423,6 +423,19 @@ def test_shape_gives_up_sideways_speed_while_turning():
     assert abs(c.vy) <= 0.3 * max(0.0, 1 - 0.65 / TUNE["vy_wz_full"]) + 1e-9 and abs(c.vy) < 0.2
 
 
+def test_shape_gives_up_sideways_speed_at_speed():
+    """vy_vx_max on: no vy at |vx| >= vy_vx_max (the fast gait), full vy below 0.8 of it, linear between; the bigger of
+    the shaped vx and its target counts, so a speed-up drops vy first. Off (0) = vy kept at any vx."""
+    q = {**P, "max_vx": 0.8, "max_vy": 0.3, "accel_vx": 1.2, "accel_vy": 0.5, "vy_vx_max": 0.5}
+    dt = 1 / 30
+    assert shape(Cmd(0.79, -0.28, 0.0), Cmd(0.79, -0.28, 0.0), dt, q).vy == 0.0        # the Dec 2 tilt moment
+    assert shape(Cmd(0.79, -0.28, 0.0), Cmd(0.79, -0.28, 0.0), dt, {**q, "vy_vx_max": 0.0}).vy == -0.28   # off
+    assert shape(Cmd(0.3, -0.28, 0.0), Cmd(0.3, -0.28, 0.0), dt, q).vy == -0.28        # slow: untouched
+    assert abs(shape(Cmd(0.45, 0.2, 0.0), Cmd(0.45, 0.2, 0.0), dt, q).vy - 0.15) < 1e-9   # half way: half max_vy
+    assert shape(Cmd(0.8, 0.2, 0.0), Cmd(0.3, 0.2, 0.0), dt, q).vy == 0.0              # speeding up: vy goes first
+    assert merged({})["vy_vx_max"] == 0.0                                               # off in DEFAULTS
+
+
 def test_keeper_entering_guard_off_heading_turns_before_strafing():
     """Nov 30 floor fall: guard took over 40-75 deg off the sideways heading and 5-20 cm off the line; it commanded
     vy 0.3 (depth correction) + wz 0.65-1.1 (heading) together. The shaped output keeps them apart (without the cap
@@ -563,6 +576,56 @@ def test_dribble_turning_is_bounded_by_lateral_acceleration():
         cmd, _ = b.decide(world(i / 30, (-1.0, 0.5, -0.6), (0.3, 0.0)), DR)
         v = max(cmd.vx, 0.2)
         assert abs(cmd.wz) <= TUNE["dribble_alat"] / v + 0.15 or cmd.vx < 0.05
+
+
+def test_dribble_speed_law_arcs_instead_of_a_75_deg_cliff_and_spins_with_hysteresis():
+    """spin_deg on: v_des = max_vx cos^2(alpha) but >= arc_vx while the carrot is within spin_deg of the nose; a turn
+    on the spot (v_des 0) only beyond spin_deg, kept until under spin_out_deg. Off (0) = the old 75 deg cliff."""
+    q = {**DR, "max_alat": 1.0, "dribble_side_m": 0.0}   # play's values
+    on = {**q, "spin_deg": 110.0}
+    # behind the ball on its line, nose 90 deg off it: the carrot (on the line, ahead) is ~90 deg to the right
+    w = lambda t, yaw: world(t, (-0.6, 0.0, yaw), (0.0, 0.0))
+    _c, d = Brain(BLUE, F).decide(w(0.0, math.radians(90)), q)
+    assert d["v_des"] == 0.0                                    # off: past 75 deg the old law stops
+    b = Brain(BLUE, F)
+    _c, d = b.decide(w(0.0, math.radians(90)), on)
+    assert not b.dr_spin and abs(d["v_des"] - TUNE["arc_vx"]) < 1e-9   # on: an arc at arc_vx instead
+    _c, d = Brain(BLUE, F).decide(world(0.0, (-0.8, -0.5, 0.3), (0.0, 0.0)), on)   # off the line: chase
+    alpha = math.atan2(d["target"][1] + 0.5, d["target"][0] + 0.8) - 0.3
+    assert d["phase"] == "dr_chase" and 0.3 < alpha < 1.2
+    assert TUNE["arc_vx"] < d["v_des"] <= q["max_vx"] * math.cos(alpha) ** 2 + 0.01   # cos^2 of the bearing
+    b = Brain(BLUE, F)  # hysteresis: beyond spin_deg it spins and keeps spinning until under spin_out_deg
+    seq = [(150, True), (95, True), (75, True), (60, False), (95, False)]
+    for i, (deg, spinning) in enumerate(seq):
+        cmd, d = b.decide(w(i / 30, math.radians(deg)), on)
+        assert b.dr_spin == spinning, deg
+        assert (d["v_des"] == 0.0) == spinning
+    assert merged({})["spin_deg"] == 0.0                         # off in DEFAULTS
+
+
+def test_dribble_route_to_chase_hands_the_carrot_over_without_a_jump():
+    """carrot_blend_deg on: just past the route -> chase boundary (|phi| = behind_cone_deg) the chase carrot starts as
+    the route's and blends to its own over carrot_blend_deg of phi, so crossing the boundary (either way) does not move
+    the aim point. Off (0): the carrot bearing jumps ~80-90 deg at the switch (run 20261202T072926Z: median 59 deg)."""
+    q = {**DR, "max_alat": 1.0, "dribble_side_m": 0.0}
+    cone = TUNE["behind_cone_deg"]
+
+    def at(b, i, deg, prm, r=0.6):   # robot r from the ball (push direction +x) at angle phi = deg, facing the ball
+        x, y = r * math.cos(math.radians(deg)), r * math.sin(math.radians(deg))
+        _c, d = b.decide(world(i / 30, (x, y, math.atan2(-y, -x)), (0.0, 0.0)), prm)
+        return d["phase"], math.degrees(math.atan2(d["target"][1] - y, d["target"][0] - x))
+
+    for bd, ok in ((0.0, lambda j: j > 45), (30.0, lambda j: j < 10)):
+        prm = {**q, "carrot_blend_deg": bd}
+        b = Brain(BLUE, F)
+        (ph0, b0), (ph1, b1) = at(b, 0, cone - 1, prm), at(b, 1, cone + 1, prm)     # route -> chase
+        (ph2, b2), (ph3, b3) = at(b, 2, cone - 14, prm), at(b, 3, cone - 16, prm)   # chase -> route (hysteresis)
+        assert (ph0, ph1, ph2, ph3) == ("dr_route", "dr_chase", "dr_chase", "dr_route")
+        for j in (abs(wrap(math.radians(b1 - b0))), abs(wrap(math.radians(b3 - b2)))):
+            assert ok(math.degrees(j)), (bd, math.degrees(j))
+    for deg in (cone - 30, cone + 35):   # outside the hand-over band: the same carrot as before
+        assert at(Brain(BLUE, F), 0, deg, q) == at(Brain(BLUE, F), 0, deg, {**q, "carrot_blend_deg": 30.0})
+    assert merged({})["carrot_blend_deg"] == 0.0
 
 
 def test_dribble_snaps_to_a_deflected_ball():

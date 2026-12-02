@@ -50,6 +50,14 @@ constant in TUNE, measured or found in the sim; notes/brain.md has the experimen
   gait_up_s, gait_min_fast_s   gait commitment, s (0 = off): the walker hard-switches trot -> fast gait at vx 0.5
                     (no blend, trained on 3-8 s steps of one gait), so the brain up-shifts only after wanting the fast
                     gait gait_up_s and then stays fast >= gait_min_fast_s unless it really must slow (_gait)
+  spin_deg          dribble speed law, deg (0 = off: v_des 0 beyond 75 deg off the nose): one continuous law for
+                    route / chase / carry, v_des <= max_vx cos^2(alpha) but >= arc_vx (an arc, not a stop) while the
+                    carrot is within spin_deg of the nose; turn on the spot above it until back under spin_out_deg
+  carrot_blend_deg  dribble route -> chase hand-over, deg (0 = off: the carrot jumps at the switch): from the chase
+                    boundary (|phi| = behind_cone_deg) out to this much further behind the ball the chase carrot is
+                    blended from the route's, so the aim point is one continuous function of phi
+  vy_vx_max         no sideways at speed, m/s (0 = off): shape cuts vy to 0 at |vx| >= vy_vx_max (the fast gait),
+                    full vy below 0.8 of it, linear between (Dec 2: the 26 deg tilt came at vx 0.79, vy -0.28)
 """
 from __future__ import annotations
 
@@ -78,6 +86,13 @@ DEFAULTS = {
     "goto_db_deg": 0.0,
     # steering heading low-pass time constant (Brain._steer_yaw), s, 0 = off
     "yaw_tau_s": 0.0,
+    # dribble speed law (_attack_dribble), deg, 0 = off (the old cliff: v_des 0 beyond 75 deg off the nose): turn on
+    # the spot only beyond spin_deg; below it v_des <= max_vx cos^2(alpha), never under arc_vx
+    "spin_deg": 0.0,
+    # no sideways at speed (shape), m/s, 0 = off: vy 0 at |vx| >= vy_vx_max, tapering in from 0.8 of it
+    "vy_vx_max": 0.0,
+    # dribble route -> chase carrot hand-over (_attack_dribble), deg of phi past behind_cone_deg, 0 = off
+    "carrot_blend_deg": 0.0,
 }
 
 TUNE = {
@@ -136,6 +151,10 @@ TUNE = {
     "dribble_cone_deg": 30, "dribble_near_m": 0.15, "dribble_line_m": 0.9, "dribble_line_lat": 0.3,
     "dribble_line_deg": 70, "dribble_line_look": 0.8, "dribble_db_deg": 7, "dribble_k_vy": 3.0, "dribble_k_head": 2.0,
     "dribble_commit_s": 0.3, "dribble_commit_wz": 0.8,
+    # the dribble speed law with spin_deg on: arc at >= arc_vx (m/s) while the carrot is within spin_deg of the nose;
+    # a turn on the spot ends below spin_out_deg (Dec 2 run 20261202T072926Z: the 75 deg cliff stopped the robot
+    # 27 times a minute, 21 of 40 for < 0.3 s, 27 from vx > 0.3, each one dropping the fast gait)
+    "arc_vx": 0.25, "spin_out_deg": 70.0,
     # the robot walks a line this far beside the ball line, so the ball sits beside the nose (in front of a front
     # leg) instead of riding under the chest (Dec 1 floor: a ball 8-20 cm off the nose line moved ~2x faster and
     # stalled half as often as a centred one); the ball sits on the field-centre side of the robot
@@ -202,7 +221,8 @@ def shape(cmd: Cmd, prev: Cmd, dt: float, params: dict) -> Cmd:
     second; vx and wz toward zero at decel_vx / decel_wz if set). Centripetal cap |vx wz| <= max_alat: the vx target
     shrinks to max_alat / |wz| (the bigger of the wanted and the shaped wz) and ramps there; wz is held to max_alat / |vx|
     meanwhile, so a turn at speed slows first and a speed change never jumps. Sideways speed shrinks while turning: |vy|
-    <= max_vy * (1 - |wz| / vy_wz_full) (the shaped wz; vy gives way at once). |wz| < wz_min (the robot's heading-hold
+    <= max_vy * (1 - |wz| / vy_wz_full) (the shaped wz; vy gives way at once), and at speed (vy_vx_max on): none at
+    |vx| >= vy_vx_max (the bigger of the shaped vx and its target, so a speed-up drops vy first), full below 0.8 of it. |wz| < wz_min (the robot's heading-hold
     deadband) goes out as 0 or +-wz_min (toward a turn wanted >= wz_min / 2 that way). Every reversal passes zero at
     the decel rate, and so does every stop: an all-zero command ramps like any other (Nov 30: speed steps tip the robot). An
     emergency stop never comes here: the app sends it as is and resets the ramp memory (App._decide). The caller keeps
@@ -219,6 +239,7 @@ def shape(cmd: Cmd, prev: Cmd, dt: float, params: dict) -> Cmd:
     w = max(abs(wz_t), abs(wz))
     if ac > 0 and abs(vx) * w > ac:  # turning: slow down for it first
         vx = math.copysign(ac / w, vx)
+    vx_t = vx
     ax = q("accel_vx") * dt
     if q("decel_vx") > 0 and prev.vx * (vx - prev.vx) < 0:
         ax = q("decel_vx") * dt  # slowing down: the walker stops in ~0.4 s, so braking may be quicker
@@ -230,6 +251,8 @@ def shape(cmd: Cmd, prev: Cmd, dt: float, params: dict) -> Cmd:
     if abs(wz) < hh:  # +-wz_min toward a turn wanted >= wz_min / 2 that way; 0 otherwise (a ramp to 0 never sticks)
         wz = math.copysign(hh, wz) if wz * wz_t > 0 and abs(wz_t) >= hh / 2 else 0.0
     vym = q("max_vy") * clamp(1.0 - abs(wz) / max(1e-6, q("vy_wz_full")), 0.0, 1.0)  # turning: less sideways
+    if q("vy_vx_max") > 0:  # fast: no sideways (Dec 2 run 20261202T072926Z: the 26.4 deg tilt at vx 0.79, vy -0.28)
+        vym *= clamp(5.0 * (1.0 - max(abs(vx), abs(vx_t)) / q("vy_vx_max")), 0.0, 1.0)
     vy = clamp(cmd.vy, -q("max_vy"), q("max_vy"))
     vy = clamp(prev.vy + clamp(vy - prev.vy, -ay, ay), -vym, vym)
     return Cmd(vx, vy, wz, cmd.tag)
@@ -332,6 +355,7 @@ class Brain:
         self.dr_t = -1e9          # dribble: time of the last update
         self.deflects = 0         # dribble: ball deflections seen since reset (sim_eval)
         self.dr_line = False      # dribble: line mode (heading on the push direction, lateral error by vy)
+        self.dr_spin = False      # dribble: turning on the spot (spin_deg on: entered above it, left below spin_out_deg)
         self.dr_side = 0.0        # dribble: latched side of the ball line we walk on (+1 = +n), _dr_side
         self.dr_sg, self.dr_flip_t = 0.0, None  # turn commitment: committed direction, start of a pending reversal
         self.vx_sg, self.vx_flip_t = 0.0, None  # vx direction last sent, start of a pending reversal (_smooth)
@@ -1251,24 +1275,32 @@ class Brain:
         v_now = max(0.0, self.out.vx)
         L = p["dribble_look_m"] + p["dribble_look_s"] * v_now
         gap = math.hypot(pose.x - B[0], pose.y - B[1]) - c
-        if not self.behind:
+
+        def route_carrot():
             tgt = self._route(pose, P, u, n, phi, clear, p, t)
-            phase = "dr_route"
             ex, ey = unit(tgt[0] - pose.x, tgt[1] - pose.y)
             back = c + 1.2 * abs(le)  # a far-off-line robot stages further back: it joins the line at a shallow angle
             Sf = self._clamp_field((P[0] - u[0] * back + n[0] * d_side, P[1] - u[1] * back + n[1] * d_side), p)
             if seg_dist((pose.x, pose.y), Sf, P) >= clear:
                 tgt, (ex, ey) = Sf, u  # ... and the carrot runs on along the line, not past the stage
             d = math.hypot(tgt[0] - pose.x, tgt[1] - pose.y)
-            carrot = tgt
             if d < L:  # never chase a point inside the turning circle: extend it
-                carrot = (tgt[0] + ex * (L - d), tgt[1] + ey * (L - d))
+                return (tgt[0] + ex * (L - d), tgt[1] + ey * (L - d))
+            return tgt
+
+        if not self.behind:
+            carrot, phase = route_carrot(), "dr_route"
         else:
             # pure pursuit on the ball line; far off the line the carrot stays behind the ball so the robot joins
             # the line before it reaches the ball; the carrot is always >= L/2 ahead of us
             along = max(a + 0.5 * L, min(a + L, -(c + 1.2 * max(0.0, abs(le) - 0.03))))
             carrot = (P[0] + u[0] * along + n[0] * d_side, P[1] + u[1] * along + n[1] * d_side)
             phase = "dr_carry" if gap < 0.15 and abs(le) < 0.08 else "dr_chase"
+            bd = p["carrot_blend_deg"]
+            wb = clamp((abs(phi) - cone) / math.radians(bd), 0.0, 1.0) if bd > 0 else 1.0
+            if wb < 1.0:  # just past the route <-> chase boundary: the route's carrot, handed over by phi (no jump)
+                rc = route_carrot()
+                carrot = (rc[0] + wb * (carrot[0] - rc[0]), rc[1] + wb * (carrot[1] - rc[1]))
         carrot = self._clamp_field(carrot, p)
         rpx, rpy = self._repel(pose, others, p)
         bx, by = to_body(pose, carrot[0] - pose.x + L * rpx, carrot[1] - pose.y + L * rpy)
@@ -1310,7 +1342,15 @@ class Brain:
                     wall = min(f.length / 2 - abs(B[0]), f.width / 2 - abs(B[1])) < c + 0.05  # (a wall ball may
                     rel = max(0.15 if wall else 0.0, rel * clamp(1.0 - (abs(le) - 0.06) / 0.08, 0.0, 1.0))  # not let us)
                 v_des = min(v_des, max(0.0, vb) + rel)
-        spin = abs(alpha) > math.radians(75) and not self.dr_line
+        sd = p["spin_deg"]
+        if sd > 0:  # one continuous speed law: cos^2 of the carrot's bearing, an arc (>= arc_vx) up to spin_deg
+            out = min(sd, p["spin_out_deg"]) if self.dr_spin and not fresh else sd
+            self.dr_spin = spin = abs(alpha) > math.radians(out) and not self.dr_line
+            if not self.dr_line:
+                ca = max(0.0, math.cos(alpha))
+                v_des = min(v_des, max(p["arc_vx"], vmax * ca * ca))
+        else:  # off: the old cliff
+            spin = abs(alpha) > math.radians(75) and not self.dr_line
         if spin:
             v_des = 0.0
         self.slow |= spin or gap < 0.25   # turn on the spot / the ball close: real slow-downs (_gait)
