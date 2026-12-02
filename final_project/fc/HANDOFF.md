@@ -17,6 +17,18 @@ Read this first, then [AGENTS.md](../../AGENTS.md) (rules: git, docs, robot safe
 4. **Fallback ready**: a film of a good 1v1, then a one-Pupper game (Human vs Pupper tile).
 5. ≥ 2 goals per game; nobody visibly driving; fails safe.
 
+## Ground truth (owner, Dec 1 night) — wins over any other doc, note or sim
+
+- **Floor results decide.** The sim is not trusted; it is a quick sanity check only. Get real runs from the owner fast.
+- **Field:** the size is per site (the camera fit measures it). Measurements are between **corner-tag centres** (the tag
+  centres sit on the field corners). The corner tags are **raised**: `eye_field_tag_height` 0.311 in params.json is
+  right. Goal mouth **1.27 m**. Current site numbers: _pending from the owner_.
+- **Camera:** phone on the **0.5× lens**; the phone's height can be changed as needed.
+- **Reversing is allowed** when it does something. The problem was useless forward/back jitter (84 per min Dec 1).
+- **Goal target** (≥ 2 per game) stays as is; judged on the floor, not in the sim.
+- **Run folders** before Dec 1 night were deleted on purpose (disk space); new runs start tonight.
+- Ground truth is updated here as the owner gives it.
+
 ## Current state (Dec 1 night, main = fc-v1)
 
 Landed since the last floor session — all **sim / device-free only, not yet on the floor**:
