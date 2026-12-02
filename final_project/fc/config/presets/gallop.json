@@ -30,6 +30,6 @@
   "opp_ball_gap_m": -0.08,
   "aim_open_m": 0.2,
   "gk_lag_s": 0.35,
-  "shot_vx": 0.45,
+  "shot_vx": 0.0,
   "gait_mode": "gallop"
 }
