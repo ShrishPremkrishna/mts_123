@@ -875,8 +875,47 @@ def test_wall_ball_banks_toward_goal_and_keeps_the_contact_point_off_the_fence()
     u = b._dr_dir(B, pw)
     assert u[0] > 0.3 and u[1] > 0  # toward the attacked (east) goal, into the fence: comes off it into the field
     c = F.ball_radius + F.robot_radius + 0.03
-    assert b._out(B[0] - u[0] * c, B[1] - u[1] * c, pw) == 0.0
+    assert b._out(B[0] - u[0] * c, B[1] - u[1] * c, pw, u) == 0.0   # the stage clears the fence by the footprint
     assert b._wall_aim((0.0, 0.0), (F.length / 2, 0.0), pw) is None  # open field: unchanged
+
+
+def test_fence_ball_footprint_push_is_shallow_and_the_guard_lets_a_parallel_body_slide():
+    """Run 20261202T105229Z (t 69-236 s): the 0.18 m circle forced a 40-45 deg push into the fence for a ball on it
+    (stage 0.30 m behind it 0.2 m off the fence); the robot lined up 35-42 deg into the fence, the guard capped it at
+    0 and it pinned the ball ~80 s twice. The body is an oriented footprint (half-width along the fence, half-length
+    facing it): the push is ~20 deg, a robot walking along the fence inside the old circle keeps its speed, and one
+    facing the fence still stops at its nose."""
+    b = Brain(BLUE, FLOOR)
+    q = {**P, "wall_along_deg": 15.0}
+    hw = FLOOR.width / 2
+    for x in (-1.0, 0.0, 0.8):
+        for sy in (-1.0, 1.0):
+            B = (x, sy * (hw - 0.008))     # tracked 8 mm off the fence line (the floor log): 81 mm beyond the ball
+            u = b._dr_dir(B, q)
+            into = math.degrees(math.asin(sy * u[1]))
+            assert u[0] > 0 and 10.0 <= into <= 20.0 + 1e-6, (x, sy, into)   # was 45: along toward the attack goal
+    rw, rl, rm = P["body_half_w"], P["body_half_l"], P["body_margin"]
+    fast = {**P, "max_vx": 0.8, "max_vy": 0.3, "wall_brake": 0.5}
+    along = Pose(0.0, hw - 0.15, 0.0)    # walking along the north fence 0.15 m off it (inside the old 0.18 circle)
+    cmd, _ = b._fence_guard(along, Cmd(0.5, 0.0, 0.0, "x"), fast)
+    assert cmd.vx == 0.5 and cmd.vy == 0.0
+    cmd, _ = b._fence_guard(along, Cmd(0.5, 0.1, 0.0, "x"), fast)   # sideways into it: cut, forward kept
+    assert cmd.vx == 0.5 and cmd.vy <= 1e-9
+    a = math.radians(20)                 # 20 deg into it at its stop line: the forward share runs on along the fence
+    ang = Pose(0.0, hw - (rw * math.cos(a) + rl * math.sin(a) + rm), a)
+    cmd, hit = b._fence_guard(ang, Cmd(0.4, 0.05, 0.0, "x"), fast)
+    assert hit and cmd.vx >= 0.4 * math.cos(a) ** 2 - 1e-6
+    c, s = math.cos(a), math.sin(a)
+    assert s * cmd.vx + c * cmd.vy <= 1e-9                           # nothing toward the fence
+    facing = Pose(0.0, hw - (rl + rm + 0.01), math.pi / 2)            # facing it 1 cm before its nose stop line
+    cmd, _ = b._fence_guard(facing, Cmd(0.5, 0.0, 0.0, "x"), fast)
+    assert cmd.vx <= math.sqrt(2 * 0.5 * 0.01) + 1e-9                  # only what brakes before the nose touches
+    cmd, _ = b._fence_guard(Pose(0.0, hw - 0.15, math.pi / 2), Cmd(0.5, 0.0, 0.0, "x"), fast)
+    assert abs(cmd.vx) < 1e-9                                         # past it (0.15 < 0.19): stopped, no reverse
+    # the dribble carrot beyond the fence is kept at the walking-along clearance, not the 0.2 m target margin
+    from fc.brain import ALONG
+    assert abs(b._clamp_field((0.5, hw + 0.3), q, ALONG)[1] - (hw - rw - rm)) < 1e-9
+    assert abs(b._clamp_field((0.5, hw + 0.3), q)[1] - (hw - q["wall_margin_m"])) < 1e-9
 
 
 ROOM = {**P, "wall_room_s": 1.5}
@@ -992,7 +1031,7 @@ def test_side_fence_ball_pushed_along_it_and_corner_ball_left_alone():
     assert abs(u[0] - math.cos(math.radians(15))) < 1e-9 and u[1] > 0           # along +x, inward (+y)
     assert b._wall_aim(B, (WF.length / 2, 0.0), P)[1] < 0                        # off: the bank, into the fence
     ud = b._dr_dir(B, q)                                                           # feasible: <= 30 deg into it
-    assert ud[0] > 0.85 and b._out(B[0] - ud[0] * 0.3, B[1] - ud[1] * 0.3, q) == 0.0
+    assert ud[0] > 0.85 and b._out(B[0] - ud[0] * 0.3, B[1] - ud[1] * 0.3, q, ud) == 0.0
     # corner: stands off facing it, never closes in; off: dribbles at it
     Bc = (-WF.length / 2 + 0.1, -WF.width / 2 + 0.1)
     qa = {**q, **TASK, "role_mode": "attack"}

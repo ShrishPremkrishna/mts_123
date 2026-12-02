@@ -35,7 +35,9 @@ Physics knobs (always on): sim_ball_decel (m/s^2), sim_ball_e_robot, sim_ball_e_
   0 = ball leaving the field is an "out" event and a kickoff reset), sim_trap_s (a ball
   near a wall that stays within 10 cm for this long is a "trapped" event: the referee nudges it
   0.35 m inward, like the accepted manual ball replacement).
-Fences (robots): sim_fence_r body reach from the centre; touching a fence, a goal net or a post (the boundary is the
+Fences (robots): the body is an oriented footprint, sim_body_half_w x sim_body_half_l (half-width, half-length): its
+  reach toward a fence at heading psi to the fence line is half_w |cos psi| + half_l |sin psi| (walking along a fence
+  0.12 m, facing it 0.17 m); touching a fence, a goal net or a post (the boundary is the
   fence segments plus each goal box: robots may walk into a goal) is a "wall" event, touching it faster than
   sim_tip_v (m/s into it) or sim_tip_pen deeper is a "tip" event (would fall over; the robot is not stopped).
   The goal posts (radius POST_R) stop the ball.
@@ -73,7 +75,7 @@ SIM_DEFAULTS = {
     "sim_vx_clip": 1.5, "sim_vx_back_max": 0.3, "sim_wz_clip": 2.0,
     "sim_fast_wobble": 0.5, "sim_fast_wobble_hz": 2.5, "sim_gait_kick": 0.3, "sim_gait_kick_s": 0.3,
     "sim_fast_dir_deg": 0.0, "sim_ball_curve": 0.0, "sim_goal_bounce": 0.35,
-    "sim_fence_r": 0.16, "sim_tip_v": 0.15, "sim_tip_pen": 0.04,
+    "sim_body_half_w": 0.12, "sim_body_half_l": 0.17, "sim_tip_v": 0.15, "sim_tip_pen": 0.04,
 }
 POST_R = 0.02   # goal post radius (m): the ball bounces off it
 OFF = {"sim_gain_vx": 1.0, "sim_gain_vy": 1.0, "sim_gain_wz": 1.0, "sim_lag_s": 0.0,
@@ -374,13 +376,17 @@ class Sim:
                     b.x, b.y = max(-gx, min(gx, b.x)), max(-gy, min(gy, b.y))
 
     def _fences(self) -> None:
-        """Fence contacts: body (sim_fence_r from the centre) against a side fence or an end fence outside the goal
-        mouth. A contact faster than sim_tip_v into the fence, or one pressing sim_tip_pen deeper, would tip the
-        robot (floor Nov 27: walked into the fence, tipped, fallen cutoff at 137 deg): a "tip" event."""
+        """Fence contacts: the body footprint (sim_body_half_w / _l, oriented) against a side fence or an end fence
+        outside the goal mouth. A contact faster than sim_tip_v into the fence, or one pressing sim_tip_pen deeper,
+        would tip the robot (floor Nov 27: walked into the fence, tipped, fallen cutoff at 137 deg): a "tip" event."""
         p = self.p
-        fr = p["sim_fence_r"]
         for b in self.bots.values():
-            d, nx, ny = min(_wall_dist(self.f, b.x, b.y))
+            c, s = math.cos(b.yaw), math.sin(b.yaw)
+            # (gap, reach, normal) per segment: the fence the body is deepest into (a corner has two)
+            g, fr, nx, ny = min((d - r, r, nx, ny) for d, nx, ny in _wall_dist(self.f, b.x, b.y)
+                                for r in (p["sim_body_half_w"] * abs(c * ny - s * nx)
+                                          + p["sim_body_half_l"] * abs(c * nx + s * ny),))
+            d = g + fr
             if d > fr + 0.02:
                 b.fence = b.tipped = False
                 continue

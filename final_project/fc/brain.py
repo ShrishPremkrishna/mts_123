@@ -252,6 +252,13 @@ TUNE = {
     # does not snag on them); inside a margin the speed toward it shrinks by up to wall_rep_v (to 0: a guard never
     # adds a reverse); banking a ball this close to a fence
     "goal_clear_m": 0.08, "wall_rep_v": 0.2, "wall_ball_m": 0.32,
+    # the body against a fence (_reach): an oriented footprint, not the robot_radius circle. A robot heading at psi
+    # to the fence line needs body_half_w |cos psi| + body_half_l |sin psi| + body_margin between its centre and the
+    # fence: walking along it the half-width, facing it the half-length (m; conservative until the owner measures
+    # the body: chassis front 0.151 from the centre, behaviors/test_run_through_kick.py; hips +-0.084 plus the legs;
+    # the old guard doc "the body reaches ~0.16 m"). Dec 2 run 20261202T105229Z: the 0.18 m circle forced a 40-45 deg
+    # push into the fence for a ball on it and the robot pinned it ~80 s twice
+    "body_half_w": 0.12, "body_half_l": 0.17, "body_margin": 0.02,
     # fence ball room (_wall_room, on with wall_room_s): the ball centre within ball_radius + wall_room_ball_m of a
     # fence, our push more than wall_room_deg off the fence line -> back up to wall_room_m (centre to centre: a
     # 0.18 m surface gap) and hold
@@ -312,6 +319,9 @@ def merged(params: dict) -> dict:
 
 def clamp(v: float, lo: float, hi: float) -> float:
     return lo if v < lo else hi if v > hi else v
+
+
+ALONG = "along"   # _reach heading: walking along the fence (the half-width)
 
 
 def unit(x: float, y: float) -> tuple[float, float]:
@@ -957,19 +967,44 @@ class Brain:
         key = (f.length, f.width, f.goal_width, f.goal_depth, m, g)
         if key != self._wk:
             hl, hw, gw, gd = f.length / 2, f.width / 2, f.goal_width / 2, max(0.0, f.goal_depth)
-            W = [(-hl, -hw, hl, -hw, 0.0, 1.0, m), (-hl, hw, hl, hw, 0.0, -1.0, m)]
+            W = [(-hl, -hw, hl, -hw, 0.0, 1.0, m, True), (-hl, hw, hl, hw, 0.0, -1.0, m, True)]
             for s in (-1.0, 1.0):
                 bx = s * (hl + gd)
-                W += [(s * hl, gw, s * hl, hw, -s, 0.0, m), (s * hl, -gw, s * hl, -hw, -s, 0.0, m),
-                      (s * hl, gw, bx, gw, 0.0, -1.0, g), (s * hl, -gw, bx, -gw, 0.0, 1.0, g), (bx, -gw, bx, gw, -s, 0.0, g)]
+                W += [(s * hl, gw, s * hl, hw, -s, 0.0, m, True), (s * hl, -gw, s * hl, -hw, -s, 0.0, m, True),
+                      (s * hl, gw, bx, gw, 0.0, -1.0, g, False), (s * hl, -gw, bx, -gw, 0.0, 1.0, g, False),
+                      (bx, -gw, bx, gw, -s, 0.0, g, False)]
             self._wk, self._wl = key, W
         return self._wl
+
+    @staticmethod
+    def _reach(h, nx: float, ny: float, p: dict) -> float:
+        """Centre clearance the body needs from a fence with inward normal (nx, ny), heading h (unit vector; ALONG =
+        walking along it): body_half_w |cos psi| + body_half_l |sin psi| + body_margin, psi = heading to the line."""
+        if h is ALONG:
+            return p["body_half_w"] + p["body_margin"]
+        return (p["body_half_w"] * abs(h[0] * ny - h[1] * nx) + p["body_half_l"] * abs(h[0] * nx + h[1] * ny)
+                + p["body_margin"])
+
+    def _margin(self, w, h, p: dict) -> float:
+        """Centre margin from segment w: a fence with a heading h is the body footprint (_reach); a fence without one
+        (a target, heading unknown) wall_margin_m; a goal net or post robot_radius + goal_clear_m."""
+        return self._reach(h, w[4], w[5], p) if h is not None and w[7] else w[6]
+
+    def _ball_in(self, B):
+        """The ball centre kept where a ball can be: >= ball_radius off every fence (the camera puts a ball on the
+        fence up to ~0.08 m beyond that, run 20261202T105229Z); goal mouths are open."""
+        f = self.f
+        hl, hw, br = f.length / 2, f.width / 2, f.ball_radius
+        x, y = B[0], clamp(B[1], -(hw - br), hw - br)
+        if abs(y) >= f.goal_width / 2:
+            x = clamp(x, -(hl - br), hl - br)
+        return (x, y)
 
     @staticmethod
     def _seg(x: float, y: float, w) -> tuple[float, float, float]:
         """(distance, inward unit normal) from (x, y) to segment w: signed (< 0 = beyond it) along the segment,
         radial at its ends (a post is a point to walk round)."""
-        ax, ay, bx, by, nx, ny, _m = w
+        ax, ay, bx, by, nx, ny = w[:6]
         ex, ey = bx - ax, by - ay
         L2 = ex * ex + ey * ey
         t = ((x - ax) * ex + (y - ay) * ey) / L2 if L2 > 1e-12 else 0.0
@@ -989,34 +1024,37 @@ class Brain:
         g = (math.copysign(clamp(abs(q[0]), hl, hl + gd), q[0]), clamp(q[1], -gw, gw))
         return a if math.hypot(a[0] - q[0], a[1] - q[1]) <= math.hypot(g[0] - q[0], g[1] - q[1]) else g
 
-    def _out(self, x: float, y: float, p: dict) -> float:
-        """How far (x, y) is outside the keep-in area (0 = a robot centre may stand there)."""
+    def _out(self, x: float, y: float, p: dict, h=None) -> float:
+        """How far (x, y) is outside the keep-in area (0 = a robot centre may stand there; heading h: _margin)."""
         a = self._area((x, y))
         o = math.hypot(x - a[0], y - a[1])
         for w in self._walls(p):
-            o += max(0.0, w[6] - self._seg(a[0], a[1], w)[0])
+            o += max(0.0, self._margin(w, h, p) - self._seg(a[0], a[1], w)[0])
         return o
 
-    def _clamp_field(self, q, p: dict):
-        """q moved into the keep-in area (each fence / net margin, posts walked round)."""
+    def _clamp_field(self, q, p: dict, h=None):
+        """q moved into the keep-in area (each fence / net margin, posts walked round; heading h: _margin)."""
         x, y = self._area(q)
         for _ in range(4):
             moved = False
             for w in self._walls(p):
                 d, nx, ny = self._seg(x, y, w)
-                if d < w[6] - 1e-9:
-                    x, y, moved = x + (w[6] - d) * nx, y + (w[6] - d) * ny, True
+                m = self._margin(w, h, p)
+                if d < m - 1e-9:
+                    x, y, moved = x + (m - d) * nx, y + (m - d) * ny, True
             if not moved:
                 break
         return (x, y)
 
     def _fence_guard(self, pose: Pose, want: Cmd, p: dict) -> tuple[Cmd, bool]:
         """Fence guard on the final command, every role: the world velocity toward each fence / net / post is capped
-        at what can still brake (wall_brake, after act_lag_s of travel) before its stop line (robot_radius, or the
-        margin if smaller; the body reaches ~0.16 m), and inside the margin a further wall_rep_v * depth share (0 at
-        the margin, all at the stop line). It only caps the speed toward the obstacle, never adds a reverse (Dec 1
+        at what can still brake (wall_brake, after act_lag_s of travel) before its stop line (a fence: the body
+        footprint at the current heading, _reach, 0.14 m walking along it, 0.19 m facing it; a net / post:
+        robot_radius, or its margin if smaller), and inside the margin a further wall_rep_v * depth share (0 at the
+        margin, all at the stop line). It only caps the speed toward the obstacle, never adds a reverse (Dec 1
         floor replay: the old push-away turned the carry's forward command backward, 27 of 53 vx reversals a minute);
-        forward / backward never flips sign, sliding along the fence stays."""
+        forward / backward never flips sign, sliding along the fence stays; a sideways (vy) share toward it is cut
+        before the forward one (a carry lined up along the fence keeps its pace)."""
         c, s = math.cos(pose.yaw), math.sin(pose.yaw)
         vx, vy = c * want.vx - s * want.vy, s * want.vx + c * want.vy
         hit = False
@@ -1026,7 +1064,7 @@ class Brain:
             m = w[6]
             if d > m + 1.0:
                 continue
-            stop = min(self.f.robot_radius, m)
+            stop = self._reach((c, s), nx, ny, p) if w[7] else min(self.f.robot_radius, m)
             vin = -(vx * nx + vy * ny)  # commanded speed toward the wall
             d_eff = d - max(0.0, -(ox * nx + oy * ny)) * p["act_lag_s"]
             cap = math.sqrt(2 * p["wall_brake"] * max(0.0, d_eff - stop))
@@ -1035,7 +1073,12 @@ class Brain:
                 cap = max(0.0, cap - p["wall_rep_v"] * clamp((m - d) / max(1e-3, m - stop), 0.0, 1.0))
             if vin > cap:
                 hit = True
-                vx, vy = vx + (vin - cap) * nx, vy + (vin - cap) * ny
+                e, q = vin - cap, s * nx - c * ny   # q: speed toward the wall per m/s of body vy
+                lat = -s * vx + c * vy              # body vy now
+                if q * lat > 0.0:   # sideways into it goes first (forward is the useful part)
+                    dl = -min(e, q * lat) / q
+                    vx, vy, e = vx - s * dl, vy + c * dl, e + q * dl
+                vx, vy = vx + e * nx, vy + e * ny
         if not hit:
             return want, False
         bx, by = c * vx + s * vy, -s * vx + c * vy
@@ -1323,9 +1366,12 @@ class Brain:
         return (ux, uy), (nx, ny), a, l, math.atan2(l, a)
 
     def _feasible_dir(self, B, u0, p: dict):
-        """Smallest rotation of the push direction whose stage point behind the ball is reachable.
-        A ball on a wall gets pushed along it (slightly into it) instead of an unreachable shot line."""
+        """Smallest rotation of the push direction whose stage point behind the ball is reachable: a robot standing
+        there heading along the push clears every fence by its footprint (_reach; the ball itself >= ball_radius off
+        the fence, _ball_in). A ball touching a side fence is pushed ~20 deg into it and slides along it, instead
+        of an unreachable shot line (the 0.18 m circle forced 40-45 deg: pinned, run 20261202T105229Z)."""
         f = self.f
+        B = self._ball_in(B)
         d = f.ball_radius + f.robot_radius + 0.03
         best, best_out = u0, 1e9
         for k in range(0, 73):
@@ -1333,7 +1379,7 @@ class Brain:
             c, s = math.cos(rot), math.sin(rot)
             u = (c * u0[0] - s * u0[1], s * u0[0] + c * u0[1])
             sx, sy = B[0] - u[0] * d, B[1] - u[1] * d
-            out = self._out(sx, sy, p)
+            out = self._out(sx, sy, p, u)
             if out <= 0.0:
                 return u
             if out < best_out - 1e-9:
@@ -1447,6 +1493,7 @@ class Brain:
           braking-limited beyond; jerk-limited; off centre at the ball it keeps pace without closing in.
 """
         f = self.f
+        B = self._ball_in(B)
         c = f.ball_radius + f.robot_radius
         clear = c + p["clear_margin"]
         fresh = t - self.dr_t > 0.5
@@ -1502,7 +1549,7 @@ class Brain:
             tgt = self._route(pose, P, u, n, phi, clear, p, t)
             ex, ey = unit(tgt[0] - pose.x, tgt[1] - pose.y)
             back = c + 1.2 * abs(le)  # a far-off-line robot stages further back: it joins the line at a shallow angle
-            Sf = self._clamp_field((P[0] - u[0] * back + n[0] * d_side, P[1] - u[1] * back + n[1] * d_side), p)
+            Sf = self._clamp_field((P[0] - u[0] * back + n[0] * d_side, P[1] - u[1] * back + n[1] * d_side), p, u)
             if seg_dist((pose.x, pose.y), Sf, P) >= clear:
                 tgt, (ex, ey) = Sf, u  # ... and the carrot runs on along the line, not past the stage
             d = math.hypot(tgt[0] - pose.x, tgt[1] - pose.y)
@@ -1523,7 +1570,7 @@ class Brain:
             if wb < 1.0:  # just past the route <-> chase boundary: the route's carrot, handed over by phi (no jump)
                 rc = route_carrot()
                 carrot = (rc[0] + wb * (carrot[0] - rc[0]), rc[1] + wb * (carrot[1] - rc[1]))
-        carrot = self._clamp_field(carrot, p)
+        carrot = self._clamp_field(carrot, p, ALONG)   # a carrot along the fence: the body walking along it
         rpx, rpy = self._repel(pose, others, p)
         bx, by = to_body(pose, carrot[0] - pose.x + L * rpx, carrot[1] - pose.y + L * rpy)
         Ld = max(0.05, math.hypot(bx, by))
