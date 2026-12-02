@@ -1,8 +1,11 @@
 """Sim tests: determinism, goals, walls, error model plumbing. Run from final_project/: pytest fc/tests -q"""
 import math
+from pathlib import Path
 
 from fc.core import Cmd, Field, RobotCfg
 from fc.sim import SIM_DEFAULTS, Sim
+
+TEST_FIELD = Path(__file__).parent / "data" / "field.json"   # test geometry, never the site's config/field.json
 
 F = Field(length=2.63, width=1.93, goal_width=0.61, goal_depth=0.30, ball_radius=0.09, robot_radius=0.18)
 ROBOTS = [RobotCfg("blue", "blue", 10, "", "stock"), RobotCfg("red", "red", 11, "", "stock")]
@@ -300,7 +303,7 @@ def test_sim_eval_coached_match_smoke():
 
     from fc import sim_eval
     from fc.core import load_field, load_params, load_robots
-    field = dataclasses.replace(load_field(), length=3.36, width=2.70)
+    field = dataclasses.replace(load_field(TEST_FIELD), length=3.36, width=2.70)
     p = {**load_params(), **sim_eval.load_preset("play"), "sim_errors": 0}
     m = sim_eval.match(field, load_robots(), p, 1, minutes=0.5)
     assert 0.0 <= m["both"] <= 1.0 and m["tasksw_pm"] > 0 and "poss_pm" in m

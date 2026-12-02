@@ -1,12 +1,15 @@
 """Ball profiles (purple / orange side by side): switching, persistence, live radius, colour pick, overlap warning."""
 import json
 import shutil
+from pathlib import Path
 
 import pytest
 
 from fc import ballcal, ops
 from fc.app import App
 from fc.core import CONFIG
+
+TEST_FIELD = Path(__file__).parent / "data" / "field.json"   # test geometry, never the site's config/field.json
 
 ORANGE = [{"lo": [8, 140, 140], "hi": [20, 255, 255]}]
 RED_BOARD = {"red": [{"lo": [0, 120, 120], "hi": [10, 255, 255]}, {"lo": [172, 120, 120], "hi": [179, 255, 255]}],
@@ -16,7 +19,7 @@ RED_BOARD = {"red": [{"lo": [0, 120, 120], "hi": [10, 255, 255]}, {"lo": [172, 1
 def make_app(tmp_path):
     for f in ("field.json", "ball_color.json"):
         if not (tmp_path / f).exists():
-            shutil.copy(CONFIG / f, tmp_path / f)
+            shutil.copy((TEST_FIELD if f == "field.json" else CONFIG / f), tmp_path / f)
     a = App("sim", dry_run_ops=True, runs_root=tmp_path / "runs", presets_dir=tmp_path / "presets")
     a.field_path, a.ball_color_path = tmp_path / "field.json", tmp_path / "ball_color.json"
     a.ball_profiles_path = tmp_path / "ball_profiles.json"

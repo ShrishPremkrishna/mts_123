@@ -18,6 +18,8 @@ import pytest
 from fc.app import ShotCounter
 from fc.core import Ball, Field, World, load_field
 
+TEST_FIELD = Path(__file__).parent / "data" / "field.json"   # test geometry, never the site's config/field.json
+
 TRACKS = Path(__file__).parent / "data" / "goal_tracks_dec1.json.gz"
 
 
@@ -61,7 +63,7 @@ def roll(x0: float, x1: float, y: float, v: float, hz: float = 15.0) -> list[tup
 
 
 def test_slow_push_counts_once_and_rearms_when_the_ball_is_back_in_play():
-    f = load_field()
+    f = load_field(TEST_FIELD)
     L = f.length / 2
     sc = ShotCounter("blue", f, {})
     push = roll(-L + 0.10, -L - 0.20, -0.45, 0.10)           # 10 cm/s from 10 cm out: never 0.15 m out
@@ -72,7 +74,7 @@ def test_slow_push_counts_once_and_rearms_when_the_ball_is_back_in_play():
 
 
 def test_tracking_gap_at_the_net():
-    f = load_field()
+    f = load_field(TEST_FIELD)
     L, gw = f.length / 2, f.goal_width / 2
     hidden = [None] * 45                                      # 3 s: robot / net hide the ball
     sc = ShotCounter("red", f, {})                            # last seen at the mouth, found in the net: goal
@@ -88,7 +90,7 @@ def test_tracking_gap_at_the_net():
 
 
 def test_not_goals_on_the_line_wide_or_far_behind():
-    f = load_field()
+    f = load_field(TEST_FIELD)
     L, gw = f.length / 2, f.goal_width / 2
     sc = ShotCounter("blue", f, {})                           # resting on the line, a few cm over in jitter
     jitter = [(-L + 0.01 * ((k % 7) - 3), 0.3) for k in range(300)]

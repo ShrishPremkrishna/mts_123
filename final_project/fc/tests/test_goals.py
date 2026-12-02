@@ -4,14 +4,17 @@ import json
 import math
 import shutil
 import time
+from pathlib import Path
 
 import pytest
 
 from fc import goals as G
 from fc import ops
 from fc.app import App, ShotCounter, draw_field_jpeg
-from fc.core import CONFIG, Ball, Pose, RobotObs, World, load_field
+from fc.core import Ball, Pose, RobotObs, World, load_field
 from fc.play import MatchFlow
+
+TEST_FIELD = Path(__file__).parent / "data" / "field.json"   # test geometry, never the site's config/field.json
 
 
 def test_play_frame_puts_edited_goals_on_the_axis():
@@ -56,7 +59,7 @@ def test_nudge_clamps_and_drops_zero():
 
 def test_save_load_reset_round_trip(tmp_path):
     p = tmp_path / "field.json"
-    shutil.copy(CONFIG / "field.json", p)
+    shutil.copy(TEST_FIELD, p)
     before = p.read_text()
     G.save_edit(p, {"west_dx": 0.03, "goal_width": 1.3, "junk": 1})
     assert G.load_edit(p) == {"west_dx": 0.03, "goal_width": 1.3}
@@ -102,7 +105,7 @@ class FakeEye:
 def cam_app(tmp_path):
     app = App("sim", runs_root=tmp_path / "runs", presets_dir=tmp_path / "presets")
     app.field_path = tmp_path / "field.json"               # never the real config
-    shutil.copy(CONFIG / "field.json", app.field_path)
+    shutil.copy(TEST_FIELD, app.field_path)
     app.eye = FakeEye()
     app._sync_field()
     yield app
@@ -183,7 +186,7 @@ def test_camera_app_loads_the_saved_edit(monkeypatch, tmp_path):
     """A camera App starts with the saved edit applied; a sim App never applies one."""
     import fc.eye
     p = tmp_path / "field.json"
-    shutil.copy(CONFIG / "field.json", p)
+    shutil.copy(TEST_FIELD, p)
     G.save_edit(p, {"east_dx": 0.04})
     real = G.load_edit
     monkeypatch.setattr(G, "load_edit", lambda path: real(p))
@@ -206,6 +209,35 @@ def test_camera_app_loads_the_saved_edit(monkeypatch, tmp_path):
     try:
         assert app.goal_edit == {} and app.pframe.identity
     finally:
+        app.close()
+
+
+def test_camera_fits_the_raw_field_json_rectangle_not_the_edited_goals(monkeypatch, tmp_path):
+    """eye_fit_measured_field puts the corner tags on field.json's rectangle: a saved goal edit (play frame)
+    must not change the size the Eye is given."""
+    import fc.eye
+    raw = load_field(TEST_FIELD)
+    real = G.load_edit
+    p = tmp_path / "field.json"
+    shutil.copy(TEST_FIELD, p)
+    G.save_edit(p, {"west_dx": -0.05, "east_dx": 0.04, "goal_width": 1.3})
+    monkeypatch.setattr(G, "load_edit", lambda path: real(p))
+    seen = []
+
+    class Eye(FakeEye):
+        def __init__(self, field, *a, **k):
+            super().__init__()
+            seen.append((field.length, field.width, field.goal_width))
+
+        def start(self):
+            return self
+    monkeypatch.setattr(fc.eye, "Eye", Eye)
+    app = App("camera", no_link=True, runs_root=tmp_path / "runs", presets_dir=tmp_path / "presets")
+    try:
+        assert app.field.length == pytest.approx(raw.length + 0.09) and app.field.goal_width == 1.3   # play frame
+        assert seen == [(raw.length, raw.width, raw.goal_width)]                                    # camera: raw
+    finally:
+        app.eye = None
         app.close()
 
 

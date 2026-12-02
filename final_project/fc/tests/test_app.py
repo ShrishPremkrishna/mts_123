@@ -10,6 +10,8 @@ from fc.app import App, serve, validate_params
 from fc.runlog import RunLog, list_runs
 from pathlib import Path
 
+TEST_FIELD = Path(__file__).parent / "data" / "field.json"   # test geometry, never the site's config/field.json
+
 CFG = Path(__file__).resolve().parents[1] / "config"
 
 
@@ -397,13 +399,26 @@ def test_mux_lost_stops_robot_and_ends_test(server):
 
 def test_step_pipeline_in_sim(server):
     app, base = server
+    # The app steps the sim a fixed 1/loop_hz per tick, but stamps commands with the wall clock: on a starved CPU
+    # (nice 19, full suite) late ticks lose sim time and the robot walks less than commanded (gain 0.45 at 0.54 sim
+    # s per wall s; 0.91 unloaded). Divide that out so the check is about the step analysis, not the CPU.
+    clock = {"sim": 0.0, "t": []}
+    real_step = app.sim.step
+
+    def step(cmds, dt):
+        clock["sim"] += dt
+        clock["t"].append(time.monotonic())
+        real_step(cmds, dt)
+    app.sim.step = step
     code, r = post(base, "/action", {"action": "test", "test": "step", "robot": "blue", "vx": 0.2, "seconds": 1.5})
     assert code == 200
     assert wait(lambda: state(base)["mode"] == "idle", 8)
     ls = state(base)["last_summary"]
     assert ls["result"] == "done", ls
     assert ls["cmd"] == [0.2, 0.0, 0.0] and 0.15 < ls["cmd_dist_m"] < 0.35
-    assert 0.5 < ls["gain_lin"] < 1.5 and ls["latency_s"] is not None and abs(ls["heading_bias_deg"]) < 20
+    sim_per_wall = clock["sim"] / (clock["t"][-1] - clock["t"][0])
+    assert 0.5 < ls["gain_lin"] / min(sim_per_wall, 1.0) < 1.5, (ls["gain_lin"], sim_per_wall)
+    assert ls["latency_s"] is not None and abs(ls["heading_bias_deg"]) < 20
     m = ls["metrics"]
     assert m["time_s"] > 3 and m["robots"]["blue"]["path_m"] > 0.1 and "fast_reversals" in m["robots"]["blue"]
     assert post(base, "/action", {"action": "test", "test": "step", "robot": "blue"})[0] == 400        # all zero
@@ -547,7 +562,7 @@ def test_eye_reads_mount_knobs_live():
     from fc.eye import Eye
     robots, _ = load_robot_config()
     params = {**fcapp.PARAM_FALLBACKS}
-    eye = Eye(load_field(), robots, params, source="recorded.mov")   # not started: no camera opened
+    eye = Eye(load_field(TEST_FIELD), robots, params, source="recorded.mov")   # not started: no camera opened
     c = np.array([[0.1, 0.6], [0.1, 0.4], [-0.1, 0.4], [-0.1, 0.6]])  # tag top edge points +x
     x, y, yaw = eye.tag_pose(c, eye.mount())
     assert yaw == pytest.approx(0.0) and x == pytest.approx(-0.065) and y == pytest.approx(0.5)
@@ -1001,7 +1016,7 @@ def test_ball_crossing_matches_rolling_model():
 
 
 def test_shot_counter_classifies_conceded_saved_missed():
-    f = load_field()
+    f = load_field(TEST_FIELD)
     p = {"ball_decel": 0.3, "shot_vmin": 0.3, "shot_horizon_s": 4.0, "shot_mouth_margin": 0.1, "shot_end_s": 0.3}
     keeper = (-f.length / 2 + 0.25, 0.0)
     sc = ShotCounter("blue", f, p)
@@ -1033,7 +1048,7 @@ def test_shot_counter_goal_needs_a_tracked_crossing():
     and a ball turning up inside the goal after a gap from far out, are not goals; a chip whose fixes jump
     from in front of the mouth to beside the net is (the crossing is interpolated between fixes). Dec 1 match
     tracks: tests/test_goal_tracks.py."""
-    f = load_field()
+    f = load_field(TEST_FIELD)
     p = {"ball_decel": 0.3, "shot_vmin": 0.3, "shot_horizon_s": 4.0, "shot_mouth_margin": 0.1, "shot_end_s": 0.3}
     L, gw = f.length / 2, f.goal_width / 2
 
@@ -1069,7 +1084,7 @@ def test_shot_counter_agrees_with_sim_physics():
     from fc.core import Cmd, load_params
     from fc.core import RobotCfg as RC
     from fc.sim import SIM_DEFAULTS, Sim
-    field = load_field()
+    field = load_field(TEST_FIELD)
     params = {**PARAM_FALLBACKS, **DEFAULTS, **SIM_DEFAULTS, **load_params()}
     params["ball_decel"] = params["sim_ball_decel"]
     blue = RC("blue", "blue", 10, "", "stock")
