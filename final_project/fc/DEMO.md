@@ -1,6 +1,6 @@
 # Pupper FC demo plan (Thu Dec 3, 2026)
 
-Updated Dec 1 night. Current state: [HANDOFF.md](HANDOFF.md#current-state-dec-1-night), [STATUS.md](STATUS.md). Floor
+Updated Dec 2 night. Current state: [STATUS.md](STATUS.md), [HANDOFF.md](HANDOFF.md). Floor
 procedure: [RUNBOOK.md](RUNBOOK.md). On stage the robot **shoots by running through the ball**: no kick policy.
 
 ## The show: a 1v1 exhibition match
@@ -40,15 +40,14 @@ retiring `/ops`, jersey plate, kick, self-righting.
 - **Keeper speed:** `goalie_vmax` 0.45 kept.
 - **BCI:** Shrish brings the headset and works to get it to demo condition Dec 2 (exploration, below).
 - **Network watchdog:** decide after the CODA rehearsal.
-- **Freeze is a principle, not a lock:** any change after the last good rehearsal gets rehearsed again before it is
-  trusted on stage; code can still be pushed.
+- **No freeze (owner, Dec 2):** keep pushing to the demo, conservatively, always with a working version; a change gets
+  a floor run before it is trusted on stage. New behaviour lands off by default or replaces a broken mechanism.
 
 ## Calendar
 
-- **Tue Dec 1 night (now)**: both robots staged (MATCH) and the camera fitted on the floor. Floor tests: HANDOFF
-  "Test next" (card walk-through, then stability); film one clean 1v1 for the fallback.
-- **Wed Dec 2**: video due. Rehearse the full show ×5. Record the fallback 1v1 film. Tag the release after the last good
-  rehearsal; later changes are allowed but get re-rehearsed. Charge every battery overnight.
+- **Wed Dec 2 night (now)**: fence fixes, stand retry and E-STOP over ssh built and staged (STATUS "NOT
+  floor-tested"). Charge every battery overnight.
+- **Thu Dec 3 before CODA**: tests 14–16 below, then the full show; record the fallback 1v1 film if none yet.
 - **Thu Dec 3**: two warm-up goals at CODA, then the demo. Never upgrade on the day.
 
 ## Open threads to Dec 3
@@ -72,6 +71,9 @@ The one authoritative list. Close an item by deleting it here (and updating STAT
 | 10 | **Camera on USB** for a full session | No app restart; one unplug/replug recovers by itself |
 | 11 | **Red**: `ctl robotcal red`, east/west step test | Red tracked; heading bias < 5° both ways |
 | 12 | **Full show ×5** with operator and referee | ≥ 2 goals in 3 of 5; every phase runs; no restart |
+| 14 | **E-STOP mid-stand** (robot on the stand): Ready, press E-STOP during the stand; then E-STOP during Home | Ready is cancelled and never stands; card says legs off / stack stopped; Ready afterwards re-arms |
+| 15 | **Fence play** (Dec 2 fixes): Pupper vs Pupper 5 min, ball placed on each side fence and an own end fence | No attacker parked at a fence ball > 3 s; ball moves along the fence; no body pressed into the fence; corner balls left for the referee |
+| 16 | **Measure the body** (ruler): half-width with the legs at stance, half-length nose to centre | Put them in `brain.py` TUNE `body_half_w` / `body_half_l` (now 0.12 / 0.17 m guesses) |
 | 13 | **Gait mode** (optional, after 1 passes; [RUNBOOK](RUNBOOK.md#gait-mode-optional)): blue alone, `gait_mode` trot, then preset `gallop`, 3 min each | Trot: no command ≥ 0.45. Gallop: 0 falls, `tilt20_frac` < 0.5 %, gait crossings ≤ 4/min, no overrun of the ball after a fast run; decide the show's mode (c) |
 
 ### (b) Hardware, field, venue (Shrish)
@@ -93,6 +95,7 @@ Settled Dec 1 (see "Decided Dec 1" above). Still open:
 1. **Network watchdog** on the robots ("network works but unusable" → switch): yes/no after the CODA rehearsal.
 2. **Gait for the show** (`gait_mode`): auto (today, default), trot (safest), or gallop, after test 13. Sim: gallop is
    fast only a few % of the time on this field, so it buys little speed; trot costs little in goals.
+3. **Shot** (`shot_vx`, off): leave off unless a floor run shows it scores without stalling at the keeper.
 
 ### (d) Explorations
 
@@ -117,10 +120,8 @@ Settled Dec 1 (see "Decided Dec 1" above). Still open:
 3. **UI overhaul** (owner, Dec 2 night: "pretty shoddy"; owner takes it after the robot fixes): go through every
    screen for the no-gamepad floor. Buttons for each step, clear state per robot (homing / stand retry / bridge up /
    latched), E-STOP feedback that says what acted, no gamepad wording.
-4. **Stand + E-STOP robustness** (Dec 2 02:39, red, robot): Ready's software stand gave up after one 3 s
-   `controller_manager` lookup and then waited for a gamepad X; E-STOP only reaches the drive bridge, which is not up
-   during homing / Ready, and a running Ready could still stand the robot after the press. Fix in progress (stand
-   retries; `fcctl estop` over ssh when no bridge acks; the press cancels the Ready); needs a restage.
+4. **Lean on a ball between the robots** (`opp_push_v`, `opp_ball_gap_m`): added for a stall the Dec 2 dribble-ramp
+   fix may have removed; if test 15 shows no jams with them at 0, delete them.
 5. **Test pruning** (deferred): move ~117 off-demo tests (overhead_perception appearance / approach / net and pipeline
    off-path groups, robot clone_live / provision, sim_eval smokes, rollcal_live) behind an opt-in marker.
 

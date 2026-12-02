@@ -35,9 +35,10 @@ Read this first, then [AGENTS.md](../../AGENTS.md) (rules: git, docs, robot safe
 - **Camera (robot, observed):** phone on USB, 0.5× lens; Fit field on the measured rectangle (raw field.json, not the
   goal-edited field): lens 101.5°, camera 2.48 m (taped 2.46), fit error 2.5 px, overlay on the real fence, no visible
   bowing. Fit limits 6 px. Start `fc/run.sh camera` from Terminal: a camera refusal now stops with a message.
-- **Brain (sim / device-free):** one boundary model (fence keep-off `wall_margin_m` 0.20, open goal mouths); bodies
-  ≥ 6 cm apart; Coach 2 tasks. Guards only cap speed toward an obstacle, never add a reverse (the fence push-away made
-  27 of 53 reversals/min); unstick judges the command sent (~17 useless flips/min gone). Useful reversing stays.
+- **Brain (sim / device-free):** one boundary model (fence segments + open goal mouths; near a fence the body is an
+  oriented footprint, Dec 2); bodies ≥ 6 cm apart; Coach 2 tasks. Guards only cap speed toward an obstacle, never add a
+  reverse (the fence push-away made 27 of 53 reversals/min), and they trim the output, not the dribble's own speed
+  plan (Dec 2). No stuck-escape back-off (deleted Dec 2).
 - **Motion safety (device-free / sim):** a lost robot stays an obstacle 4 s (`opp_keep_s`), in the Coach's plan but
   never attacking. Kickoff / celebrate / warm-up walks at `play.WALK_VX` 0.35 under the guards. Link `zeroed` → ramp
   restarts from zero. **Instant** stops: Space, Esc, Mark fallen, halts, no link, fall / E-STOP pause (all robots),
