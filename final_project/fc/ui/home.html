@@ -79,7 +79,7 @@
 <script type="module">
 import { h, patch, keyOf, NAME, createStore, createOps, createToast } from "/kit/kit.js";
 import { createPitch, fieldKeys, fieldUi, FIELD_SHIFT } from "/kit/pitch.js";
-import { robotCard, cameraCard, setupAllBar } from "/kit/robots.js";
+import { robotCard, cameraCard, setupAllBar, getUpOp } from "/kit/robots.js";
 const $ = (id) => document.getElementById(id);
 const store = createStore(), toast = createToast();
 const ops = await createOps(store, toast);
@@ -115,6 +115,7 @@ ops.local({ name: "menu.down", label: "Choose", key: "ArrowDown", run: () => { c
    .local({ name: "menu.up", label: "Choose", key: "ArrowUp", run: () => { cur = (cur + ITEMS.length - 1) % ITEMS.length; render(store.get()); }, avail: () => menuFree() || {} })
    .local({ name: "menu.start", label: "Start", key: "Enter", run: start,
             avail: (s) => menuFree() || (!s || item().href || s.source === item().source ? {} : (s.avail["app.source"] || {}).enabled ? {} : { reason: s.avail["app.source"].reason }) });
+ops.local(getUpOp(ops));   // G: Get up the robot that is down (same as Play); nobody down: "Which robot fell?"
 fieldKeys(ops);
 
 function render(s) {
@@ -142,7 +143,7 @@ function render(s) {
   patch($("allbar"), keyOf(bar), () => bar);
 }
 
-const prompts = [ops.prompt("ArrowUp"), ops.prompt("Enter"), h("i", { class: "grow" }), ops.prompt("F"), ops.prompt("L"), ops.prompt("Space"), ops.prompt("Esc")];
+const prompts = [ops.prompt("ArrowUp"), ops.prompt("Enter"), ops.prompt("G"), h("i", { class: "grow" }), ops.prompt("F"), ops.prompt("L"), ops.prompt("Space"), ops.prompt("Esc")];
 prompts[0].querySelector(".key").textContent = "↑↓";
 $("foot").replaceChildren(...prompts);
 ops.bindKeys({ shift: FIELD_SHIFT, opts: { stop: { done: "Stopped" }, estop: { done: "E-stop sent", level: "bad" } } });

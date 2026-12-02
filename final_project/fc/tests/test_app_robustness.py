@@ -63,6 +63,10 @@ def test_estopped_robot_does_not_make_the_other_shadow_it(running):
         app.flow._set("play", time.monotonic())
     assert wait(lambda: app.tasks, 3)
     app.estop("red")
+    assert app.flow.phase == "paused" and app.flow.pause_why == "RED DOWN"      # a player down pauses the match
+    with app.lock:
+        assert app._play_action("resume", {})["ok"]                              # Resume without RED: blue alone
+        app.flow._set("play", time.monotonic())
     assert wait(lambda: app.tasks == {} and (app.debug.get("blue") or {}).get("solo") == 1, 3)
     assert app.mode == "match" and app.flow.phase == "play"
     assert app.cmds["red"].vx == 0 and app.cmds["red"].wz == 0
@@ -129,6 +133,7 @@ def test_sim_kickoff_proceeds_when_a_robot_is_estopped(running):
     app = running
     assert app.action({"action": "kickoff"})["ok"]
     app.estop("red")
+    assert app.flow.phase == "paused" and app.action({"action": "resume"})["ok"]   # Resume without RED
     assert wait(lambda: app.flow is not None and app.flow.phase in ("countdown", "play"), 20)
     assert app.flow.in_pos["red"] is True and app.flow.out == {"red": "estopped"}
     app.action({"action": "end"})
@@ -205,9 +210,9 @@ def _fake_rearm_proc(monkeypatch, gate, lines=('{"phase":"ready","elapsed":9.0,"
 
 
 @pytest.mark.parametrize("op", ["ready", "getup"])
-def test_rearm_mid_match_holds_that_robot_briefly_and_the_match_goes_on(tmp_path, monkeypatch, op):
-    """Fall recovery (Dec 3: manual Get up): the re-armed robot holds zero for REJOIN_HOLD_S, out of the Coach, then
-    plays from a fresh brain; the match is never paused for it (the other robot kept playing all along)."""
+def test_rearm_mid_match_holds_that_robot_briefly_while_the_match_waits(tmp_path, monkeypatch, op):
+    """Fall recovery (Dec 3: manual Get up): a player down pauses the match (owner, Dec 1); the re-armed robot holds
+    zero for REJOIN_HOLD_S, out of the Coach, then plays from a fresh brain; P resumes."""
     gate = threading.Event()
     _fake_rearm_proc(monkeypatch, gate)
     monkeypatch.setattr(fcapp, "REJOIN_HOLD_S", 0.3)
@@ -217,18 +222,19 @@ def test_rearm_mid_match_holds_that_robot_briefly_and_the_match_goes_on(tmp_path
             assert app._play_action("play_here", {})["ok"]
             app.flow._set("play", time.monotonic())
         app.estop("blue")
-        assert app.flow.phase == "play"                       # the e-stop alone does not pause (the other plays on)
+        assert app.flow.phase == "paused" and app.flow.pause_why == "BLUE DOWN"
         assert app.robot_op({"robot": "blue", "op": op, "confirm": True})["ok"]
         gate.set()
         assert wait(lambda: "blue" not in app.estops, 2)
         with app.lock:
-            assert app.flow.phase == "play" and app.halted("blue") == "rejoining" and app.halted("red") is None
+            assert app.flow.phase == "paused" and app.halted("blue") == "rejoining" and app.halted("red") is None
             assert app.out_of_play("blue") == "rejoining"     # the Coach and the kickoff leave it out meanwhile
             cmd, dbg, src = app._decide(app.cfg["blue"], app.world, time.monotonic())
             assert src == "hard" and (cmd.vx, cmd.vy, cmd.wz) == (0, 0, 0) and cmd.tag == "rejoining"
-        assert any("rejoins in" in e["msg"] and "match goes on" in e["msg"] for e in app.events)
+        assert any("rejoins in" in e["msg"] and "P resumes" in e["msg"] for e in app.events)
         assert wait(lambda: app.halted("blue") is None, 2)
-        assert app.flow.phase == "play"
+        with app.lock:
+            assert app.flow.phase == "paused" and app._play_action("resume", {})["ok"] and app.flow.phase == "countdown"
     finally:
         app.close()
 
@@ -241,14 +247,14 @@ def test_rearm_while_idle_has_no_hold(idle):
         assert app.halted("red") is None                     # nothing drives it at once: no hold to wait out
 
 
-def test_sim_estop_clear_mid_match_rejoins_without_pausing(idle):
+def test_sim_estop_clear_mid_match_rejoins_after_a_hold(idle):
     app = idle
     with app.lock:
         assert app._play_action("play_here", {})["ok"]
         app.flow._set("play", time.monotonic())
         app.estop("red")
         assert app._estop_clear_sim("red")["cleared"] == ["red"]
-        assert app.flow.phase == "play" and app.halted("red") == "rejoining"
+        assert app.flow.phase == "paused" and app.halted("red") == "rejoining"    # paused by RED DOWN: P resumes
         app.estop("red")                                      # an e-stop during the hold wins at once
         assert app.halted("red") == "estopped" and "red" not in app.rejoin
 
@@ -382,18 +388,19 @@ def test_space_pauses_a_match_and_keeps_the_score(running):
 
 
 def test_estop_all_pauses_a_match_and_keeps_the_score(running):
-    """Operator, Nov 28: E-STOP all during a match keeps the score like Space. One robot's E-STOP leaves play on."""
+    """Operator, Nov 28: E-STOP all during a match keeps the score like Space. One robot's E-STOP pauses it too (Dec 1)."""
     app = running
     assert app.action({"action": "play_here"})["ok"]
     with app.lock:
         app.flow._set("play", time.monotonic())
         app.flow.score = {"blue": 1, "red": 2}
-        app.estop("red")                                        # one robot: the match plays on (the other robot plays)
-        assert app.mode == "match" and app.flow.phase == "play" and app.halted("red") == "estopped"
+        app.estop("red")                                        # one robot down: the match pauses, score kept
+        assert app.mode == "match" and app.flow.phase == "paused" and app.halted("red") == "estopped"
+        assert app.flow.pause_why == "RED DOWN"
         app._estop_clear_sim("red")
         r = app.estop("all")
         assert r["ok"] and sorted(r["robots"]) == sorted(x.id for x in app.active)
-        assert app.mode == "match" and app.flow.phase == "paused"
+        assert app.mode == "match" and app.flow.phase == "paused" and app.flow.pause_why.startswith("E-STOP")
         assert all(app.halted(x.id) == "estopped" for x in app.active)   # latched until Get up / Ready
     time.sleep(0.15)
     assert all(c.vx == 0 and c.vy == 0 and c.wz == 0 for c in app.cmds.values())

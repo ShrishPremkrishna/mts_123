@@ -131,8 +131,6 @@ def test_labels_banners_and_health_never_fake_ready():
     assert health("camera", True, True, L, True, None, "ready", False, False) == {"level": "ok", "text": "ready"}
     assert health("camera", True, False, L, True, None, "ready", False, False)["text"] == "not seen by camera"
     assert health("camera", True, True, L, True, None, "standing", False, False)["level"] == "warn"
-    failed = {"op": "ready", "running": False, "rc": 1, "progress": {"ok": False, "error": "homing timeout"}}
-    assert health("camera", True, True, L, True, failed, None, False, False)["text"] == "ready failed: homing timeout"
     assert health("sim", True, True, None, False, None, None, False, False)["text"] == "simulated"
     assert health("sim", False, True, None, False, None, None, False, False)["level"] == "off"
 
@@ -243,65 +241,80 @@ def test_safety_banners_merge_when_every_robot_is_estopped():
     assert len(safety_banners(cfg, ["blue", "red"], unconfirmed, {}, 1.0, True, False, 3.0)) == 2
 
 
-def test_setup_step_walks_the_power_on_order_and_never_homes_blind():
-    from fc.play import PHASE_FRESH_S, setup_step
-    st = lambda phase, op=None, es=False, host="mts", age=1.0, linked=False: setup_step(  # noqa: E731
-        "camera", host, False, phase, op, es, age=age, linked=linked)
-    assert setup_step("sim", "", False, None, None, False)["step"] == "sim"
-    assert st(None, host="")["step"] == "none" and st(None, host="")["op"] is None
-    assert st(None, age=None)["op"] == "robot.status"                       # unknown: check first, never Ready
-    assert [st(p, linked=p == "ready")["label"] for p in ("off", "homed", "standing", "ready")] == \
-        ["Home legs", "Stand up", "Start link", "Ready"]
-    assert [st(p, linked=True)["done"] for p in ("off", "homed", "standing", "ready")] == [0, 1, 2, 3]
-    home = st("off")
-    assert home["op"] == "robot.ready" and home["args"] == {"home": True} and "ON THE STAND" in home["ask"]
-    assert all(st(p)["args"] == {} for p in ("homed", "standing"))          # only "off" may home
-    assert st("ready", linked=True)["op"] is None
-    assert st("homed", {"op": "ready", "running": True})["busy"] and st("homed", {"op": "ready", "running": True})["op"] is None
-    assert st(None, {"op": "status", "running": False, "rc": 255})["step"] == "unreachable"
-    getup = st("ready", es=True, linked=True)                                # fall recovery: one button, no homing
-    assert getup["step"] == "getup" and getup["op"] == "robot.getup" and getup["label"] == "Get up"
-    assert "belly or feet" in getup["ask"] and "WITHOUT homing" in getup["ask"]
-    assert st("homed", {"op": "getup", "running": True})["label"] == "Getting up…"
-    imu = setup_step("camera", "mts", False, "homed", None, True, age=1.0, estop_reason="imu_frozen")
-    assert imu["step"] == "rearm" and imu["op"] == "robot.ready" and "IMU fault" in imu["reason"]   # stays down
-    assert st("off", es=True)["op"] == "robot.ready" and st("off", es=True)["args"] == {"home": True}   # dead stack: home
-    assert st("fault")["op"] == "robot.stop_stack"
+def _rs(phase, op=None, latch=None, age=1.0, linked=False, host="mts", now=100.0):
+    from fc.play import robot_state
+    return robot_state("camera", host, False, phase, age, op, latch, linked, rid="blue", now=now)
 
 
-def test_setup_card_has_a_home_and_a_ready_button_never_one_that_homes_on_the_floor():
-    """Home (on the stand) and Ready (on the floor) are two named buttons. Ready never homes and is off until homed;
-    Home is off once homed. The big instruction says where the robot must be."""
-    from fc.play import PHASE_FRESH_S, setup_step
-    st = lambda phase, op=None, es=False, age=1.0, linked=False, why="": setup_step(  # noqa: E731
-        "camera", "mts", False, phase, op, es, age=age, linked=linked, estop_reason=why, rid="blue")
-    off = st("off")
-    assert off["home"]["on"] and not off["ready"]["on"] and "Home it on the stand" in off["ready"]["why"]
-    assert off["say"] == "PUT BLUE ON THE STAND" and off["primary"] == "home"
-    homed = st("homed")
-    assert not homed["home"]["on"] and homed["ready"]["on"] and homed["say"] == "MOVE BLUE TO THE FLOOR"
-    assert homed["args"] == {} and homed["primary"] == "ready"                 # the Ready step never sends home=true
-    assert st("standing")["ready"]["on"] and not st("standing")["home"]["on"]
-    done = st("ready", linked=True)
-    assert not done["home"]["on"] and not done["ready"]["on"] and done["ready"]["label"] == "Ready ✓"
-    up = st("ready", es=True, linked=True)                                     # e-stopped: Get up, not Ready
-    assert up["alt"]["op"] == "robot.getup" and up["alt"]["label"] == "Get up" and not up["ready"]["on"]
-    assert "belly" in up["alt"]["ask"]
-    stale = st("homed", es=True, age=PHASE_FRESH_S + 1)                         # stale but e-stopped: still Get up
-    assert stale["alt"]["op"] == "robot.getup" and stale["alt"]["ask"]
-    imu = st("homed", es=True, why="imu_frozen")
-    assert imu["ready"]["on"] and imu["ready"]["label"] == "Re-arm" and imu["alt"] is None
-    unknown = st(None, age=None)                                               # not checked: Home checks first
-    assert unknown["home"]["on"] and not unknown["ready"]["on"]
-    assert st("homed", age=PHASE_FRESH_S + 1)["ready"]["on"]                    # stale homed: Ready (it re-checks)
-    homing = st(None, {"op": "ready", "running": True})
-    assert homing["home"]["label"] == "Homing…" and "ON THE STAND" in homing["say"] and not homing["home"]["on"]
-    assert st("homed", {"op": "ready", "running": True})["ready"]["label"] == "Standing up…"
-    gone = st(None, {"op": "status", "running": False, "rc": 255})
-    assert gone["alt"]["label"] == "Check again" and not gone["home"]["on"] and gone["say"] == "BLUE NOT REACHABLE"
-    assert st("fault")["alt"]["op"] == "robot.stop_stack"
-    sim = setup_step("sim", "", False, None, None, False)
-    assert sim["say"] == "" and not sim["home"]["on"] and not sim["ready"]["on"]
+def test_robot_state_table_one_primary_per_state_and_home_only_when_off():
+    """THE card state: (phase, age, latch, link, op) -> state + the one primary action. Home is the primary only in
+    OFF; Ready never homes; a latch is DOWN (Get up) unless the stack is off; unknown is Check, never Home."""
+    from fc.play import PHASE_FRESH_S
+    old, robot, oper = PHASE_FRESH_S + 100, {"by": "robot", "reason": "fallen"}, {"by": "operator", "reason": ""}
+    running = {"op": "ready", "running": True, "home": False}
+    table = [   # (phase, op, latch, age, linked) -> (state, primary op, primary label)
+        ((None, None, None, None, False), ("UNKNOWN", "robot.status", "Check")),
+        (("off", None, None, 1.0, False), ("OFF", "robot.ready", "Home")),
+        (("off", None, None, old, False), ("OFF", "robot.ready", "Home")),           # the press checks first (UI)
+        (("off", None, robot, 1.0, False), ("OFF", "robot.ready", "Home")),          # latch + stack off = OFF
+        (("homed", None, None, 1.0, False), ("HOMED", "robot.ready", "Ready")),
+        (("standing", None, None, old, False), ("HOMED", "robot.ready", "Ready")),
+        (("ready", None, None, 1.0, True), ("READY", None, None)),
+        (("ready", None, None, old, True), ("READY", None, None)),                   # live acks are evidence
+        (("ready", None, None, 1.0, False), ("ERROR", "robot.status", "Check again")),   # Pi up, no acks here
+        (("ready", None, None, old, False), ("UNKNOWN", "robot.status", "Check")),   # link down, old phase
+        (("ready", None, robot, 1.0, True), ("DOWN", "robot.getup", "Get up")),
+        (("homed", None, oper, old, False), ("DOWN", "robot.getup", "Get up")),      # Get up never homes: no status
+        ((None, None, robot, None, False), ("DOWN", "robot.getup", "Get up")),
+        (("homed", None, {"by": "robot", "reason": "imu_frozen"}, 1.0, False), ("DOWN", "robot.ready", "Re-arm")),
+        (("homed", running, None, 1.0, False), ("BUSY", None, None)),
+        (("fault", None, None, 1.0, False), ("ERROR", "robot.status", "Check again")),
+        (("starting", None, None, 1.0, False), ("UNKNOWN", "robot.status", "Check")),
+        ((None, {"op": "status", "running": False, "rc": 255}, None, None, False), ("UNKNOWN", "robot.status", "Check again")),
+    ]
+    for (phase, op, latch, age, linked), (state, pop, label) in table:
+        st = _rs(phase, op, latch, age, linked)
+        p = st["primary"]
+        assert (st["state"], p and p["op"], p and p["label"]) == (state, pop, label), (phase, op, latch, age, linked, st)
+        if p and p["op"] == "robot.ready":
+            assert bool(p["args"].get("home")) == (state == "OFF"), st              # only OFF homes
+        assert st["say"], st
+    assert "ON THE STAND" in _rs("off")["primary"]["ask"] and "ON THE FLOOR" in _rs("homed")["primary"]["ask"]
+    assert _rs("ready", latch=robot)["say"].startswith("BLUE FELL") and _rs("ready", latch=oper)["say"].startswith("BLUE STOPPED")
+    assert _rs("ready", latch={"by": "operator", "reason": "fell (marked by the operator)"})["say"].startswith("BLUE FELL")
+    assert "BELLY OR FEET" in _rs("ready", latch=robot)["say"]
+    from fc.play import robot_state
+    assert robot_state("sim", "", False, None, None, None, None, False)["state"] == "SIM"
+    assert robot_state("camera", "", False, None, None, None, None, False)["primary"] is None   # no host
+
+
+def test_robot_state_more_menu_and_busy_words():
+    ready = _rs("ready", linked=True)
+    assert [m["k"] for m in ready["more"]] == ["fell", "down-keep", "stack-off", "battery"]
+    fell = ready["more"][0]
+    assert fell["op"] == "estop" and fell["args"] == {"fell": True} and fell["label"] == "Mark fallen"
+    assert [m["op"] for m in _rs("ready", latch={"by": "robot"})["more"]] == ["robot.down"]
+    assert _rs(None, {"op": "ready", "running": True, "home": True})["say"] == "HOMING: KEEP BLUE ON THE STAND"
+    assert _rs("homed", {"op": "ready", "running": True, "home": False})["label"] == "Standing up…"
+    assert _rs("homed", {"op": "getup", "running": True})["say"] == "BLUE GETTING UP"
+
+
+def test_ready_that_ends_without_link_acks_is_confirmed_or_an_error():
+    """Ready / Get up ended "ready": the acks must arrive within LINK_GRACE_S, else "Ready ran, no link: Wi-Fi"."""
+    from fc.play import LINK_GRACE_S
+    done = {"op": "ready", "running": False, "rc": 0, "t_end": 100.0, "progress": {"ok": True, "phase": "ready"}}
+    assert _rs("ready", done, now=101.0)["state"] == "BUSY"                          # waiting for its acks
+    assert _rs("ready", done, linked=True, now=101.0)["state"] == "READY"
+    late = _rs("ready", done, now=100.0 + LINK_GRACE_S + 0.1)
+    assert late["state"] == "ERROR" and "NO LINK" in late["say"]
+
+
+def test_failed_get_up_stays_down_and_says_why():
+    tilt = {"op": "getup", "running": False, "rc": 6, "progress": {"ok": False, "at": "upright", "error":
+            "robot not upright (tilt 76.04 deg, limit 25): set it on its belly or feet, then Get up"}}
+    st = _rs("homed", tilt, {"by": "robot", "reason": "fallen"})
+    assert st["state"] == "DOWN" and st["primary"]["op"] == "robot.getup"
+    assert st["fail"].startswith("Get up: not upright") and "belly or feet" in st["fail"]
 
 
 def test_health_link_rtt_warns_over_120_and_is_not_ready_over_250():
@@ -313,48 +326,11 @@ def test_health_link_rtt_warns_over_120_and_is_not_ready_over_250():
     assert h(300)["level"] == "warn" and "slow link" in h(300)["text"]
 
 
-def test_setup_step_never_trusts_an_old_phase():
-    """After a Pi reboot or battery swap a cached homed/standing would offer Stand up, but fcctl ready would
-    HOME the legs: every robot.ready step needs a fresh phase, and a "ready" with no link acks is not Ready."""
-    from fc.play import PHASE_FRESH_S, setup_step
-    st = lambda phase, age, linked=False, es=False: setup_step("camera", "mts", False, phase, None, es,  # noqa: E731
-                                                               age=age, linked=linked)
-    old = PHASE_FRESH_S + 1
-    for phase in ("off", "homed", "standing"):
-        assert st(phase, old)["op"] == "robot.status" and st(phase, None)["op"] == "robot.status", phase
-    assert st("homed", old, es=True)["op"] == "robot.status"                # re-arm too
-    gone = st("ready", old)                                                  # stale ready, link down
-    assert gone["step"] == "disconnected" and gone["op"] == "robot.status" and gone["label"] != "Ready"
-    assert st("ready", 1.0)["step"] == "nolink" and st("ready", 1.0)["op"] is None   # Pi says up, no acks here
-    assert st("ready", old, linked=True)["step"] == "ready"                  # live acks are evidence enough
-
-
-def test_estopped_with_no_link_acks_still_offers_get_up():
-    """An e-stopped robot whose latched bridge sends no acks (Wi-Fi dropped, controller still reading active, so
-    fcctl says phase ready) was step nolink with no button: Get up restarts the bridge, so it is offered."""
-    from fc.play import PHASE_FRESH_S, setup_step
-    st = lambda age: setup_step("camera", "mts", False, "ready", None, True, age=age, linked=False, rid="blue")  # noqa: E731
-    up = st(1.0)
-    assert up["step"] == "getup" and up["op"] == "robot.getup" and up["alt"]["op"] == "robot.getup"
-    assert up["primary"] == "alt" and not up["ready"]["on"] and not up["home"]["on"]
-    stale = st(PHASE_FRESH_S + 1)                                              # old phase: check, Get up still there
-    assert stale["op"] == "robot.status" and stale["alt"]["op"] == "robot.getup"
-    assert setup_step("camera", "mts", False, "ready", None, False, age=1.0)["step"] == "nolink"   # not e-stopped: as before
-
-
-def test_health_says_why_a_get_up_was_refused_while_estopped():
+def test_health_light_says_down_and_the_card_says_why():
     from fc.play import health
-    h = lambda op, phase="homed": health("camera", True, True, None, True, op, phase, False, False, estopped=True)  # noqa: E731
-    assert h(None) == {"level": "bad", "text": "E-STOPPED · re-arm = Get up"}
-    tilt = {"op": "getup", "running": False, "rc": 6, "progress": {"ok": False, "at": "upright", "error":
-            "robot not upright (tilt 76.04 deg, limit 25): set it on its belly or feet, then Get up"}}
-    r = h(tilt)
-    assert r["level"] == "bad" and r["fail"] and r["text"].startswith("E-STOPPED · Get up refused: robot not upright")
-    assert "belly or feet" in r["text"]
-    assert h({**tilt, "running": True})["text"] == "E-STOPPED · re-arm = Get up"   # still running: no verdict yet
-    lost = {"op": "ready", "running": False, "rc": 1, "progress": {"ok": False, "at": "bridge", "error": "bridge start failed"}}
-    assert h(lost)["text"] == "E-STOPPED · Ready failed: bridge start failed"
-    assert "fail" not in h({"op": "getup", "running": False, "rc": 0, "progress": {"ok": True, "phase": "ready"}})
+    h = lambda phase: health("camera", True, True, None, True, None, phase, False, False, estopped=True)  # noqa: E731
+    assert h("homed") == {"level": "bad", "text": "down: Get up (G)"}
+    assert "Home" in h("off")["text"]
 
 
 def test_ready_refusal_needs_fresh_phase_and_home_flag():

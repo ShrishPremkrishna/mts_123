@@ -699,7 +699,8 @@ def test_ready_streams_progress_and_down_never_refused(live_ops, monkeypatch):
         assert not app.robot_op({"robot": "blue", "op": "ready", "confirm": True, "profile": bad})["ok"]
     assert app.robot_op({"robot": "blue", "op": "ready", "confirm": True})["ok"]
     assert wait(lambda: app.ops["blue"].get("progress", {}).get("phase") == "starting", 2)
-    assert app.play_state(time.monotonic())["robots"]["blue"]["health"]["text"].startswith("getting ready")
+    monkeypatch.setattr(app, "source", "camera")                                 # a real robot card
+    assert app.robot_card("blue")["state"] == "BUSY"                          # the card counts the seconds
     assert not app.robot_op({"robot": "blue", "op": "status"})["ok"]           # ready still running
     ready_state = app.ops["blue"]
     assert app.robot_op({"robot": "blue", "op": "down", "force": True})["ok"]  # down always goes, never --force
@@ -800,7 +801,7 @@ def test_estop_latches_holds_zero_and_never_auto_clears(server):
     s = state(base)
     assert s["mode"] == "idle" and s["last_summary"]["result"] == "estop"           # the drive test ended
     assert s["estop"]["blue"]["confirmed"] and "Re-arm = Get up" in s["estop"]["blue"]["text"]
-    assert s["play"]["robots"]["blue"]["health"]["text"].startswith("E-STOPPED")
+    assert s["play"]["robots"]["blue"]["health"] == {"level": "bad", "text": "down: Get up (G)"}
     assert any(b.get("kind") == "estop" for b in s["play"]["banners"])
     code, r = post(base, "/action", {"action": "test", "test": "step", "robot": "blue", "vx": 0.1})
     assert code == 400 and "estopped" in r["error"]                                 # refused while latched
@@ -1340,7 +1341,7 @@ def test_failed_rearm_op_asks_the_robot_instead_of_showing_a_fault(live_ops, mon
     """fcctl ready / getup progress words (begin, error...) are not robot phases: a refused Get up (tilt gate) must
     leave the card on Get up, not "FAULT: STOP STACK" (which would force a re-home on the stand)."""
     import fc.app as fcapp
-    from fc.play import setup_step
+    from fc.play import robot_state
     app, calls = live_ops
 
     class P:
@@ -1363,8 +1364,9 @@ def test_failed_rearm_op_asks_the_robot_instead_of_showing_a_fault(live_ops, mon
     app._stream_body("blue", state, P(refused, 6), 5)
     assert state["rc"] == 6 and "not upright" in state["progress"]["error"]
     assert calls[-1][-1].endswith("fcctl.sh status") and app.robot_phase["blue"] == "homed"   # asked, not "error"
-    su = setup_step("camera", "pi@blue", False, app.robot_phase["blue"], state, True, age=app.phase_age("blue"), rid="blue")
-    assert su["step"] == "getup" and su["alt"]["op"] == "robot.getup" and "FAULT" not in su["say"]
+    su = robot_state("camera", "pi@blue", False, app.robot_phase["blue"], app.phase_age("blue"), state,
+                     {"by": "robot", "reason": "fallen"}, False, rid="blue")
+    assert su["state"] == "DOWN" and su["primary"]["op"] == "robot.getup" and "FAULT" not in su["say"]
     # status unreachable after the failure: phase unknown (Check), never a stale or made-up one
     monkeypatch.setattr(fcapp.subprocess, "run", lambda cmd, **kw: fcapp.subprocess.CompletedProcess(cmd, 255, "", "ssh"))
     app._stream_body("blue", {"op": "ready", "out": "", "progress": {}, "t0": time.monotonic()},

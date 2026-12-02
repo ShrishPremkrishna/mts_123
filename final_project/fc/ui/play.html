@@ -88,7 +88,7 @@
   .pausebox[data-level="bad"] { box-shadow:var(--shadow), inset 0 .25rem 0 var(--c-stop), inset 0 0 0 1px var(--c-stroke); }
   .pausebox .why { font:700 var(--t-4)/1.1 var(--f-display); letter-spacing:.06em; color:var(--c-ink-2); }
   .pausebox[data-level="bad"] .why { color:var(--c-red-soft); }
-  .pausebox .choices { display:grid; grid-template-columns:1fr 1fr; gap:var(--s-3); }
+  .pausebox .choices { display:grid; grid-auto-flow:column; grid-auto-columns:1fr; gap:var(--s-3); }
   .pausebox .choice { flex-direction:column; align-items:flex-start; gap:var(--s-2); padding:var(--s-3) var(--s-5); min-width:15rem; text-align:left; }
   .pausebox .choice .ct { font-size:var(--t-5); }
   .pausebox .choice .cd { font-weight:600; }
@@ -157,7 +157,7 @@
 <script type="module">
 import { h, patch, pulse, keyOf, icon, NAME, cap, clock, ask, createStore, createOps, createToast } from "/kit/kit.js";
 import { createPitch, fieldKeys, FIELD_SHIFT } from "/kit/pitch.js";
-import { robotCard, setupPress, setupAllBar } from "/kit/robots.js";
+import { robotCard, setupAllBar, getUpOp } from "/kit/robots.js";
 import { createRobotFeed, hasFeed } from "/kit/feeds.js";
 const $ = (id) => document.getElementById(id);
 const store = createStore(), toast = createToast();
@@ -181,28 +181,8 @@ ops.local({ name: "view.toggle", label: "Map", key: "C",
    .local({ name: "cam.2", label: "Cam 2", key: "2", run: camKey(2), avail: camAvail(2) })
    .local({ name: "drawer.toggle", label: "Robots", key: "Tab", run: () => $("drawer").toggleAttribute("data-open") })
    .local({ name: "card.hide", label: "Hide card", key: "H", run: () => { hideCard = true; } })
-   .local({ name: "robot.getup_next", label: "Get up", key: "G", run: getUpNext, avail: getUpAvail });
+   .local(getUpOp(ops));    // G: Get up the robot that is down; nobody down: "Which robot fell?" (Mark fallen)
 fieldKeys(ops);   // F field lines, L Edit goals (arrows, +/-, X, Enter while editing)
-
-// G = Get up the robot that needs it (e-stopped / fallen; first one if both). Real robot: robot.getup (asks first,
-// tilt gate on the Pi); sim: clears the emulated latch. An IMU-fault latch is not a Get up: Ready after an IMU check.
-const stepOf = (s, rid) => ((s.play.robots[rid] || {}).setup || {}).step;
-function needsGetUp(s) {   // e-stopped with the stack running (or not checked yet: Get up checks first)
-  return s ? s.active.find((rid) => s.estop[rid] && !["rearm", "home"].includes(stepOf(s, rid))) : null;
-}
-function getUpAvail(s) {
-  const rid = needsGetUp(s);
-  if (rid) return { label: `Get up ${NAME(rid)}` };
-  const off = s && s.active.find((rid) => s.estop[rid]);
-  return { reason: off ? `${NAME(off)}: ${stepOf(s, off) === "home" ? "stack off, Home it on the stand (Tab)" : "IMU fault, check it, then Ready (Tab)"}`
-                       : "no robot is e-stopped", label: "Get up" };
-}
-function getUpNext(s) {
-  const rid = needsGetUp(s); if (!rid) return;
-  const r = s.robots.find((q) => q.id === rid);
-  if (s.source === "sim") return ops.run("estop.clear", { robot: rid }, { done: `${NAME(rid)} back up (sim)` });
-  return setupPress(ops, r, "alt");
-}
 
 // ---- modes strip: Goalie, Offense, Human vs Pupper, Pupper vs Pupper (op mode.start). Durations per mode are
 // remembered in this browser only.
@@ -307,12 +287,12 @@ const tiles = {};
 function tileBody(s, r) {
   const pr = s.play.robots[r.id] || {}, w = s.world || { robots: {} }, me = w.robots[r.id], b = w.ball, d = s.debug[r.id] || {};
   const active = s.active.includes(r.id), playing = active && pr.playing, hl = pr.health || { level: "off", text: "" }, es = s.estop[r.id];
-  const role = es ? "E-STOP" : playing && ROLE[pr.role] ? ROLE[pr.role] : !active ? "OFF" : s.play.flow ? (playing ? "IDLE" : "BENCH") : pr.ready ? "READY" : "NOT READY";
+  const role = es ? "DOWN" : playing && ROLE[pr.role] ? ROLE[pr.role] : !active ? "OFF" : s.play.flow ? (playing ? "IDLE" : "BENCH") : pr.ready ? "READY" : "NOT READY";
   const seen = me && me.age < 0.5, bseen = b && b.age < 1;
   return [
     h("div", { class: "tile-head" }, h("span", { class: "tile-name display" }, NAME(r.id)), h("i", { class: "light", "data-level": hl.level, title: hl.text })),
     h("div", null, h("span", { class: "plate role display", "data-fill": es ? "stop" : role === "ATTACK" ? "team" : "outline" }, h("span", null, role))),
-    h("div", { class: "action" }, es ? (hl.fail ? hl.text : "Legs off. Get up (G) re-arms it.") : playing && s.play.flow ? cap(pr.action || "") : cap(hl.text)),
+    h("div", { class: "action" }, es ? ((pr.setup || {}).fail || "Legs off: belly or feet, then Get up (G)") : playing && s.play.flow ? cap(pr.action || "") : cap(hl.text)),
     h("div", { class: "stats num" }, active ? [
       h("div", { class: "stat", "data-level": seen ? null : "warn" }, icon("eye"), seen ? `${Math.round(me.age * 1000)} ms` : "not seen"),
       h("div", { class: "stat", "data-level": bseen ? null : "warn" }, icon("ball"), bseen && me ? `${Math.hypot(b.x - me.x, b.y - me.y).toFixed(2)} m` : "not seen"),
@@ -383,19 +363,24 @@ function renderCenter(s) {
   patch($("ticker"), items.map((x) => x.n).join(), () => items.map((x) => h("div", { class: "tick", "data-team": x.team || null, "data-kind": x.kind }, x.text)));
 }
 
-// paused match: why it paused, Resume (Get up the robots that are down, then P) or End match (E), and the auto-end
-// countdown (param pause_end_s; the server ends it, this only shows the time; it waits while a Get up runs)
+// paused match: why it paused (a robot DOWN pauses it), Get up (G) for each robot that is down, Resume (P: countdown;
+// "Resume without BLUE" while it is still down) or End match (E), and the auto-end countdown (param pause_end_s; the
+// server ends it, this only shows the time; it waits while a Get up runs)
 const pauseLeft = (f) => f.pause_held ? f.pause_end_left : f.pause_end_left - (performance.now() - store.at()) / 1000;
 function pausePanel(s, f) {
-  const down = f.playing.filter((rid) => s.estop[rid]), why = f.pause_why || "Paused", bad = why.startsWith("E-STOP");
+  const down = f.playing.filter((rid) => s.estop[rid]), why = f.pause_why || "Paused", bad = down.length > 0 || why.startsWith("E-STOP");
+  const resume = ops.avail("match.resume");
   const k = (x) => h("span", { class: "key" }, x);
   return h("div", { class: "pausebox", "data-level": bad ? "bad" : null },
     h("div", { class: "plate title display" }, h("span", null, "PAUSED")),
     h("div", { class: "why" }, why),
     h("div", { class: "choices" },
-      h("button", { class: "btn choice", type: "button", "data-k": "resume", "data-tone": "go", onclick: () => ops.run(down.length ? "robot.getup_next" : "match.resume") },
+      down.length ? h("button", { class: "btn choice", type: "button", "data-k": "getup", "data-tone": "go", onclick: () => ops.run("robot.getup_next") },
+        h("span", { class: "ct display" }, `GET UP ${NAME(down[0])}`),
+        h("span", { class: "cd" }, ["On its belly or feet, then ", k("G")])) : null,
+      h("button", { class: "btn choice", type: "button", "data-k": "resume", "data-tone": down.length ? null : "go", onclick: () => ops.run("match.resume") },
         h("span", { class: "ct display" }, "RESUME"),
-        h("span", { class: "cd" }, down.length ? [`Get up ${down.map(NAME).join(", ")} `, k("G"), " then ", k("P")] : ["Robots up: press ", k("P")])),
+        h("span", { class: "cd" }, [down.length ? `${resume.label || "Resume"}: ` : "Robots up: ", k("P")])),
       h("button", { class: "btn choice", type: "button", "data-k": "end", "data-tone": "stop", onclick: () => ops.run("match.end") },
         h("span", { class: "ct display" }, "END MATCH"),
         h("span", { class: "cd" }, [`Final ${f.score.blue}–${f.score.red}, summary + video saved `, k("E")]))),

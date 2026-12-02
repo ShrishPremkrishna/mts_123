@@ -265,23 +265,98 @@ def test_every_op_with_a_question_accepts_the_confirm_the_ui_adds():
 
 
 def test_mode_start_refuses_a_real_robot_that_is_not_standing_and_linked(app):
-    """Play mode Start with a robot that is not phase ready + bridge acks would leave it standing there: refused
-    server side, and play_state robots[id].not_ready gives the tile its reason. The sim is always ready."""
+    """Play mode Start with a robot whose card is not READY (phase ready + bridge acks + no latch) would leave it
+    standing there: refused server side, and play_state robots[id].not_ready gives the tile its reason. The sim is
+    always ready."""
     with app.lock:
         assert app.play_state(0)["robots"]["blue"]["not_ready"] is None             # sim
-    app.sim = None                                                                  # as with real robots (camera)
+    app.sim, app.source = None, "camera"                                            # as with real robots
     r = ops.call(app, "mode.start", {"mode": "goalie", "robot": "blue", "seconds": 30})
-    assert r["code"] == "refused" and r["error"] == "BLUE not ready: press Ready on Home" and app.test is None
+    assert r["code"] == "refused" and r["error"] == "BLUE not ready (unknown): Check on its card" and app.test is None
     app._set_phase("blue", "ready")
     app.dry_run_ops = False                                                         # no pretend link: needs acks
-    assert "no link acks" in ops.call(app, "mode.start", {"mode": "goalie", "robot": "blue", "seconds": 30})["error"]
+    assert "not ready (error)" in ops.call(app, "mode.start", {"mode": "goalie", "robot": "blue", "seconds": 30})["error"]
     app.dry_run_ops = True                                                          # pretend robot counts as linked
     assert ops.call(app, "mode.start", {"mode": "goalie", "robot": "blue", "seconds": 30})["ok"]
     r = ops.call(app, "mode.start", {"mode": "pvp", "seconds": 60, "replace": True})
     assert r["code"] == "refused" and "RED not ready" in r["error"] and app.test["name"] == "goalie"   # nothing ended
     with app.lock:
-        nr = {rid: v["not_ready"] for rid, v in app.play_state(0)["robots"].items()}
-    assert nr == {"blue": None, "red": "RED not ready: press Ready on Home"}
+        rs = app.play_state(0)["robots"]
+    assert {k: v["not_ready"] for k, v in rs.items()} == {"blue": None, "red": "RED not ready (unknown): Check on its card"}
+    assert rs["blue"]["ready"] is True and rs["red"]["ready"] is False                # the pips: the same predicate
+
+
+def test_kickoff_and_play_need_every_playing_robot_ready(app):
+    """K and P start a match only with READY robots (the same not_ready as the tiles): the key shows why."""
+    app.sim, app.source = None, "camera"
+    for name in ("match.kickoff", "match.play_here"):
+        r = ops.call(app, name)
+        assert r["code"] == "unavailable" and "BLUE not ready" in r["error"] and app.flow is None, name
+        with app.lock:
+            assert "RED not ready" in ops.availability(app)[name]["reason"]
+            assert "BLUE not ready" in app._play_action(name.split(".")[1], {})["error"]   # server side too
+    for rid in ("blue", "red"):
+        app._set_phase(rid, "ready")                                                 # dry-run pretend link
+    with app.lock:
+        assert ops.availability(app)["match.kickoff"]["enabled"]
+    app._latch("red", "robot", confirmed=True, reason="fallen")
+    assert "red is e-stopped" in ops.call(app, "match.kickoff")["error"]
+
+
+def test_a_player_down_pauses_the_match_and_p_says_who_is_left_out(app):
+    """Bridge latch, legs off or Mark fallen for a playing robot: the match pauses ("BLUE DOWN"), score kept, the
+    other robot holds zero; P resumes (labelled "Resume without BLUE" while it is still down)."""
+    assert ops.call(app, "match.kickoff")["ok"]
+    with app.lock:
+        app.flow._set("play", time.monotonic())
+        app.flow.score["red"] = 1
+    r = ops.call(app, "estop", {"robot": "blue", "fell": True})                      # Mark fallen
+    assert r["ok"] and app.flow.phase == "paused" and app.flow.pause_why == "BLUE DOWN"
+    assert app.estops["blue"]["reason"].startswith("fell") and app.flow.score["red"] == 1
+    with app.lock:
+        av = ops.availability(app)
+        assert av["match.resume"]["enabled"] and av["match.resume"]["label"] == "Resume without BLUE"
+        assert av["match.kickoff"]["reason"]                                         # a restart waits for Get up too
+    assert ops.call(app, "estop.clear", {"robot": "blue"})["ok"]                     # sim stand-in for Get up
+    with app.lock:
+        assert "label" not in ops.availability(app)["match.resume"]
+    assert ops.call(app, "match.resume")["ok"] and app.flow.phase == "countdown"
+    app._latch("red", "robot", confirmed=True, reason="fallen")                      # a fall the bridge reported
+    assert app.flow.phase == "paused" and app.flow.pause_why == "RED DOWN"
+
+
+def test_dry_run_walk_home_ready_mark_fallen_get_up(app, monkeypatch):
+    """The owner's flow on the pretend robot: unknown -> Check -> OFF -> Home -> HOMED -> Ready -> READY -> Mark fallen
+    -> DOWN (FELL) -> Get up -> READY. Each card state is the server's (the one the UI and the Start check read)."""
+    monkeypatch.setattr(App, "DRY_STEP_S", 0.05)
+    app.sim, app.source = None, "camera"
+
+    def card():
+        with app.lock:
+            return app.robot_card("blue")
+
+    def run(op, **kw):
+        assert ops.call(app, op, {"robot": "blue", **kw})["ok"]
+        t0 = time.monotonic()
+        while app.ops["blue"]["running"] and time.monotonic() - t0 < 5:
+            time.sleep(0.02)
+        return card()
+
+    assert card()["state"] == "UNKNOWN" and card()["primary"]["op"] == "robot.status"
+    st = run("robot.status")
+    assert st["state"] == "OFF" and st["primary"]["args"] == {"home": True}
+    st = run("robot.ready", confirm=True, home=True)
+    assert st["state"] == "HOMED" and st["primary"]["label"] == "Ready" and st["primary"]["args"] == {}
+    assert run("robot.ready", confirm=True)["state"] == "READY"
+    with app.lock:
+        assert app.not_ready("blue") is None
+    assert ops.call(app, "estop", {"robot": "blue", "fell": True})["ok"]
+    st = card()
+    assert st["state"] == "DOWN" and st["say"].startswith("BLUE FELL") and st["primary"]["op"] == "robot.getup"
+    with app.lock:
+        assert app.not_ready("blue") == "BLUE down: Get up (G)"
+    st = run("robot.getup", confirm=True)
+    assert st["state"] == "READY" and "blue" not in app.estops
 
 
 # ---- Nov 30 demo setup: battery on demand, why a Home / Ready failed, one question per button ---------------------
@@ -298,15 +373,16 @@ def test_battery_op_reads_on_demand_and_lands_in_state(app):
 
 def test_low_battery_warns_in_the_ready_question():
     from fc.app import battery_warning, warn_ready
-    from fc.play import setup_step
+    from fc.play import robot_state
     now = 1000.0
+    card = lambda: robot_state("camera", "mts", False, "homed", 1.0, None, None, False, rid="blue")  # noqa: E731
     low = {"ok": True, "pct": 18, "volts": 14.9, "wall_power": False, "error": None, "t": now - 120}
-    su = warn_ready(setup_step("camera", "mts", False, "homed", None, False, age=1.0, rid="blue"), battery_warning(low, now))
-    assert su["ready"]["on"] and su["ready"]["ask"].startswith("Battery 18 % (2 min ago): swap it before playing. ")
+    su = warn_ready(card(), battery_warning(low, now))
+    assert su["primary"]["label"] == "Ready" and su["primary"]["ask"].startswith("Battery 18 % (2 min ago): swap it before playing. ")
     assert su["battery_warn"]
     for b in ({**low, "pct": 25}, {**low, "wall_power": True}, {**low, "ok": False}, None):   # fine / wall / no reading
-        su = warn_ready(setup_step("camera", "mts", False, "homed", None, False, age=1.0, rid="blue"), battery_warning(b, now))
-        assert su["battery_warn"] is None and not su["ready"]["ask"].startswith("Battery")
+        su = warn_ready(card(), battery_warning(b, now))
+        assert su["battery_warn"] is None and not su["primary"]["ask"].startswith("Battery")
 
 
 def test_battery_failure_says_why(app):
@@ -342,19 +418,3 @@ def test_failed_ready_names_the_step_and_reason():
     assert op_failure({**base, "rc": 255, "progress": {}}) == "Ready: not reachable over ssh (power, Wi-Fi)"
     assert op_failure({**base, "rc": 0, "progress": {"ok": True, "phase": "ready"}}) is None
     assert op_failure({**base, "running": True, "rc": None}) is None
-
-
-def test_every_enabled_setup_button_carries_its_one_question():
-    """The card shows a button's question at once (no ssh first): each enabled named button has an ask and the fresh
-    steps that question covers, so a stale card can never run a different step than the one asked about."""
-    from fc.play import HOME_ASK, LINK_ASK, STAND_ASK, setup_step
-    old = 200.0
-    su = setup_step("camera", "pi", False, "homed", None, False, age=old)        # stale: card says MOVE TO THE FLOOR
-    assert su["step"] == "check" and su["ready"]["on"] and su["ready"]["ask"] == STAND_ASK
-    assert su["ready"]["steps"] == ["stand", "link"]
-    su = setup_step("camera", "pi", False, "standing", None, False, age=old)
-    assert su["ready"]["ask"] == LINK_ASK and su["ready"]["steps"] == ["link"]  # never a stand on a link question
-    su = setup_step("camera", "pi", False, "off", None, False, age=old)
-    assert su["home"]["on"] and su["home"]["ask"] == HOME_ASK and su["home"]["steps"] == ["home"]
-    su = setup_step("camera", "pi", False, "homed", None, True, age=old)          # e-stopped, stack running
-    assert su["alt"]["op"] == "robot.getup" and su["alt"]["steps"] == ["getup"]

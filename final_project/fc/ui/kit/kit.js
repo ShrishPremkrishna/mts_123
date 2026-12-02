@@ -111,7 +111,8 @@ export function closeDialog() { if (dlg.open) dlg.close("no"); }
 // One question AT A TIME: while a question is open a second one is not asked (answered "no", with a toast). Replacing
 // the open one in place (Nov 30 re-check) made Enter confirm the NEW question while the operator read the old one, and
 // the old question's promise never settled, so its robot's buttons stayed busy for good.
-export function ask({ title, lines, yes, team }) {
+// choices [{label, value, team}] in place of yes: one button per answer (the first has the focus), resolves to its value.
+export function ask({ title, lines, yes, team, choices }) {
   if (dlg.open) {
     if (askNote) askNote(`Not asked "${title}": answer "${dlg.dataset.title || "the open question"}" first, then press again`, "bad");
     return Promise.resolve(false);
@@ -121,16 +122,20 @@ export function ask({ title, lines, yes, team }) {
     dlg.dataset.title = title;
     const done = (v) => { if (dlg.open) dlg.close(); res(v); };
     dlg.onclose = () => { if (!dlg.open) res(false); };   // "close" fires as a later task: by then a newer question may be open
-    const go = h("button", { class: "btn", type: "button", "data-tone": "go", "data-k": "yes", onclick: () => done(true) }, yes);
+    const opts = choices || [{ label: yes, value: true }];
+    const gos = opts.map((c, i) => h("button", { class: "btn", type: "button", "data-tone": "go", "data-k": i ? `yes${i}` : "yes",
+      "data-team": c.team || null, onclick: () => done(c.value) }, c.label));
     dlg.onkeydown = (e) => {
       if (e.key !== "Enter") return;
       e.preventDefault(); e.stopPropagation();
-      if (!e.repeat) done(!(e.target && e.target.getAttribute && e.target.getAttribute("data-k") === "no"));
+      if (e.repeat) return;
+      const i = gos.indexOf(e.target);
+      done(i >= 0 ? opts[i].value : e.target && e.target.getAttribute && e.target.getAttribute("data-k") === "no" ? false : opts[0].value);
     };
     dlg.replaceChildren(h("h3", null, title), h("ul", null, lines.map((l) => h("li", null, l))),
-      h("div", { class: "acts" }, h("button", { class: "btn", type: "button", "data-k": "no", onclick: () => done(false) }, "Cancel"), go));
+      h("div", { class: "acts" }, h("button", { class: "btn", type: "button", "data-k": "no", onclick: () => done(false) }, "Cancel"), ...gos));
     dlg.showModal();
-    go.focus();
+    gos[0].focus();
   });
 }
 
