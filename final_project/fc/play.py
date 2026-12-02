@@ -7,14 +7,15 @@ Match flow (one `match` run with flow=True):
     play --goal--> goal (pause) --> restart (ball seen at rest anywhere in the field) --> countdown
                                     (or kickoff again when restart_mode = kickoff)
     play --goal, celebrate_style spin|wiggle--> celebrate (scorer turns on the spot inside the fence margin,
-                                    the other robot holds or walks slowly to its spot) --> kickoff / restart
+                                    the other robot holds or walks to its spot) --> kickoff / restart
     any --pause--> paused --resume--> countdown (if it was play) / where it was
     paused --no resume for pause_end_s (the clock waits while a robot op runs)--> event "pause_timeout": the app
                                     ends the match like End match (the floor, Nov 30: a forgotten pause kept the run
                                     and its video open for 12 min)
     play --clock out--> full_time
 
-The clock runs only in play. Robots hold still (hard zero) in countdown, goal, restart, paused.
+The clock runs only in play. Robots hold still in countdown, goal, restart, paused (an ordinary stop: it ramps
+down at decel_vx; only the operator STOP / E-STOP and a halt or lost link zero at once, App._decide).
 
 Warmup (show.warmup): a short move table per robot at its kickoff spot while the owner talks, then back to the spot.
 """
@@ -36,7 +37,7 @@ FLOW_DEFAULTS = {
     "celebrate_style": "none",   # after a goal: none (goal pause) | spin | wiggle (scorer, on the spot)
     "celebrate_s": 2.0,          # ...this long
     "celebrate_wz": 1.5,         # ...turn rate, rad/s (brain.shape clamps to max_wz and ramps by accel_wz)
-    "celebrate_other": "still",  # the robot scored on: still | walk (slowly to its kickoff spot)
+    "celebrate_other": "still",  # the robot scored on: still | walk (to its kickoff spot, WALK_VX)
     "pause_end_s": 180.0,        # a match paused this long with no resume ends by itself (summary + video closed)
 }
 FLOW_LIMITS = {"countdown_s": (0.0, 10.0), "goal_pause_s": (0.5, 10.0), "ball_settle_s": (0.2, 5.0),
@@ -45,10 +46,12 @@ FLOW_LIMITS = {"countdown_s": (0.0, 10.0), "goal_pause_s": (0.5, 10.0), "ball_se
 RESTART_MODES = ["ball_rest", "kickoff"]
 FLOW_CHOICES = {"celebrate_style": ["none", "spin", "wiggle"], "celebrate_other": ["still", "walk"]}
 SHOW_MARGIN_M = 0.28      # fence margin for show moves when the brain's wall_margin_m is 0 (off)
+# Every show walk (kickoff spot, celebrate step-in and walk to the spot, warm-up back to the spot): one calm speed in
+# the slow gait (below the brain's gait_lo 0.45). The brain's goto keeps the fence and robot guards like play.
+WALK_VX = 0.35
 CEL_STEP_IN_S = 3.0       # celebrate: at most this long stepping back inside the fence margin first
 CEL_SLACK_M = 0.08        # ...spin only this far inside it (a scoring robot coasts on; the camera pose lags)
 CEL_WIGGLE_S = 0.35       # wiggle: turn direction flips this often
-CEL_WALK_VX = 0.15        # the robot scored on walks to its spot this slowly (celebrate_other walk)
 JOBS = ["auto", "attack", "defend"]
 
 # brain debug phase -> short action label (robot card, field chip)
@@ -199,7 +202,7 @@ class MatchFlow:
             return "stop", "benched"
         ph = self.phase
         if ph == "kickoff":
-            return "goto", self.spot(rid)
+            return "goto", (*self.spot(rid), WALK_VX)
         if ph == "celebrate":
             return self.want.get(rid, ("stop", "celebrate"))
         if ph == "play":
@@ -277,7 +280,7 @@ class MatchFlow:
     def _celebrate(self, now: float, world: World | None, p: dict) -> bool:
         """Fill self.want for the celebrate phase; True when it is over. The scorer first steps back inside the
         field shrunk by the fence margin (if it is not already), then spins or wiggles on the spot for
-        celebrate_s. The other robot holds still or walks slowly to its kickoff spot."""
+        celebrate_s. The other robot holds still or walks to its kickoff spot."""
         f, m, style = self.field, show_margin(p), p.get("celebrate_style", "spin")
         hx, hy = f.length / 2 - m, f.width / 2 - m
         done = True
@@ -287,7 +290,7 @@ class MatchFlow:
             o = world.robots.get(rid) if world else None
             pose = o.pose if o is not None and now - o.t <= 0.6 else None
             if not mine:
-                self.want[rid] = (("goto", (*self.spot(rid)[:2], self.spot(rid)[2], CEL_WALK_VX))
+                self.want[rid] = (("goto", (*self.spot(rid), WALK_VX))
                                   if st["stage"] == "walk" else ("stop", "goal"))
                 continue
             if st["stage"] == "in":
@@ -297,7 +300,7 @@ class MatchFlow:
                 else:
                     done = False
                     self.want[rid] = ("stop", "celebrate") if pose is None else \
-                        ("goto", (_clamp(pose.x, -hx + 0.15, hx - 0.15), _clamp(pose.y, -hy + 0.15, hy - 0.15), None, 0.3))
+                        ("goto", (_clamp(pose.x, -hx + 0.15, hx - 0.15), _clamp(pose.y, -hy + 0.15, hy - 0.15), None, WALK_VX))
                     continue
             if st["stage"] == "party":
                 t = now - st["t"]
@@ -725,7 +728,7 @@ WARM = {
     "circle_r": 0.20, "circle_v": 0.16,                   # one small circle (left)
     "shuffle_vy": 0.15, "shuffle_half_s": 0.8, "shuffle_s": 3.2,   # sideways shuffle, left and right
     "spin_wz": 1.4,                                       # one quick turn on the spot
-    "home_vx": 0.35, "home_max_s": 10.0,                  # back to the kickoff spot, calm; give up after this
+    "home_max_s": 10.0,                                   # back to the kickoff spot (WALK_VX); give up after this
     "home_tol_m": 0.10, "home_yaw_deg": 12.0,
     "home_hold_s": 0.6,   # ...and on the spot this long (the camera pose lags ~0.3 s behind a turning robot)
     "leash_m": 0.50,      # a move that would take the robot further than this from its spot ends early
@@ -821,7 +824,7 @@ class Warmup:
                         st["loop"] += 1
                         self._go(rid, WARM_MOVES[0], now, out)
                 else:
-                    self.want[rid] = ("goto", (spot[0], spot[1], spot[2], WARM["home_vx"]))
+                    self.want[rid] = ("goto", (spot[0], spot[1], spot[2], WALK_VX))
                     continue
             step, t = st["step"], now - st["t"]
             if step == "done":
@@ -832,7 +835,7 @@ class Warmup:
                 self._go(rid, WARM_MOVES[i + 1] if i + 1 < len(WARM_MOVES) else "home", now, out)
                 step, t = st["step"], 0.0
                 if step == "home":
-                    self.want[rid] = ("goto", (spot[0], spot[1], spot[2], WARM["home_vx"]))
+                    self.want[rid] = ("goto", (spot[0], spot[1], spot[2], WALK_VX))
                     continue
             cmd = self.move_cmd(step, t)
             others = [(p.x, p.y) for r, p in poses.items() if r != rid]
@@ -840,7 +843,7 @@ class Warmup:
                 st["recentres"] += 1
                 out.append(f"recentre:{rid}")
                 self._go(rid, "home", now, out)
-                self.want[rid] = ("goto", (spot[0], spot[1], spot[2], WARM["home_vx"]))
+                self.want[rid] = ("goto", (spot[0], spot[1], spot[2], WALK_VX))
                 continue
             self.want[rid] = ("app", cmd)
         if all(st["step"] == "done" for st in self.st.values()):

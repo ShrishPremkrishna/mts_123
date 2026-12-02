@@ -69,7 +69,12 @@ from .core import CONFIG, ROBOTS_DIR, Ball, Field, Pose, RobotCfg, RobotObs, Wor
 
 OP = Path(__file__).resolve().parent.parent / "overhead_perception"
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".bmp"}
-KEEP_ROBOT_S = 1.0   # keep reporting a robot's last raw pose (with its old time) this long
+# Keep reporting a robot's last raw pose (with its old capture time) this long: as long as its longest consumer,
+# brain opp_keep_s 4 s (a lost robot stays an obstacle and in the Coach's plan; test_brain checks it). Every consumer
+# gates on the age itself (own pose: pose_stale_s, app stale_stop_s; UI "not seen"; show moves 0.6 s; ...), as with
+# the sim, whose World keeps every last fix.
+KEEP_ROBOT_S = 4.0
+KEEP_BALL_S = 1.0    # the last ball sighting, likewise (brain ball_stale_s 1.0)
 BALL_TRACK_S = 60.0  # raw ball sightings kept for `ctl rollcal` (GET /ball_track)
 FROZEN_DIFF = 0.05   # mean |grey diff| on a 1/8 subsample below this = the same picture again (live noise ~1)
 FROZEN_S = 0.5       # same picture (or no frame) this long = CAMERA PAUSED
@@ -2054,7 +2059,7 @@ class Eye:
             self.ball_raw.append((t_cap, bx, by))
             fx, fy, vx, vy = self.ball_vel.update(t_cap, bx, by, float(self.params.get("ball_decel", 0.0) or 0.0))
             self._ball = Ball(fx, fy, vx, vy, t_cap)
-        if self._ball is not None and t_cap - self._ball.t < KEEP_ROBOT_S:
+        if self._ball is not None and t_cap - self._ball.t < KEEP_BALL_S:
             ball = self._ball
         return World(now, ball, robots)
 

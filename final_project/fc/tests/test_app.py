@@ -191,8 +191,9 @@ def test_drive_teleop_and_deadman(server):
     c = state(base)["cmds"]["blue"]
     assert c["wz"] == pytest.approx(-app.params["max_wz"])
     assert state(base)["cmds"]["red"]["vx"] == 0
-    time.sleep(app.params["teleop_timeout_s"] + 0.2)             # no key updates -> zero at once
-    assert state(base)["cmds"]["blue"]["vx"] == 0
+    time.sleep(app.params["teleop_timeout_s"] + 0.1)             # no key updates -> an ordinary stop: ramps down
+    assert 0 < state(base)["cmds"]["blue"]["vx"] < app.params["max_vx"]
+    assert wait(lambda: state(base)["cmds"]["blue"]["vx"] == 0, 2)
     post(base, "/action", {"action": "stop"})
 
 
@@ -366,7 +367,7 @@ def test_imu_bad_stops_robot_and_ends_test(server):
     fake.st["blue"]["imu"] = {"level": "bad", "reasons": ["tilt 12.0 deg at zero command"]}
     assert wait(lambda: state(base)["mode"] == "idle", 2)
     s = state(base)
-    assert s["last_summary"]["result"] == "imu_bad" and s["imu_bad"] == ["blue"] and fake.stops >= 1
+    assert s["last_summary"]["result"] == "imu_bad" and s["imu_bad"] == ["blue"]   # halted: hard zero that same tick
     assert s["cmds"]["blue"]["vx"] == 0 and s["cmds"]["blue"]["tag"] in ("imu_bad", "idle")
     assert post(base, "/action", {"action": "test", "test": "drive", "robot": "blue"})[0] == 400   # refused while bad
     assert wait(lambda: (run / "summary.json").exists(), 6)

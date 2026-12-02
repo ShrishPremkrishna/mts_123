@@ -58,7 +58,7 @@ DEFAULTS = {
 
 TUNE = {
     # timing and staleness (s)
-    "pose_stale_s": 1.0, "ball_stale_s": 1.0, "other_stale_s": 1.5, "ball_lead_max_s": 0.4,
+    "pose_stale_s": 1.0, "ball_stale_s": 1.0, "ball_lead_max_s": 0.4,
     "blind_max_m": 1.0,     # own tag hidden: stop once the dead-reckoned walk since the last fix is this long (m)
     "accel_vy": 0.5, "fast_yaw_vx": 0.5,            # fast_yaw_bias_deg applies above this commanded vx
     # sideways speed given up while turning (shape): no vy at |wz| >= vy_wz_full rad/s. Nov 30 floor: the keeper
@@ -122,7 +122,9 @@ TUNE = {
     # Coach (1v1)
     "poss_in_m": 0.12, "poss_out_m": 0.35, "poss_dwell_s": 0.3,
     "first_hyst_s": 0.4, "first_hold_s": 1.5, "jockey_m": 0.75,
-    # any other robot: no rams (stop distance m, braking assumed m/s^2, a lost robot stays an obstacle this long s)
+    # any other robot: no rams (stop distance m, braking assumed m/s^2). opp_keep_s: the one horizon for a lost robot
+    # (eye.KEEP_ROBOT_S carries every fix this long): a robot seen within it is on the field, its last fix an obstacle
+    # (guard, steering) and a player for the Coach; it stops itself within blind_max_m, so that fix stays fair
     "opp_stop_m": 0.45, "opp_brake": 0.8, "opp_keep_s": 4.0,
     "opp_gap_m": 0.06,      # bodies (robot_radius circles) never closer than this, any role (owner, Dec 1)
     "blind_goal_m": 0.5,    # 1v1: own tag or ball unseen > pose_turn_s within this of a goal line (by the mouth): hold
@@ -163,16 +165,15 @@ def to_body(pose: Pose, wx: float, wy: float) -> tuple[float, float]:
     return c * wx + s * wy, -s * wx + c * wy
 
 
-def shape(cmd: Cmd, prev: Cmd, dt: float, params: dict, ramp_stop: bool = False) -> Cmd:
+def shape(cmd: Cmd, prev: Cmd, dt: float, params: dict) -> Cmd:
     """The one output shaper: clamp to max_vx/vy/wz (backward vx also to max_vx_back), then rate-limit each axis from `prev` (accel_vx/vy/wz per
     second; vx and wz toward zero at decel_vx / decel_wz if set). Centripetal cap |vx wz| <= max_alat: the vx target
     shrinks to max_alat / |wz| (the bigger of the wanted and the shaped wz) and ramps there; wz is held to max_alat / |vx|
     meanwhile, so a turn at speed slows first and a speed change never jumps. Sideways speed shrinks while turning: |vy|
     <= max_vy * (1 - |wz| / vy_wz_full) (the shaped wz; vy gives way at once). Every reversal passes zero at the decel
-    rate. An all-zero command is a stop and passes at once (ramp_stop=True: a brain-made zero ramps like any other
-    command). The caller keeps the returned Cmd as the next `prev`."""
-    if cmd.vx == 0.0 and cmd.vy == 0.0 and cmd.wz == 0.0 and not ramp_stop:
-        return cmd
+    rate, and so does every stop: an all-zero command ramps like any other (Nov 30: speed steps tip the robot). An
+    emergency stop never comes here: the app sends it as is and resets the ramp memory (App._decide). The caller keeps
+    the returned Cmd as the next `prev`."""
     q = lambda k: params[k] if k in params else DEFAULTS[k] if k in DEFAULTS else TUNE[k]  # noqa: E731
     dt = clamp(dt, 0.0, 0.25)
     ay, aw = q("accel_vy") * dt, q("accel_wz") * dt
@@ -322,13 +323,12 @@ class Brain:
         self.solo, self.fenced = not task, False
         me = world.robots.get(self.cfg.id)
         dr_s = p["occl_pose_s"] if self.solo else 0.0  # own tag hidden: keep playing this long (vs a human)
-        if me is None or t - me.t > max(p["pose_stale_s"], dr_s):
-            self.out, self.pushing = Cmd.stop("pose_stale"), False
-            self.hist.clear()
+        if me is None or t - me.t > max(p["pose_stale_s"], dr_s):  # own tag lost: an ordinary stop, ramped
+            self.pushing, self.pose_age = False, math.inf if me is None else t - me.t
             dbg = {"role": "idle", "phase": "pose_stale", "target": None}
             if self.solo:
                 dbg["occluded"] = "pose"
-            return self.out, dbg
+            return self._smooth(Cmd.stop("pose_stale"), dt, p, t), dbg
         self.pose_age = t - me.t
         # own tag hidden: under pressure (a human next to us) slow down from occl_slow_s; otherwise keep the
         # full-speed prediction up to pose_stale_s and slow only after that
@@ -336,16 +336,15 @@ class Brain:
         pose_occ = pose_hid and (self.b_press or t - me.t > p["pose_stale_s"])
         pose = self._predict(me.pose, me.t, t, p, p["occl_gain"] if pose_occ else 1.0)
         if self.blind_m > p["blind_max_m"] or me.t <= self.blind_t:  # walked blind far enough: stop until a new fix
-            self.blind_t = max(self.blind_t, me.t)
-            self.out, self.pushing = Cmd.stop("pose_stale"), False
-            self.hist.clear()
-            return self.out, {"role": "idle", "phase": "pose_stale", "target": None, "occluded": "pose", "blind": 1}
-        others = [o.pose for k, o in world.robots.items()
-                  if k != self.cfg.id and t - o.t < p["other_stale_s"]]
-        if p["role_mode"] == "goto":
+            self.blind_t, self.pushing = max(self.blind_t, me.t), False
+            return self._smooth(Cmd.stop("pose_stale"), dt, p, t), {
+                "role": "idle", "phase": "pose_stale", "target": None, "occluded": "pose", "blind": 1}
+        others = [o.pose for k, o in world.robots.items()   # steering round them (_repel); the guard uses _movers
+                  if k != self.cfg.id and t - o.t < p["opp_keep_s"]]
+        if p["role_mode"] == "goto":  # walks (kickoff spot, warm-up, celebrate): the same guards as play
             self.role, self.pushing = "goto", False
             want, dbg = self._goto_test(pose, others, p)
-            cmd = self._smooth(want, dt, p, t)
+            cmd = self._smooth(self._guards(pose, want, dbg, world, t, p), dt, p, t)
             dbg.update(role="goto", pose=[round(pose.x, 3), round(pose.y, 3), round(pose.yaw, 3)])
             return cmd, dbg
         est = self._ball_est(world.ball, pose, t, p)
@@ -357,7 +356,7 @@ class Brain:
                 self.role_t = t
             self.role, self.hold_goal = "defend", True
             want, dbg = self._defend(pose, (self.bs[0], self.bs[1]), (0.0, 0.0), others, p, t)
-            want = self._occ_scale(want, pose_occ, p)
+            want = self._occ_scale(self._guards(pose, want, dbg, world, t, p), pose_occ, p)
             cmd = self._smooth(want, dt, p, t)
             dbg.update(role="defend", phase="hold_goal", occluded=occ, ball_state="lost",
                        pose=[round(pose.x, 3), round(pose.y, 3), round(pose.yaw, 3)])
@@ -390,14 +389,7 @@ class Brain:
             want, dbg["blind"] = Cmd(0.0, 0.0, 0.0, "blind"), "goal"
         if dbg["phase"] != "return" and not dbg["phase"].startswith("dr_"):
             want = self._pace(pose, B, want, p)
-        want, fenced = self._fence_guard(pose, want, p)
-        self.fenced = fenced  # (a fence guard's command passes the reversal hold at once)
-        if fenced:
-            dbg["fence"] = 1
-        near, vel = self._movers(world, t, p)
-        if near:  # no rams, with or without a Coach task (the Coach gives {} on a stale tag or an unseen ball)
-            want = self._opp_guard(pose, want, near, p, vel)
-        want = self._occ_scale(want, pose_occ, p)
+        want = self._occ_scale(self._guards(pose, want, dbg, world, t, p), pose_occ, p)
         if dbg["phase"] == "guard" and p["gk_accel_vx"] > p["accel_vx"]:
             p = {**p, "accel_vx": p["gk_accel_vx"], "decel_vx": max(p["decel_vx"], p["gk_accel_vx"])}
         cmd = self._smooth(want, dt, p, t)
@@ -409,6 +401,15 @@ class Brain:
             dbg["occluded"] = occ
             dbg["ball_state"] = self.b_state
         return cmd, dbg
+
+    def _guards(self, pose: Pose, want: Cmd, dbg: dict, world: World, t: float, p: dict) -> Cmd:
+        """Safety on every walking command, any role and goto: the fence guard, then no rams on any other robot on
+        the field (with or without a Coach task)."""
+        want, self.fenced = self._fence_guard(pose, want, p)  # (a fence guard's command passes the reversal hold)
+        if self.fenced:
+            dbg["fence"] = 1
+        near, vel = self._movers(world, t, p)
+        return self._opp_guard(pose, want, near, p, vel) if near else want
 
     def sent(self, cmd: Cmd) -> None:
         """Tell the brain what actually went to the robot when the caller overrode it (stale stop,
@@ -1494,7 +1495,7 @@ class Brain:
         if ac > 0 and abs(want.vx) * w > ac:  # shape's turn cap, seen by the gait band too
             want = Cmd(math.copysign(ac / w, want.vx), want.vy, want.wz, want.tag)
         want = self._gait(want, t, p)
-        self.out = shape(want, o, dt, p, ramp_stop=True)
+        self.out = shape(want, o, dt, p)
         lo, hi = p["gait_lo"], p["gait_hi"]
         if lo < self.out.vx < hi:  # step across the band instead of ramping through it
             v = hi if want.vx >= hi else lo if want.vx <= lo else self.out.vx
@@ -1502,12 +1503,15 @@ class Brain:
                 v = lo
             self.out = Cmd(v, self.out.vy, self.out.wz, self.out.tag)
         self.hist.append((t, self.out.vx, self.out.vy, self.out.wz))
+        if self.hist[0][0] <= t - 2.0:   # (_predict looks back <= 2 s; a long pose_stale stop never calls it)
+            self.hist = [hc for hc in self.hist if hc[0] > t - 2.0]
         return self.out
 
 
 class Coach:
     """1v1: one decision per tick for both robots (notes/1v1-design.md). update(world, params) -> {robot id:
-    per-call params for Brain.decide}; {} (not two fresh robots, or no ball) leaves each brain to play alone.
+    per-call params for Brain.decide}; {} (not two robots on the field, or no ball) leaves each brain to play alone.
+    An occluded robot stays in the plan (it stands still) but never attacks: the robot that sees itself does.
     - Possession (blue / red / loose, with hysteresis): gained after gap < poss_in_m with the ball within 50 deg of
       the nose for poss_dwell_s (the other robot not as close); lost (always to loose) after 0.2 s of gap > poss_out_m
       (not while a just-touched ball runs ahead), ball > 90 deg off the nose, the other robot as close, or the ball
@@ -1530,7 +1534,10 @@ class Coach:
         self.aim: dict = {}        # id -> aim y in the attacked mouth
 
     def possession(self, t: float, poses: dict, B, bv, p: dict) -> str:
-        """Ball owner id or "loose", with hysteresis; never owner -> owner directly."""
+        """Ball owner id or "loose", with hysteresis; never owner -> owner directly. `poses`: the live robots (an
+        owner no longer among them has lost the ball)."""
+        if self.poss != "loose" and self.poss not in poses:
+            self.poss, self.lose_t, self.cand = "loose", None, {}
         c = self.f.ball_radius + self.f.robot_radius
         g = {k: math.hypot(q.x - B[0], q.y - B[1]) - c for k, q in poses.items()}
         off = {k: abs(wrap(math.atan2(B[1] - q.y, B[0] - q.x) - q.yaw)) for k, q in poses.items()}
@@ -1585,25 +1592,32 @@ class Coach:
     def update(self, world: World, params: dict) -> dict:
         p = merged(params)
         t, ball = world.t, world.ball
-        ids = [k for k in self.b if k in world.robots and t - world.robots[k].t < p["other_stale_s"]]  # (a dropout
-        # does not end the coaching: the stale brain stops on its own, the other keeps its task)
+        # Every robot on the field (seen within opp_keep_s) is in the plan: an occluded one (keeper under the goal
+        # frame) stands still, its brain stopped, so the other keeps its 1v1 task and treats it as the other player.
+        # Only a robot that sees itself (pose_stale_s: "live") can own the ball or be first to it.
+        ids = [k for k in self.b if k in world.robots and t - world.robots[k].t < p["opp_keep_s"]]
         if len(ids) != 2 or ball is None or t - ball.t > p["ball_stale_s"]:
             self.poss = "loose"
             return {}
+        live = [k for k in ids if t - world.robots[k].t <= p["pose_stale_s"]]
         poses = {k: world.robots[k].pose for k in ids}
         B, bv = (ball.x, ball.y), (ball.vx, ball.vy)
-        poss = self.possession(t, poses, B, bv, p)
+        poss = self.possession(t, {k: poses[k] for k in live}, B, bv, p)
         eta = {k: self._eta(k, poses[k], B, bv, p) for k in ids}
         a, o = ids
         if poss in ids:
             self.first = poss
-        elif self.first not in ids or t - world.robots[self.first].t > p["pose_stale_s"]:
-            d = eta[a][0] - eta[o][0]
-            self.first = (o if a == self.last_owner else a) if abs(d) < 0.2 else (a if d < 0 else o)
+        elif self.first not in live:
+            if len(live) == 2:
+                d = eta[a][0] - eta[o][0]
+                self.first = (o if a == self.last_owner else a) if abs(d) < 0.2 else (a if d < 0 else o)
+            elif live:
+                self.first = live[0]
             self.first_t = t
         else:
             j = o if self.first == a else a
-            if eta[j][0] < eta[self.first][0] - p["first_hyst_s"] and t - self.first_t >= p["first_hold_s"]:
+            if (j in live and eta[j][0] < eta[self.first][0] - p["first_hyst_s"]
+                    and t - self.first_t >= p["first_hold_s"]):
                 self.first, self.first_t = j, t
         out = {}
         for k in ids:
