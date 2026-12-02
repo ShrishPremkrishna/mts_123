@@ -97,9 +97,11 @@ def test_respawns_on_stall_freeze_and_hang_and_frees_the_child(tmp_path):
             ctl.set(mode)
             assert until(lambda: src.state == "reconnecting", 3.0), (mode, src.message)
             assert why in src.reason and src.message.startswith("camera reconnecting"), src.message
-            ctl.set("ok")
-            assert until(lambda: src.reconnects == n + 1 and src.state == "ok", 6.0), (mode, src.message)
+            ctl.set("ok")   # stall / freeze resume in the same session; a hung read is killed after CAM_KILL_S
+            wait = 6.0 + (eye_mod.CAM_KILL_S if mode == "hang" else 0.0)
+            assert until(lambda: src.reconnects == n + 1 and src.state == "ok", wait), (mode, src.message)
             assert src.message.startswith("camera back after") and frames_for(src, 0.3) >= 5
+            assert ("same session" in src.message) == (mode != "hang"), (mode, src.message)
         pid = src.proc.pid
     finally:
         src.close()

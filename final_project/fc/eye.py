@@ -569,9 +569,14 @@ def _fieldcam():
 # view). A camera chosen by a name ("phone") is locked to the device found first: a reconnect never falls back to
 # another camera.
 CAM_SLOTS = 3
-CAM_STALL_S = 1.0       # no new frame this long -> respawn
-CAM_FROZEN_S = 1.0      # identical pictures this long -> respawn (live sensor noise differs every frame)
-CAM_OPEN_S = 6.0        # a child that delivers no moving picture this long after its start -> respawn
+CAM_STALL_S = 1.0       # no new frame this long -> camera reported down (robots already stop: eye FROZEN_S)
+CAM_FROZEN_S = 1.0      # identical pictures this long -> reported down (live sensor noise differs every frame)
+CAM_KILL_S = 8.0        # a live session down this long -> kill and respawn. Dec 1 night: an iPhone pause (phone
+                        # handled) froze the feed ~1 s; killing the session at once made a slow Continuity reopen
+                        # (> 6 s, twice) = 38 s without camera. A paused session resumes by itself; only a real
+                        # hang (Nov 27: 27 s of identical pictures) needs the respawn.
+CAM_OPEN_S = 15.0       # a child that delivers no moving picture this long after its start -> respawn (a
+                        # Continuity reopen after a disconnect took > 6 s, Dec 1 night)
 CAM_BACKOFF_S = (0.0, 0.5, 1.0, 2.0, 3.0)   # wait before attempt n after a failure (last value repeats)
 _HI_SEQ, _HI_OWNER, _HI_W, _HI_H = 0, 1, 2, 3        # int64 header: frames published, owner generation, camera size
 _HF_FRAME, _HF_CHANGED, _HF_SLOT0 = 0, 1, 2          # float64 header: monotonic t of the last frame / last change
@@ -775,6 +780,7 @@ class LiveSource:
         self._live = False                  # the current child delivers a moving picture
         self._seq_spawn = self._seq_seen = 0
         self._t_spawn = self._next_spawn = self._told = 0.0
+        self._t_soft: float | None = None   # a live session went quiet at this time (kept until CAM_KILL_S)
         self._closed = False
         self._stderr: collections.deque = collections.deque(maxlen=5)
         atexit.register(self.close)
@@ -836,7 +842,7 @@ class LiveSource:
             elif st == "streaming":
                 self._live = True
                 self.device, self.camera_size = msg.get("device"), msg.get("size")
-                was_down, self.state, self.fails = self.t_down, "ok", 0
+                was_down, self.fails = self.t_down, 0
                 size = "x".join(map(str, self.camera_size or []))
                 scaled = f", scaled to {self.width}x{self.height}" if msg.get("scaled") else ""
                 if self.by_name and self.lock_name is None:
@@ -851,6 +857,7 @@ class LiveSource:
                     if looks_like_phone(self.device):
                         threading.Thread(target=self._wired_check, daemon=True).start()
                 self._say(self.message)
+                self.state = "ok"   # last: whoever waits on "ok" also sees the message
             elif st in ("absent", "open_failed", "wrong_size"):
                 self._why = msg.get("why", st)
             elif st == "opening" and self.state != "ok":
@@ -906,8 +913,37 @@ class LiveSource:
                 self._told = now
                 self._say(self.message)
 
+    def _pause(self, why: str) -> None:
+        """A live session stopped delivering moving pictures: report the camera down, keep the session (it
+        usually resumes by itself; the eye already stopped the robots)."""
+        with self._mu:
+            if self.state != "ok":
+                return
+            now = time.monotonic()
+            self.t_down, self.reason, self._told, self._down_why = now, why, now, why
+            self.state = "reconnecting"
+            self._message = f"waiting for camera {self.source!r}: {why}"
+            self._say(f"camera lost ({why}): waiting for the same session (restart after {CAM_KILL_S:.0f} s)")
+
+    def _resume(self) -> None:
+        with self._mu:
+            if self.t_down is None:
+                return
+            self.last_down_s = time.monotonic() - self.t_down
+            self.reconnects += 1
+            self.t_down, self.state, self.fails = None, "ok", 0
+            sw, sh = int(self._hi[_HI_W]), int(self._hi[_HI_H])   # the size it delivers now (may have changed)
+            if sw and sh:
+                self.camera_size = [sw, sh]
+            size = "x".join(map(str, self.camera_size or []))
+            scaled = f", scaled to {self.width}x{self.height}" if self.camera_size and \
+                self.camera_size != [self.width, self.height] else ""
+            self._message = f"camera back after {self.last_down_s:.1f} s: {self.device} {size}{scaled} (same session)"
+            self._say(self.message)
+
     def _end(self, proc, why: str) -> None:
         """Kill a child (if still running) and free the camera; never blocks for long."""
+        self._t_soft = None   # a pause belongs to the session that ends here
         if proc.poll() is None:
             proc.terminate()
             try:
@@ -935,9 +971,19 @@ class LiveSource:
                     self._end(p, why)
                 else:
                     why = self._stall(now)
-                    if why:
+                    if why and self._live and (self._t_soft is None or now - self._t_soft <= CAM_KILL_S):
+                        if self._t_soft is None:   # a live session went quiet: report it, keep the session
+                            self._t_soft = now
+                            self._pause(why)
+                    elif why:
+                        if self._t_soft is not None:
+                            why = f"{why} (down {now - self._t_soft:.0f} s: restarting the capture)"
+                        self._t_soft = None
                         self._hi[_HI_OWNER] = -1   # retire it at once (its watchdog exits) ...
                         self._end(p, why)          # ... and make sure it is gone
+                    elif self._t_soft is not None and self._live:   # the same session moves again
+                        self._t_soft = None
+                        self._resume()
             if self.proc is None and not self._closed and self.state != "refused" and now >= self._next_spawn:
                 try:
                     self._spawn()
