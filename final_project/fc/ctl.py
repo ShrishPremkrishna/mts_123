@@ -262,6 +262,8 @@ def autoplay_line(t: dict) -> str:
 def robot_line(rid: str, m: dict) -> str:
     return (f"{rid}: seen {num(m.get('seen_frac'))} path {num(m.get('path_m'))}m stale {num(m.get('stale_stops'))}"
             f" rev {num(m.get('wz_reversals'))}/{num(m.get('fast_reversals'))}fast spin {num(m.get('spin_frac'))}"
+            f" vx_rev {num(m.get('vx_rev_per_min'))}/min useless {pct(m.get('vx_rev_useless'))}"
+            f" tilt>20 {pct(m.get('tilt20_frac'))} max {num(m.get('tilt_max_deg'))}"
             f" imu {m.get('imu_worst') or '-'} loss {pct(m.get('loss'))} rtt95 {num(m.get('rtt_p95_ms'), 1)}ms"
             f" final {pose_str(m.get('final'))}")
 

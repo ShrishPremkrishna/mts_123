@@ -6,6 +6,7 @@ Stdlib only.
 from __future__ import annotations
 
 import json
+import math
 import queue
 import threading
 import time
@@ -98,6 +99,17 @@ def list_runs(root: Path = RUNS, limit: int = 30) -> list[dict]:
 
 
 LEVELS = ("ok", "warn", "bad")
+# Forward/back chatter. A vx reversal = |vx| >= VX_MIN one way, then >= VX_MIN the other way within VX_GAP_S
+# (a pass through zero, not a stop-then-go: the camera + walker loop is ~0.3-0.6 s, so a longer pause is a
+# deliberate stop). VX_MIN is the spin_frac cut: below it the walker barely steps. "Useless" = the command
+# flipped back before the camera saw the robot's forward speed (pose change along its heading over >= FWD_DT_S)
+# reach FWD_MIN the new way: the robot never followed.
+VX_MIN, VX_GAP_S, FWD_MIN, FWD_DT_S = 0.05, 0.5, 0.03, 0.15
+TILT_DEG, TILT_ACK_AGE_S = 20.0, 0.5   # tilt from the bridge ack (imu.tilt_deg), only while the ack is fresh
+
+
+def _num(v) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
 
 
 class Metrics:
@@ -105,19 +117,27 @@ class Metrics:
 
     Per robot: seen fraction, path length (overhead camera), stale stops, wz reversals and fast
     ones (< 1 s after the previous), spin fraction (|wz| > 0.8 with |vx| < 0.05), worst IMU
-    level, packets sent/acked, loss, RTT p95, final pose. Plus run time and loop overruns."""
+    level, packets sent/acked, loss, RTT p95, final pose. Plus run time and loop overruns.
+    Moving time (commanded |vx| or |vy| >= VX_MIN or |wz| >= 0.1): vx reversals per moving minute
+    and the share the robot never followed (see VX_MIN); share of it with ack tilt > TILT_DEG; max tilt."""
 
     def __init__(self, robots: list[str], t0: float, overruns0: int = 0, link0: dict | None = None):
         self.t0, self.overruns0 = t0, overruns0
         link0 = link0 or {}
         self.r = {rid: {"ticks": 0, "seen": 0, "path": 0.0, "last": None, "stale": 0, "was_stale": False,
                         "rev": 0, "fast_rev": 0, "sign": 0, "rev_t": None, "spin": 0, "imu": None, "rtts": [],
-                        "sent0": (link0.get(rid) or {}).get("sent", 0), "acks0": (link0.get(rid) or {}).get("acks", 0)}
+                        "sent0": (link0.get(rid) or {}).get("sent", 0), "acks0": (link0.get(rid) or {}).get("acks", 0),
+                        "trail": [], "fwd": None, "move_s": 0.0, "vsign": 0, "vt": None, "vrev": 0, "pend": None,
+                        "judged": 0, "useless": 0, "tilt_s": 0.0, "tilt_hi_s": 0.0, "tilt_max": None}
                   for rid in robots}
+        self.t_prev = None
 
     def tick(self, now: float, world, cmds: dict, stale_s: float, link: dict | None = None, acks=None) -> None:
+        dt = 0.0 if self.t_prev is None else min(max(now - self.t_prev, 0.0), 0.2)   # a stalled loop is not motion
+        self.t_prev = now
         for rid, m in self.r.items():
             m["ticks"] += 1
+            fwd = None
             obs = world.robots.get(rid) if world is not None else None
             if obs is not None and now - obs.t <= stale_s:
                 m["seen"] += 1
@@ -129,7 +149,10 @@ class Metrics:
                         d = ((p[1] - last[1]) ** 2 + (p[2] - last[2]) ** 2) ** 0.5
                         if d < 0.5:   # bigger jumps are tag swaps / sim resets, not travel
                             m["path"] += d
+                        else:
+                            m["trail"].clear()
                     m["last"] = p
+                    fwd = self._forward(m["trail"], p)
             c = cmds.get(rid)
             if c is not None:
                 vx, _vy, wz, tag = c
@@ -145,6 +168,16 @@ class Metrics:
                         m["rev_t"] = now
                     m["sign"] = s
                 m["spin"] += abs(wz) > 0.8 and abs(vx) < 0.05
+                moving = abs(vx) >= VX_MIN or abs(_vy) >= VX_MIN or abs(wz) >= 0.1
+                m["move_s"] += dt * moving
+                self._vx_reversal(m, now, vx, fwd)
+                imu = ((link or {}).get(rid) or {}).get("imu") or {}
+                tilt, age = imu.get("tilt_deg"), ((link or {}).get(rid) or {}).get("ack_age")
+                if _num(tilt) and not (_num(age) and age > TILT_ACK_AGE_S):
+                    m["tilt_max"] = tilt if m["tilt_max"] is None else max(m["tilt_max"], tilt)
+                    if moving:
+                        m["tilt_s"] += dt
+                        m["tilt_hi_s"] += dt * (tilt > TILT_DEG)
             lvl = (((link or {}).get(rid) or {}).get("imu") or {}).get("level")
             if lvl in LEVELS and (m["imu"] is None or LEVELS.index(lvl) > LEVELS.index(m["imu"])):
                 m["imu"] = lvl
@@ -152,6 +185,36 @@ class Metrics:
             m = self.r.get(a.get("r"))
             if m is not None and isinstance(a.get("rtt"), (int, float)):
                 m["rtts"].append(a["rtt"])
+
+    @staticmethod
+    def _forward(trail: list, p: tuple) -> float | None:
+        """Camera forward speed (m/s along the heading) from this pose and one >= FWD_DT_S older (<= 0.5 s)."""
+        trail.append(p)
+        while len(trail) > 2 and p[0] - trail[1][0] >= FWD_DT_S:
+            trail.pop(0)
+        t0, x0, y0, _ = trail[0]
+        if not FWD_DT_S <= p[0] - t0 <= 0.5:
+            return None
+        return ((p[1] - x0) * math.cos(p[3]) + (p[2] - y0) * math.sin(p[3])) / (p[0] - t0)
+
+    @staticmethod
+    def _vx_reversal(m: dict, now: float, vx: float, fwd: float | None) -> None:
+        pend = m["pend"]
+        if pend is not None and fwd is not None:   # a camera sample since the last reversal: it can be judged
+            pend[1] = True
+            pend[2] = pend[2] or fwd * pend[0] >= FWD_MIN
+        if abs(vx) < VX_MIN:
+            return
+        s = 1 if vx > 0 else -1
+        if m["vsign"] and s != m["vsign"] and now - m["vt"] <= VX_GAP_S:
+            m["vrev"] += 1
+            if pend is not None and pend[1]:
+                m["judged"] += 1
+                m["useless"] += not pend[2]
+            m["pend"] = [s, False, False]   # [new sign, judged, followed]
+        elif m["vsign"] and s != m["vsign"]:
+            m["pend"] = None                # stop-then-go: not chatter, nothing pending
+        m["vsign"], m["vt"] = s, now
 
     def summary(self, now: float, overruns: int = 0, link: dict | None = None) -> dict:
         el = max(now - self.t0, 1e-6)
@@ -169,5 +232,10 @@ class Metrics:
                 "imu_worst": m["imu"], "sent": sent, "acked": acked,
                 "loss": round(1 - acked / sent, 3) if sent else None,
                 "rtt_p95_ms": rtts[min(len(rtts) - 1, int(0.95 * len(rtts)))] if rtts else None,
-                "final": [round(v, 3) for v in m["last"][1:]] if m["last"] else None}
+                "final": [round(v, 3) for v in m["last"][1:]] if m["last"] else None,
+                "moving_s": round(m["move_s"], 1), "vx_reversals": m["vrev"],
+                "vx_rev_per_min": round(m["vrev"] * 60 / m["move_s"], 1) if m["move_s"] > 0 else None,
+                "vx_rev_useless": round(m["useless"] / m["judged"], 2) if m["judged"] else None,
+                "tilt20_frac": round(m["tilt_hi_s"] / m["tilt_s"], 3) if m["tilt_s"] > 0 else None,
+                "tilt_max_deg": round(m["tilt_max"], 1) if m["tilt_max"] is not None else None}
         return out
