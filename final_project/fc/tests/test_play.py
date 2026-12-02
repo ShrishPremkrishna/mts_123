@@ -8,7 +8,9 @@ from pathlib import Path
 from fc.core import Ball, Cmd, RobotCfg, World, load_field
 from fc.play import FLOW_DEFAULTS, MatchFlow, Ticker, action_label, banners, health
 
-F = load_field()
+TEST_FIELD = Path(__file__).parent / "data" / "field.json"   # test geometry, never the site's config/field.json
+
+F = load_field(TEST_FIELD)
 BLUE = RobotCfg("blue", "blue", 10, "mts", "stock")
 RED = RobotCfg("red", "red", 11, "", "stock")
 P = {**FLOW_DEFAULTS, "match_s": 10.0, "countdown_s": 1.0, "goal_pause_s": 2.0, "ball_settle_s": 1.0}

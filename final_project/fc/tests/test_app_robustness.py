@@ -4,6 +4,7 @@ re-resolve, Space pauses a match."""
 import json
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -11,6 +12,8 @@ import fc.app as fcapp
 from fc.app import App, default_robot_ids, restart_argv, start_preset
 from fc.core import Ball, Pose, RobotCfg, RobotObs, World, load_field
 from fc.play import MatchFlow
+
+TEST_FIELD = Path(__file__).parent / "data" / "field.json"   # test geometry, never the site's config/field.json
 
 
 def wait(cond, timeout):
@@ -97,7 +100,7 @@ def _world(now, ball=(0.0, 0.0), robots=None):
 
 
 def test_kickoff_counts_out_of_play_robots_as_in_position():
-    f = load_field()
+    f = load_field(TEST_FIELD)
     cfg = [RobotCfg("blue", "blue", 10, "", "stock"), RobotCfg("red", "red", 11, "", "stock")]
     p = {"match_s": 300}
     for out, want in (({}, "kickoff"), ({"red": "estopped"}, "countdown")):
@@ -316,7 +319,7 @@ def test_start_preset_defaults_to_play():
 
 # ---- 10: a human's goal is a plain goal pause -------------------------------------------------------
 def test_goal_by_a_team_without_a_playing_robot_does_not_celebrate():
-    f = load_field()
+    f = load_field(TEST_FIELD)
     p = {"match_s": 300, "celebrate_style": "spin"}
     for scorer, want in (("red", "goal"), ("blue", "celebrate")):
         flow = MatchFlow([RobotCfg("blue", "blue", 10, "", "stock")], f, 0.0, kickoff=False)

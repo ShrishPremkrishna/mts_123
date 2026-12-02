@@ -8,11 +8,14 @@ import math
 import random
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
 from fc.ballvel import BallVelocity, fit_decel
 from fc.core import RobotCfg, load_field, wrap
+
+TEST_FIELD = Path(__file__).parent / "data" / "field.json"   # test geometry, never the site's config/field.json
 
 HAVE_CV2 = importlib.util.find_spec("cv2") is not None
 needs_cv2 = pytest.mark.skipif(not HAVE_CV2, reason="needs OpenCV (.venv-fc)")
@@ -24,7 +27,7 @@ RED = RobotCfg("red", "red", 11, "", "stock")   # configured, not on the field
 
 
 def run_eye(seconds: float):
-    field = load_field()
+    field = load_field(TEST_FIELD)
     eye = Eye(field, [BLUE, RED], {}, source="synthetic")
     src = {}
 
@@ -72,7 +75,7 @@ def test_crop_search_outlives_a_short_tag_gap():
     import numpy as np
     from fc import eye as eye_mod
 
-    eye = Eye(load_field(), [BLUE], {}, source="synthetic")
+    eye = Eye(load_field(TEST_FIELD), [BLUE], {}, source="synthetic")
     eye.perc = type("P", (), {"calibration_valid": True})()
     eye._robot_tags, eye._px, eye._roi_det = {BLUE.tag}, 1.0, (None, None)
     looked = []
@@ -166,7 +169,7 @@ def test_frozen_picture_marks_camera_paused():
     not processed (observation times stop advancing) and > 0.5 s of them is CAMERA PAUSED."""
     import numpy as np
     from fc import eye as eye_mod
-    eye = Eye(load_field(), [BLUE], {}, source="synthetic")
+    eye = Eye(load_field(TEST_FIELD), [BLUE], {}, source="synthetic")
     eye.src = object()
     rng = np.random.default_rng(0)
     a = rng.integers(0, 255, (1080, 1920, 3), dtype=np.uint8)
@@ -185,7 +188,7 @@ def test_eye_stops_refreshing_a_frozen_feed():
     World stops refreshing. Synchronised on events, not wall-clock: the freeze starts once the robot
     is tracked, and "stops refreshing" is checked over a count of frozen frames the eye consumed
     (status()["paused"] alone can also flag a merely slow frame on a loaded machine)."""
-    field = load_field()
+    field = load_field(TEST_FIELD)
     eye = Eye(field, [BLUE], {}, source="synthetic")
     freeze, frozen_reads = threading.Event(), [0]
 
@@ -236,7 +239,7 @@ def test_synthetic_ignores_a_floor_ball_colour(tmp_path):
     from fc import ballcal
     path = tmp_path / "ball_color.json"
     ballcal.save(path, [{"lo": [150, 145, 198], "hi": [162, 255, 255]}], how="auto", u=1.0, v=1.0, k=3.0, saved="x")
-    eye = Eye(load_field(), [BLUE], {}, source="synthetic", ball_color_path=path)
+    eye = Eye(load_field(TEST_FIELD), [BLUE], {}, source="synthetic", ball_color_path=path)
     assert eye.ball_color_source.startswith("fieldcam default")
     assert eye.cfg["ball"]["colors"] != ballcal.load(path)
 
@@ -404,7 +407,7 @@ def test_blob_fix_when_the_tag_blurs_lands_where_the_tag_would():
     """Tag decoded once (heading reset, board offset learned), then the robot moves 6 cm with the tag
     unreadable: the board gives a fresh 'blob' observation at the right place; heading carried."""
     import numpy as np
-    eye = Eye(load_field(), [BLUE], {"eye_board_m": 0.08}, source="synthetic")
+    eye = Eye(load_field(TEST_FIELD), [BLUE], {"eye_board_m": 0.08}, source="synthetic")
     eye.perc = type("P", (), {"cam": _FlatCam(), "calibration_valid": True})()
     eye.robot_colors = {"blue": BLUE_HSV}
     mount = {"tag_height": 0.267, "tag_offset_x": -0.02, "yaw_offset": 0.0, "floor_size": 0.15}
@@ -434,7 +437,7 @@ def test_robot_colors_file_roundtrip_and_synthetic_ignores_it(tmp_path):
     save_robot_colors(path, "blue", BLUE_HSV, how="test")
     save_robot_colors(path, "red", [{"lo": [5, 100, 100], "hi": [15, 255, 255]}])
     assert load_robot_colors(path)["blue"] == BLUE_HSV and set(load_robot_colors(path)) == {"blue", "red"}
-    assert Eye(load_field(), [BLUE], {}, source="synthetic", robot_colors_path=path).robot_colors == {}
+    assert Eye(load_field(TEST_FIELD), [BLUE], {}, source="synthetic", robot_colors_path=path).robot_colors == {}
 
 
 def test_world_json_marks_blob_fixes_and_ctl_has_robotcal():
@@ -455,7 +458,7 @@ def test_view_jpeg_shared_between_viewers(monkeypatch):
     """Two camera views polling /view.jpg share one encode per VIEW_MIN_S; a new frame after that is re-encoded."""
     import numpy as np
     import fc.eye as E
-    eye = Eye(load_field(), [BLUE], {}, source="synthetic")
+    eye = Eye(load_field(TEST_FIELD), [BLUE], {}, source="synthetic")
     calls, clock = [], [100.0]
     real = eye.cv2.imencode
     monkeypatch.setattr(E.time, "monotonic", lambda: clock[0])

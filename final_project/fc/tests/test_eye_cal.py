@@ -9,10 +9,13 @@ import importlib.util
 import json
 import math
 import types
+from pathlib import Path
 
 import pytest
 
 from fc.core import RobotCfg, load_field
+
+TEST_FIELD = Path(__file__).parent / "data" / "field.json"   # test geometry, never the site's config/field.json
 
 HAVE_CV2 = importlib.util.find_spec("cv2") is not None
 pytestmark = pytest.mark.skipif(not HAVE_CV2, reason="needs OpenCV (.venv-fc)")
@@ -59,7 +62,7 @@ def _observe(cam, poses, size=0.15, ids=None, shift=None):
 
 def _eye(tmp_path, name="eye_cal.json"):
     """An Eye with a stand-in source (no camera, no renderer): perception set up, nothing running."""
-    e = Eye(load_field(), [BLUE], {}, source="synthetic", cal_path=tmp_path / name)
+    e = Eye(load_field(TEST_FIELD), [BLUE], {}, source="synthetic", cal_path=tmp_path / name)
     e._open_source = lambda: types.SimpleNamespace(width=W, height=H, latency=False, close=lambda: None)
     e._setup()
     return e
@@ -182,7 +185,7 @@ def _rendered_eye(tmp_path, field, cal_path):
 
 def test_restart_with_eye_cal_gives_poses_at_once_without_tags(tmp_path):
     from fieldcam.detect import TagDetector
-    field, path = load_field(), tmp_path / "eye_cal.json"
+    field, path = load_field(TEST_FIELD), tmp_path / "eye_cal.json"
     a = _rendered_eye(tmp_path, field, path)
     frame, _ = a.src.read()
     ok, why = a._fit(frame, "full fit")
@@ -207,7 +210,7 @@ def test_restart_with_eye_cal_gives_poses_at_once_without_tags(tmp_path):
 def test_no_calibration_reports_the_real_reason(tmp_path):
     """The warm-up of Nov 27 said 'floor_reference_drift' while the real reason was a hidden corner tag."""
     from fieldcam.detect import TagDetector
-    e = _rendered_eye(tmp_path, load_field(), None)
+    e = _rendered_eye(tmp_path, load_field(TEST_FIELD), None)
     frame, t = e.src.read()
     _blank(frame, TagDetector().detect(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY))[1])
     assert e.process(frame, t) is None
@@ -215,9 +218,9 @@ def test_no_calibration_reports_the_real_reason(tmp_path):
 
 
 def test_site_calibration_is_only_for_the_live_camera(tmp_path):
-    assert Eye(load_field(), [BLUE], {}, source="synthetic").cal_path is None
-    assert Eye(load_field(), [BLUE], {}, source="phone").cal_path == eye_mod.EYE_CAL_PATH
-    assert Eye(load_field(), [BLUE], {}, source="synthetic", cal_path=tmp_path / "x.json").cal_path == tmp_path / "x.json"
+    assert Eye(load_field(TEST_FIELD), [BLUE], {}, source="synthetic").cal_path is None
+    assert Eye(load_field(TEST_FIELD), [BLUE], {}, source="phone").cal_path == eye_mod.EYE_CAL_PATH
+    assert Eye(load_field(TEST_FIELD), [BLUE], {}, source="synthetic", cal_path=tmp_path / "x.json").cal_path == tmp_path / "x.json"
 
 
 def test_eye_cal_scales_to_another_picture_size_and_rejects_a_mismatch(tmp_path):
@@ -244,7 +247,7 @@ TAG_H, CAM_H = 0.30, 2.5
 
 def _raised_setup(tmp_path, params):
     """Camera 2.5 m up (95 deg lens), corner tags raised; an Eye whose params dict the test edits live."""
-    e = Eye(load_field(), [BLUE], params, source="synthetic", cal_path=tmp_path / "eye_cal.json")
+    e = Eye(load_field(TEST_FIELD), [BLUE], params, source="synthetic", cal_path=tmp_path / "eye_cal.json")
     e._open_source = lambda: types.SimpleNamespace(width=W, height=H, latency=False, close=lambda: None)
     e._setup()
     cam = _camera(hfov=95.0, centre=(0.02, -0.05, CAM_H), tilt_deg=(-1.0, 0.5, 0.0))
@@ -338,7 +341,7 @@ def test_uneven_tag_heights_fit_and_pose_re_solve(tmp_path):
 # ---- fit to the measured field (Dec 1: the free survey layout leaves the lens angle / camera height open) ------
 def _dec1_setup(tmp_path, params):
     """The Dec 1 rig: 103 deg lens 2.44 m up, tilted 24.5 deg, corner tags 0.311 m up, detected with ~1 px noise."""
-    e = Eye(load_field(), [BLUE], dict({"eye_field_tag_height": 0.311}, **params), source="synthetic",
+    e = Eye(load_field(TEST_FIELD), [BLUE], dict({"eye_field_tag_height": 0.311}, **params), source="synthetic",
             cal_path=tmp_path / "eye_cal.json")
     e._open_source = lambda: types.SimpleNamespace(width=W, height=H, latency=False, close=lambda: None)
     e._setup()
