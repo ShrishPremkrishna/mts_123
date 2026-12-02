@@ -358,3 +358,62 @@ def test_zeroed_when_the_bridge_ttl_must_have_run_out_or_it_holds(key_file):
         assert not link.status()["blue"]["zeroed"]
     finally:
         link.close()
+
+
+def test_coast_scale_models_the_bridge():
+    from fc.link import coast_scale
+    assert coast_scale(None, 0.25, 0.4) is None and coast_scale(0.5, 0.25, 0.0) is None   # no coast to model
+    assert coast_scale(0.2, 0.25, 0.4) is None                                          # command still fresh
+    assert coast_scale(0.25, 0.25, 0.4) == pytest.approx(1.0)
+    assert coast_scale(0.35, 0.25, 0.4) == pytest.approx(0.75)
+    assert coast_scale(0.31, 0.25, 0.4, one_way_s=0.04) == pytest.approx(0.75)          # bridge clock = ack + trip back
+    assert coast_scale(0.7, 0.25, 0.4) == 0.0
+    # the same profile as the bridge itself
+    core = db.BridgeCore(KEY, "blue", coast_s=0.4)
+    core.on_packet(db.sign(KEY, {"v": 2, "robot": "blue", "sid": "s", "seq": 1, "t": 1.0, "vx": 0.4, "vy": 0.0,
+                                 "wz": 0.8, "ttl": 0.25}), 0.0)
+    core.tick(0.1)
+    for age in (0.27, 0.33, 0.5, 0.6):
+        assert core.tick(age)[0] == pytest.approx(0.4 * coast_scale(age, 0.25, 0.4)), age
+
+
+def test_link_status_coasts_the_acked_command_then_zeroed(key_file):
+    """The bridge (coast_s in its ack stats) coasts its last received command: status "expect" = that command x the
+    modelled share, "zeroed" only after ttl + coast_s + margin. A hold or a latch is zero at once. A bridge that
+    reports no coast_s steps to zero at the ttl: no coast modelled, zeroed after ttl + margin as before."""
+    from fc.link import ZERO_MARGIN_S, CONNECTED_AGE_S
+    link = Link([RobotCfg("blue", "blue", 10, "127.0.0.1", "stock")], {"ttl_s": 0.25}, port=9, resolve=lambda h: h,
+                key_file=key_file)
+    try:
+        assert _wait(lambda: link.status()["blue"]["addr"] == "127.0.0.1")
+        core = db.BridgeCore(KEY, "blue")
+        core.sid = link.sid
+        link.send({"blue": Cmd(0.4, 0.1, -0.8)})                                   # seq 1: what the bridge got
+        link.send({"blue": Cmd(0.5, 0.0, 0.0)})                                    # seq 2: lost in the gap
+        st = link._st["blue"]
+        assert link.handle_ack(core.make_ack(1, "stock", None, core.snapshot(0.0)), "127.0.0.1", time.monotonic())
+        assert st["acked_cmd"] == [0.4, 0.1, -0.8] and st["bridge"]["coast_s"] == db.COAST_S
+        st["rtt_ms"] = 0.0
+        limit = 0.25 + db.COAST_S + ZERO_MARGIN_S
+        assert limit < CONNECTED_AGE_S
+        for age, coast, zeroed in ((0.1, None, False), (0.35, 0.75, False), (0.55, 0.25, False),
+                                   (0.7, 0.0, False), (limit + 0.05, None, True)):
+            st["last_ack_t"] = time.monotonic() - age
+            s = link.status()["blue"]
+            assert s["zeroed"] == zeroed and s["connected"], age
+            if coast is None:
+                assert s["coast"] is None and s["expect"] is None, age
+            else:
+                assert s["coast"] == pytest.approx(coast, abs=0.01), age
+                assert s["expect"] == pytest.approx([0.4 * coast, 0.1 * coast, -0.8 * coast], abs=0.01), age
+        st["last_ack_t"] = time.monotonic() - 0.35
+        st["extra"] = {"hold": "imu_stall"}                                        # a hold: zero now, no coast
+        assert link.status()["blue"]["zeroed"] and link.status()["blue"]["coast"] is None
+        st["extra"], st["estopped"] = {"hold": None}, True                        # latched: zero now
+        assert link.status()["blue"]["zeroed"] and link.status()["blue"]["coast"] is None
+        st["estopped"], st["bridge"] = False, {}                                  # older bridge: no coast_s
+        assert not link.status()["blue"]["zeroed"] and link.status()["blue"]["coast"] is None
+        st["last_ack_t"] = time.monotonic() - (0.25 + ZERO_MARGIN_S + 0.05)
+        assert link.status()["blue"]["zeroed"]
+    finally:
+        link.close()

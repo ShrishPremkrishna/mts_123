@@ -18,15 +18,17 @@ import time
 from collections import deque
 
 from .core import CONFIG, Cmd, RobotCfg
-from .robot.drive_bridge import VERSION, KeyFileError, load_key, sign, verify
+from .robot.drive_bridge import MAX_COAST_S, VERSION, KeyFileError, load_key, sign, verify
 
 PORT = 9870
 CEIL = {"vx": 1.5, "vy": 0.3, "wz": 2.0}  # never exceeded, whatever params say (vx 1.5 = top walker speed cap)
 TTL_RANGE = (0.05, 0.5)   # drive_bridge MAX_TTL is 0.5 s (mux timeout)
 CONNECTED_AGE_S = 1.0                     # ack younger than this counts as connected
-# An ack older than the packet ttl + ZERO_MARGIN_S: the bridge's ttl ran out, so it publishes zero and the walker
-# stops (status "zeroed"; App._link_watch then ramps the next command from zero instead of stepping back to speed).
-# The margin covers the ack's trip back and its jitter; a walker zeroed for < 0.1 s has barely slowed.
+# Past the packet ttl without packets the bridge coasts: its last command scaled linearly to zero over its coast_s
+# (drive_bridge --coast-s, reported in every ack's bridge stats; a bridge that does not report it steps to zero).
+# Status "coast"/"expect" model that (App._link_watch puts the ramp memory there, so packets that come back mid-coast
+# continue from the coasting speed). An ack older than ttl + coast_s + ZERO_MARGIN_S: the walker is at zero (status
+# "zeroed"; the next command ramps from zero). The margin covers the ack's trip back and its jitter.
 ZERO_MARGIN_S = 0.1
 KEY_FILE = CONFIG / "link.key"
 TAILSCALE_NET = ipaddress.ip_network("100.64.0.0/10")   # CGNAT range Tailscale uses
@@ -85,6 +87,25 @@ def packet_ttl(params: dict) -> float:
     return max(TTL_RANGE[0], min(TTL_RANGE[1], _num(params.get("ttl_s", 0.25)) or 0.25))
 
 
+def bridge_coast_s(bridge) -> float:
+    """The coast the running bridge reports (ack bridge stats "coast_s"); 0 when it reports none (an older
+    bridge steps to zero at the ttl)."""
+    v = bridge.get("coast_s") if isinstance(bridge, dict) else None
+    return max(0.0, min(MAX_COAST_S, _num(v)))
+
+
+def coast_scale(age: float | None, ttl: float, coast_s: float, one_way_s: float = 0.0) -> float | None:
+    """Share of the last received command the bridge is publishing, modelled from the ack age: None while its
+    command is fresh (or no coast to model), else 1 -> 0 linearly over coast_s after the ttl ran out. The bridge
+    times its ttl from the packet's arrival = the ack's receipt minus its trip back (one_way_s ~ rtt/2)."""
+    if age is None or coast_s <= 0.0:
+        return None
+    since = age + one_way_s - ttl
+    if since < 0.0:
+        return None
+    return max(0.0, 1.0 - since / coast_s)
+
+
 def packet(key: bytes, robot: str, sid: str, seq: int, cmd: Cmd, params: dict, t: float | None = None,
            estop: bool = False) -> bytes:
     """Signed datagram. `t` is laptop wall-clock time: the Pi only compares it with earlier
@@ -124,8 +145,9 @@ class Link:
                            "seq": 0, "sent": 0, "acks": 0, "last_ack_t": None, "rtt_ms": None, "last_ack_seq": 0,
                            "bad_acks": 0, "bad_ack_t": None, "estop_sent": 0, "estopped": None,
                            "imu": None, "profile": None, "bridge_ok": None, "bridge": None, "last_cmd": [0.0, 0.0, 0.0],
+                           "acked_cmd": [0.0, 0.0, 0.0],   # the command of the newest acked packet: what the bridge has
                            "gz": deque(maxlen=GYRO_KEEP), "gz_n": -1} for r in robots}
-        self._sent_t: dict[str, dict[int, list]] = {r.id: {} for r in robots}   # seq -> [t_sent, acked]
+        self._sent_t: dict[str, dict[int, list]] = {r.id: {} for r in robots}   # seq -> [t_sent, acked, cmd]
         self._by_addr: dict[str, str] = {}
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.bind(("0.0.0.0", 0))
@@ -190,20 +212,21 @@ class Link:
                 if st["host"]:
                     self._retry_resolve(rid, now)
                 continue
+            stop = rid in estop
+            vals = [0.0, 0.0, 0.0] if stop else list(clamp_cmd(cmd, self.params))
             with self._lock:
                 st["seq"] += 1
                 seq = st["seq"]
                 sent = self._sent_t[rid]
-                sent[seq] = [now, False]
+                sent[seq] = [now, False, vals]
                 if len(sent) > 256:
                     for k in sorted(sent)[:-128]:
                         del sent[k]
-            stop = rid in estop
             data = packet(self.key, rid, self.sid, seq, cmd, self.params, wall, estop=stop)
             try:
                 self.sock.sendto(data, (st["addr"], self.port))
                 st["sent"] += 1
-                st["last_cmd"] = [0.0, 0.0, 0.0] if stop else list(clamp_cmd(cmd, self.params))
+                st["last_cmd"] = vals
                 if stop:
                     st["estop_sent"] += 1
             except OSError as e:
@@ -264,6 +287,8 @@ class Link:
             if rec is not None:
                 rec[1] = True
                 st["rtt_ms"] = round((now - rec[0]) * 1000, 1)
+                if len(rec) > 2:
+                    st["acked_cmd"] = rec[2]
                 st["rtts"].append(st["rtt_ms"])
             if isinstance(msg.get("imu"), dict):
                 st["imu"] = msg["imu"]
@@ -318,7 +343,7 @@ class Link:
     def status(self) -> dict[str, dict]:
         now = time.monotonic()
         out = {}
-        zero_age = packet_ttl(self.params) + ZERO_MARGIN_S
+        ttl = packet_ttl(self.params)
         with self._lock:
             for rid, st in self._st.items():
                 age = None if st["last_ack_t"] is None else round(now - st["last_ack_t"], 3)
@@ -329,10 +354,14 @@ class Link:
                 else:
                     auth = "ok"
                 rtts = sorted(st["rtts"])
-                window = [a for t, a in self._sent_t[rid].values() if now - t > LOSS_AFTER_S]
+                window = [rec[1] for rec in self._sent_t[rid].values() if now - rec[0] > LOSS_AFTER_S]
                 bridge = st["bridge"] if isinstance(st["bridge"], dict) else {}
                 extra = st["extra"]
                 hold = extra.get("hold", bridge.get("hold"))
+                coast_s = bridge_coast_s(bridge)
+                # the walker is getting zero, not our command: its ttl + coast ran out, the bridge holds or latched
+                zeroed = age is None or age > ttl + coast_s + ZERO_MARGIN_S or bool(hold) or st["estopped"] is True
+                scale = None if zeroed else coast_scale(age, ttl, coast_s, (st["rtt_ms"] or 0.0) / 2000)
                 out[rid] = {"host": st["host"], "via": st["via"], "addr": st["addr"], "error": st["error"],
                             "tailscale": is_tailscale(st["addr"]),
                             "rtt_p95_ms": rtts[min(len(rtts) - 1, int(0.95 * len(rtts)))] if rtts else None,
@@ -343,8 +372,10 @@ class Link:
                             "estopped": st["estopped"], "estop_sent": st["estop_sent"],
                             "auth": auth, "auth_error": self.key_error, "bad_acks": st["bad_acks"],
                             "connected": age is not None and age < CONNECTED_AGE_S,
-                            # the walker is getting zero, not our command: its ttl ran out or the bridge holds
-                            "zeroed": age is None or age > zero_age or bool(hold),
+                            "zeroed": zeroed,
+                            # coasting (bridge ttl ran out, coast not over): share of acked_cmd it publishes now
+                            "coast": None if scale is None else round(scale, 3),
+                            "expect": None if scale is None else [round(v * scale, 4) for v in st["acked_cmd"]],
                             "ack_age": age, "rtt_ms": st["rtt_ms"], "imu": st["imu"],
                             "profile": st["profile"], "bridge_ok": st["bridge_ok"], "bridge": st["bridge"], "seq": st["seq"], "sent": st["sent"],
                             "acks": st["acks"], "last_cmd": st["last_cmd"],

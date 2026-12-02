@@ -793,6 +793,46 @@ def test_short_link_gap_ramps_from_zero_like_the_robot(tmp_path):
         app.close()
 
 
+class _CoastLink(_AckLink):
+    """A Wi-Fi gap the bridge coasts through: acks stale past the ttl, status "coast"/"expect" (link.coast_scale)."""
+
+    def __init__(self):
+        super().__init__()
+        self.expect = None
+
+    def status(self):
+        out = super().status()
+        if self.expect is not None:
+            for st in out.values():
+                st.update(ack_age=0.4, zeroed=False, coast=0.5, expect=list(self.expect))
+        return out
+
+
+def test_link_gap_mid_coast_ramps_on_from_the_coasting_speed(tmp_path):
+    """The bridge coasts (last command scaled to zero over coast_s) instead of stepping to zero: while the link
+    models a coast the ramp memory follows that speed, so the first command after packets return continues from
+    the coasting speed (no step down to zero, no step back up to the old speed)."""
+    app = App("sim", runs_root=tmp_path / "runs", presets_dir=tmp_path / "presets")
+    link = app.link = _CoastLink()
+    app.link_status = link.status
+    try:
+        with app.lock:
+            assert app._start_test({"test": "push_ball", "robot": "blue"})["ok"]
+        v = _moving(app)
+        coast = (v / 2, 0.0, 0.0)
+        link.expect = coast
+        with app.lock:
+            app._link_watch(link.status(), time.monotonic())
+        assert (app.prev["blue"].vx, app.prev["blue"].vy, app.prev["blue"].wz) == coast
+        assert app.brains["blue"].out.vx == v / 2
+        link.expect = None
+        after = _drive(app, 0.05)
+        assert abs(after[0].vx - v / 2) <= 0.1, (v, after[:3])                 # one ramp step from the coast speed
+        assert app.mode == "push_ball" and "blue" not in app.link_lost
+    finally:
+        app.close()
+
+
 class _CountLink(_AckLink):
     def __init__(self):
         super().__init__()

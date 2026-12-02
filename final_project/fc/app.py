@@ -1102,10 +1102,12 @@ class App:
 
     def _link_watch(self, lstat: dict, now: float) -> None:
         """Link on: a robot without a recent ack is "no link" (hard zero). On the drop and on the return its brain
-        and ramp restart from zero; the return holds zero LINK_BACK_HOLD_S. Shorter gaps: once the robot's bridge
-        must be publishing zero (link status "zeroed": no ack for longer than the packet ttl, or a bridge hold), the
+        and ramp restart from zero; the return holds zero LINK_BACK_HOLD_S. Shorter gaps: while the bridge coasts
+        (link status "coast": its ttl ran out, it scales the last command to zero over its coast_s) the ramp memory
+        follows the modelled speed ("expect"), so packets that come back mid-coast continue from there; once it must
+        be publishing zero (link status "zeroed": no ack for ttl + coast_s + margin, or a bridge hold / latch), the
         ramp memory follows it to zero, so the next command ramps up from standstill instead of stepping back to the
-        old speed (bridge ttl 0.25 s < CONNECTED_AGE_S 1 s). Healthy links: no effect."""
+        old speed (ttl 0.25 + coast 0.4 s < CONNECTED_AGE_S 1 s). Healthy links: no effect."""
         if self.link is None:
             if self.link_lost or self.link_back:
                 self.link_lost.clear()
@@ -1122,6 +1124,8 @@ class App:
                                     else f"no acks {age:.1f} s" if age is not None else "no acks")
                                     + ": ramp restarted from zero", every=10.0)
                 self._restart_from_zero(r.id, "robot_zero", forget=False)
+            elif st.get("coast") is not None and st.get("expect"):
+                self._ramp_from(r.id, Cmd(*st["expect"], "coast"))
             up = bool(st.get("connected"))
             if not up and r.id not in self.link_lost:
                 self.link_lost.add(r.id)
@@ -1147,19 +1151,30 @@ class App:
             self.link_back.pop(rid, None)
         return None
 
-    def _restart_from_zero(self, rid: str, tag: str, forget: bool = True) -> None:
-        """rid is at zero: the app's ramp memory and every brain that may drive it start from zero (forget: the
-        brains also drop their plan and pose history, for a link drop / return)."""
-        self.prev[rid] = Cmd.stop(tag)
+    def _drivers(self, rid: str) -> list:
+        """Every brain that may drive rid."""
         brains = [self.brains.get(rid)]
         if self.auto_brain is not None and rid == (self.test or {}).get("robot"):
             brains.append(self.auto_brain)
-        for b in filter(None, brains):
-            if forget:
+        return [b for b in brains if b is not None]
+
+    def _restart_from_zero(self, rid: str, tag: str, forget: bool = True) -> None:
+        """rid is at zero: the app's ramp memory and every brain that may drive it start from zero (forget: the
+        brains also drop their plan and pose history, for a link drop / return)."""
+        if forget:
+            self.prev[rid] = Cmd.stop(tag)
+            for b in self._drivers(rid):
                 b.reset()
                 b.out = Cmd.stop(tag)
-            else:
-                b.sent(Cmd.stop(tag))   # (also marks the last command as not executed, for its pose prediction)
+        else:
+            self._ramp_from(rid, Cmd.stop(tag))
+
+    def _ramp_from(self, rid: str, cmd: Cmd) -> None:
+        """rid is doing cmd, not what we last sent (a coasting or zeroed bridge): the app's ramp memory and its brains
+        continue from there (brain.sent also corrects its pose prediction)."""
+        self.prev[rid] = cmd
+        for b in self._drivers(rid):
+            b.sent(cmd)
 
     def _hard_stop(self, tag: str, rids: list[str] | None = None) -> None:
         """EMERGENCY zero (_decide): a zero burst now and the ramp memory of these robots (default every active one)
