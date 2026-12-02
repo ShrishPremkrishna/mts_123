@@ -53,6 +53,8 @@ PARAM_FALLBACKS = {
     "test_timeout_s": 45.0,     # push_ball / goalie / goto give up after this
     "match_s": 300.0,           # match length
     "goalie_shot_s": 5.0,       # sim goalie: a new shot this often (no goal by then = saved)
+    "eye_cal_max_px": 3.0,      # field fit accepted below this RMS (px at 1920); a 0.5x ultra-wide phone lens fits ~5 px
+    "eye_pose_max_px": 3.0,     # camera pose re-solve accepted below this RMS (px at 1920)
     "stale_stop_s": 0.5,        # robot observation older than this -> stop that robot (not in drive)
     "teleop_timeout_s": 0.4,    # drive: no key update for this long -> stop
     "step_s": 2.0,              # step: how long the open-loop command is held
@@ -78,7 +80,7 @@ PARAM_FALLBACKS = {
 LIMITS = {
     "loop_hz": (5, 60), "max_vx": (0.0, CEIL["vx"]), "max_vy": (0.0, CEIL["vy"]), "max_wz": (0.0, CEIL["wz"]),
     "accel_vx": (0.05, 5.0), "accel_wz": (0.1, 20.0), "ttl_s": (0.05, 0.5),
-    "test_timeout_s": (1, 1800), "goalie_shot_s": (1, 30), "match_s": (10, 3600), "goto_tol_m": (0.02, 1.0),
+    "test_timeout_s": (1, 1800), "goalie_shot_s": (1, 30), "eye_cal_max_px": (1, 10), "eye_pose_max_px": (1, 10), "match_s": (10, 3600), "goto_tol_m": (0.02, 1.0),
     "stale_stop_s": (0.1, 2.0), "teleop_timeout_s": (0.1, 2.0),
     "step_s": (0.2, 10.0), "step_settle_s": (0.5, 5.0),
     "deadman_vx": (0.03, 0.2), "deadman_drive_s": (0.5, 5.0), "deadman_mute_s": (0.5, 5.0),
