@@ -136,6 +136,45 @@ READOPT_STILL_PX = 1.5  # ...steady = every sighting within this of their mean
 RECENT_S = 0.6         # the monitor judges each floor tag's latest sighting this recent (a scan often decodes
                        # only 1-2 of the edge-of-frame corner tags: Nov 27 recordings)
 REFIT_S = 8.0          # an operator re-fit keeps trying this long (all four corner tags in one frame)
+# Raised floor tags (Dec 1): the corner tags now sit on the fence corners, above the floor. Param
+# eye_field_tag_height (m, default 0 = on the floor) is every floor tag's height; eye_field_tag_height_<id> (only
+# if present in params.json) overrides one tag. Tags lie flat, facing up. The heights are each tag's world z in the
+# fit and the pose re-solve, so z = 0 stays the floor (ball, robot tag heights, field lines) and the field rectangle
+# is the one on the floor under the tags' centres. Taking raised tags as z = 0 put the camera h too low: a floor
+# point at horizontal distance d from the camera nadir read as d (H - h) / H, so the field looked inflated by
+# H / (H - h) against the robots and they walked into the fence. All tags at one height = the planar fit is exact
+# relative to the tags' plane, the camera is then lifted by h (lift_camera); a change of that one height re-lifts
+# the live calibration at once (exact, no re-fit). Uneven heights: the fit iterates on "virtual" pixels (where each
+# tag would show at the mean height) and the pose re-solve refines on the 3D corners; changing them re-fits.
+FIELD_TAG_HEIGHT_KEY = "eye_field_tag_height"
+
+
+def lift_camera(cam, dz: float):
+    """`cam` fitted with tags taken as z = 0 that really lie on a plane dz above the floor, in the floor frame:
+    the same camera with the world shifted down by dz (x_cam = R (X - dz e_z) + t)."""
+    _, np = _fieldcam()
+    from fieldcam.camera_model import CameraModel
+    t = np.asarray(cam.tvec, float).reshape(3, 1) - dz * cam.R[:, 2:3]
+    out = CameraModel(cam.K, cam.dist, np.asarray(cam.rvec, float).reshape(3, 1).copy(), t)
+    out.reproj_err_px = cam.reproj_err_px
+    return out
+
+
+def _uneven(heights) -> bool:
+    hs = list(heights)
+    return bool(hs) and max(hs) - min(hs) > 1e-6
+
+
+def _tag_xyz(poses: dict, ids, size: float, heights: dict):
+    """Corners TL TR BR BL of each tag `ids` at pose (x, y, yaw) and its height: (4 n, 3)."""
+    _, np = _fieldcam()
+    from fieldcam.tagmeasure import tag_corners
+    return np.vstack([np.column_stack([tag_corners(poses[i], size), np.full(4, float(heights[i]))]) for i in ids])
+
+
+def _rms_px(cam, xyz, px) -> float:
+    _, np = _fieldcam()
+    return float(np.sqrt(np.mean(np.sum((cam.project(xyz) - np.asarray(px, float).reshape(-1, 2)) ** 2, axis=1))))
 
 
 @dataclasses.dataclass
@@ -157,6 +196,10 @@ class FieldCal:
     err: float = 0.0
     how: str = ""
     saved: str = ""
+    tag_heights: dict = dataclasses.field(default_factory=dict)   # {id: m} the floor tags' heights used (missing: 0)
+
+    def tag_height(self, i: int) -> float:
+        return float(self.tag_heights.get(i, 0.0))
 
     def camera(self):
         _, np = _fieldcam()
@@ -183,7 +226,8 @@ class FieldCal:
                 "rvec": r(self.rvec), "tvec": r(self.tvec), "fit_err_px": round(float(self.err), 3),
                 "field": {"length": round(self.length, 4), "width": round(self.width, 4)}, "floor_size": self.floor_size,
                 "tags": {str(i): [round(float(v), 5) for v in p] for i, p in sorted(self.tags.items())},
-                "ref_px": {str(i): r(v) for i, v in sorted(self.ref.items())}}
+                "ref_px": {str(i): r(v) for i, v in sorted(self.ref.items())},
+                "tag_heights_m": {str(i): round(float(v), 4) for i, v in sorted(self.tag_heights.items())}}
 
     @staticmethod
     def from_json(d: dict) -> "FieldCal":
@@ -195,7 +239,8 @@ class FieldCal:
                         tags={int(i): tuple(float(v) for v in p) for i, p in d["tags"].items()},
                         ref={int(i): np.array(v, float) for i, v in d["ref_px"].items()},
                         size=(int(d["width"]), int(d["height"])), hfov=d.get("hfov_deg"),
-                        err=float(d.get("fit_err_px", 0.0)), how=str(d.get("how", "")), saved=str(d.get("saved", "")))
+                        err=float(d.get("fit_err_px", 0.0)), how=str(d.get("how", "")), saved=str(d.get("saved", "")),
+                        tag_heights={int(i): float(v) for i, v in d.get("tag_heights_m", {}).items()})
 
 
 def load_cal(path: Path, w: int, h: int, floor_size: float) -> tuple[FieldCal | None, str]:
@@ -1560,38 +1605,100 @@ class Eye:
         if tags is None:
             tags = sp.tag_det.detect(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY))
         floor = {i: c for i, c in tags.items() if i not in self._robot_tag_ids()}
-        sp.tag_det.detect = lambda gray: dict(floor)   # one detection for the whole sweep
+        hs = {i: self._field_tag_height(i) for i in floor}   # tags' world z (see FIELD_TAG_HEIGHT_KEY)
+        hm = sum(hs.values()) / len(hs) if hs else 0.0
+        size = float(cfg["tags"]["floor_size"])
+
+        def fit():
+            """Camera (floor frame), tag poses and RMS corner error at the current sp.K, or None."""
+            sp.tag_det.detect = lambda gray: dict(floor)
+            if not sp.calibrate_from_corners(frame):
+                return None
+            cam = lift_camera(sp.cam, hm)   # the planar fit is relative to the tags' (mean) plane
+            for _ in range(12 if _uneven(hs.values()) else 0):   # uneven: refit on where each tag would show at hm
+                virt = {i: cam.project(np.column_stack([cam.pixel_to_plane(np.asarray(c, float), hs[i]), np.full(4, hm)]))
+                        for i, c in floor.items()}
+                sp.tag_det.detect = lambda gray, v=virt: dict(v)
+                if not sp.calibrate_from_corners(frame):
+                    return None
+                new = lift_camera(sp.cam, hm)
+                step, cam = float(np.linalg.norm(new.center - cam.center)), new
+                if step < 1e-4:
+                    break
+            poses = {int(i): (p["x"], p["y"], p["yaw"]) for i, p in sp.survey["tags"].items()}
+            ids = [i for i in floor if i in poses]
+            err = _rms_px(cam, _tag_xyz(poses, ids, size, hs), np.vstack([np.asarray(floor[i], float) for i in ids]))
+            return cam, poses, ids, err
+
         limit, pipeline.CALIBRATION_DRIFT_LIMIT_PX = pipeline.CALIBRATION_DRIFT_LIMIT_PX, 1e9   # judged below
         hfov = None
+        fail = "the corner tags do not fit a camera above the floor"
         try:
             if not sp.has_calibrated_intrinsics:
                 best = None
                 for angles in ([float(a) for a in range(30, 121, 3)], None):
                     for a in angles or [best[1] + 0.5 * k for k in range(-5, 6)]:
                         sp.K, sp.dist = default_intrinsics(w, h, a)
-                        if sp.calibrate_from_corners(frame) and (best is None or sp.cam.reproj_err_px < best[0]):
-                            best = (sp.cam.reproj_err_px, a)
+                        r = fit()
+                        if r is not None and (best is None or r[3] < best[0]):
+                            best = (r[3], a)
                     if best is None:
-                        return None, sp.calib_fail or "the corner tags do not fit a camera above the floor"
+                        return None, sp.calib_fail or fail
                 hfov = best[1]
                 sp.K, sp.dist = default_intrinsics(w, h, hfov)
-            if not sp.calibrate_from_corners(frame):
-                return None, sp.calib_fail or "the corner tags do not fit a camera above the floor"
+            r = fit()
+            if r is None:
+                return None, sp.calib_fail or fail
+            cam, poses, ids, err = r
         finally:
             pipeline.CALIBRATION_DRIFT_LIMIT_PX = limit
-        err = float(sp.cam.reproj_err_px)
         lim = float(self.params.get("eye_cal_max_px", FIT_MAX_PX)) * w / 1920.0
         f = cfg["field"]
         if not err <= lim:
             return None, (f"fit error {err:.1f} px > {lim:.1f} px (eye_cal_max_px): rejected (field {f['length']:.2f} x "
                           f"{f['width']:.2f} m, lens {hfov or 0:.1f} deg)")
-        return FieldCal(K=sp.K.copy(), dist=sp.dist.copy(), rvec=sp.cam.rvec.reshape(3, 1).copy(),
-                        tvec=sp.cam.tvec.reshape(3, 1).copy(), length=float(f["length"]), width=float(f["width"]),
-                        floor_size=float(cfg["tags"]["floor_size"]),
-                        tags={int(i): (p["x"], p["y"], p["yaw"]) for i, p in sp.survey["tags"].items()},
-                        ref={int(i): _quad_center(np.asarray(c, float)) for i, c in floor.items()
-                             if int(i) in sp.survey["tags"]},
-                        size=(w, h), hfov=hfov, err=err, how="full fit", saved=_now_iso()), ""
+        return FieldCal(K=sp.K.copy(), dist=sp.dist.copy(), rvec=cam.rvec.reshape(3, 1).copy(),
+                        tvec=cam.tvec.reshape(3, 1).copy(), length=float(f["length"]), width=float(f["width"]),
+                        floor_size=float(cfg["tags"]["floor_size"]), tags=poses,
+                        ref={int(i): _quad_center(np.asarray(c, float)) for i, c in floor.items() if int(i) in poses},
+                        size=(w, h), hfov=hfov, err=err, how="full fit", saved=_now_iso(),
+                        tag_heights={i: hs[i] for i in ids}), ""
+
+    def _field_tag_height(self, i: int) -> float:
+        """Floor tag i's height above the floor, m: eye_field_tag_height_<i>, else eye_field_tag_height, else 0."""
+        p = self.params
+        v = p.get(f"{FIELD_TAG_HEIGHT_KEY}_{i}", p.get(FIELD_TAG_HEIGHT_KEY, 0.0))
+        try:
+            v = float(v)
+        except (TypeError, ValueError):
+            return 0.0
+        return v if math.isfinite(v) else 0.0
+
+    def _apply_tag_heights(self) -> None:
+        """Floor tag heights changed under a live calibration. All tags at one height before and after: the
+        planar fit still holds, the camera is lifted by the difference (exact, no re-fit). Otherwise: full re-fit
+        from the corner tags (as for eye_floor_size)."""
+        cal = self.cal
+        if cal is None or self.perc is None:
+            return
+        want = {i: self._field_tag_height(i) for i in cal.tags}
+        have = {i: cal.tag_height(i) for i in cal.tags}
+        if all(abs(want[i] - have[i]) <= 1e-6 for i in want):
+            return
+        fmt = lambda d: ", ".join(f"{i}: {v:.3f}" for i, v in sorted(d.items()))   # noqa: E731
+        if not _uneven(want.values()) and not _uneven(have.values()):
+            dz = next(iter(want.values())) - next(iter(have.values()))
+            cam = lift_camera(cal.camera(), dz)
+            self._install(dataclasses.replace(cal, rvec=cam.rvec.copy(), tvec=cam.tvec.copy(), tag_heights=want))
+            self._save_cal()
+            self._cal_event(f"floor tag height {next(iter(have.values())):.3f} -> {next(iter(want.values())):.3f} m: "
+                            f"camera lifted {dz * 100:+.1f} cm (lens, field size and tags kept; no re-fit needed)")
+            return
+        self.perc.invalidate_calibration("field tag heights changed")
+        self._next_cal = 0.0
+        self.cal = None
+        self._cal_state("none", f"floor tag heights changed ({fmt(have)} -> {fmt(want)} m): re-fit needed, "
+                        "re-fitting from the four corner tags", log=True)
 
     def _robot_tag_ids(self) -> set[int]:
         return {rc["tag_id"] for rc in self.cfg["robots"].values()}
@@ -1692,7 +1799,7 @@ class Eye:
         lim = float(self.params.get("eye_tag_moved_px", TAG_MOVED_PX)) * k
         cam = self.perc.cam
         shift = {i: float(np.hypot(*(obs[i] - cal.ref[i]))) for i in obs}
-        proj = cam.project([[cal.tags[i][0], cal.tags[i][1], 0.0] for i in obs])
+        proj = cam.project([[cal.tags[i][0], cal.tags[i][1], cal.tag_height(i)] for i in obs])
         m["resid"] = {i: round(float(np.hypot(*(obs[i] - p))), 2) for i, p in zip(obs, proj)}
         m["shift"], m["checked"] = {i: round(v, 1) for i, v in shift.items()}, t
         for i in [i for i in m["ignored"] if shift.get(i, math.inf) <= lim]:   # back where it was
@@ -1743,8 +1850,8 @@ class Eye:
             pts = np.array([p[1:] for p in h])
             if t - h[0][0] < READOPT_S or np.hypot(*(pts - pts.mean(axis=0)).T).max() > READOPT_STILL_PX * cal.size[0] / 1920:
                 continue
-            on_floor = self.perc.cam.pixel_to_plane(np.asarray(floor[i], float), 0.0)
-            ctr, yaw, _ = _fit_square(on_floor, cal.floor_size)
+            on_plane = self.perc.cam.pixel_to_plane(np.asarray(floor[i], float), cal.tag_height(i))
+            ctr, yaw, _ = _fit_square(on_plane, cal.floor_size)
             cal.tags[i] = (float(ctr[0]), float(ctr[1]), float(yaw))
             cal.ref[i] = pts.mean(axis=0)
             del m["ignored"][i]
@@ -1756,8 +1863,8 @@ class Eye:
         """Camera moved: re-solve the camera pose alone (lens and field frozen) from the floor tags in view at
         their calibrated places. Largest tag set that fits within eye_pose_max_px wins (a tag that also moved
         drops out). Accepted -> installed, saved, references re-based."""
-        cal, m, np = self.cal, self.calmon, self.np
-        from fieldcam.camera_model import solve_camera_pose
+        cal, m, np, cv2 = self.cal, self.calmon, self.np, self.cv2
+        from fieldcam.camera_model import CameraModel, solve_camera_pose
         from fieldcam.tagmeasure import tag_corners
         vis = sorted(i for i in floor if i in cal.tags)
         lim = float(self.params.get("eye_pose_max_px", POSE_MAX_PX)) * cal.size[0] / 1920.0
@@ -1768,8 +1875,18 @@ class Eye:
         best = None
         for n in range(len(vis), 2, -1):
             for sub in combinations(vis, n):
-                cam = solve_camera_pose(cal.K, cal.dist, np.vstack([np.asarray(floor[i], float) for i in sub]),
-                                        np.vstack([tag_corners(cal.tags[i], cal.floor_size) for i in sub]))
+                px = np.vstack([np.asarray(floor[i], float) for i in sub])
+                hs = {i: cal.tag_height(i) for i in sub}
+                hm = sum(hs.values()) / len(hs)
+                cam = solve_camera_pose(cal.K, cal.dist, px, np.vstack([tag_corners(cal.tags[i], cal.floor_size) for i in sub]))
+                if cam is not None:
+                    cam = lift_camera(cam, hm)   # planar solve relative to the tags' (mean) plane
+                    if _uneven(hs.values()):     # refine on the tags' 3D corners
+                        xyz = _tag_xyz(cal.tags, sub, cal.floor_size, hs)
+                        rvec, tvec = cv2.solvePnPRefineLM(xyz.reshape(-1, 1, 3), px.reshape(-1, 1, 2), cal.K, cal.dist,
+                                                          cam.rvec.copy(), cam.tvec.copy())
+                        cam = CameraModel(cal.K, cal.dist, rvec, tvec)
+                        cam.reproj_err_px = _rms_px(cam, xyz, px)
                 if cam is None or abs(cam.center[2] - old.center[2]) > 0.5 * old.center[2]:
                     continue
                 if best is None or cam.reproj_err_px < best[0]:
@@ -1783,7 +1900,7 @@ class Eye:
         err, sub, cam = best
         ref = {}
         for i, p in cal.tags.items():   # where the new pose puts each tag, plus its own offset from the model
-            xyz = [[p[0], p[1], 0.0]]      # (lens residual) at calibration: not one noisy (or stale) sighting
+            xyz = [[p[0], p[1], cal.tag_height(i)]]   # (lens residual) at calibration: not one noisy sighting
             ref[i] = cam.project(xyz)[0] + (np.asarray(cal.ref[i], float) - old.project(xyz)[0])
         moved = float(np.linalg.norm(cam.center - old.center))
         self._install(dataclasses.replace(cal, rvec=cam.rvec.reshape(3, 1).copy(), tvec=cam.tvec.reshape(3, 1).copy(),
@@ -1805,6 +1922,8 @@ class Eye:
                 "how": cal.how if cal else None, "saved": cal.saved if cal else None,
                 "field": [round(cal.length, 3), round(cal.width, 3)] if cal else None,
                 "lens_deg": cal.hfov if cal else None, "fit_err_px": round(cal.err, 2) if cal else None,
+                "tag_heights_m": {str(i): round(v, 3) for i, v in sorted(cal.tag_heights.items())} if cal else None,
+                "camera_height_m": round(float(cal.camera().center[2]), 3) if cal else None,
                 "tag_shift_px": {str(i): v for i, v in dict(m["shift"]).items()},
                 "ignored": sorted(dict(m["ignored"])), "pose_resolves": m["resolves"],
                 "refit_pending": self._refit is not None, "events": list(m["events"])[-5:]}
@@ -1827,6 +1946,7 @@ class Eye:
         now = time.monotonic()
         mount = self.mount()
         self._apply_floor_size(mount["floor_size"])
+        self._apply_tag_heights()
         if self.robots_dir is not None and now >= self._next_over:
             self._next_over = now + ROBOT_OVER_CHECK_S
             self._reload_robot_over()

@@ -236,3 +236,100 @@ def test_phone_looking_camera_names():
     from fc.eye import looks_like_phone
     assert looks_like_phone("Shrish ’s iPhone Camera") and looks_like_phone("Pixel 8") and looks_like_phone("Camo")
     assert not looks_like_phone("MacBook Pro Camera") and not looks_like_phone("fake:ok") and not looks_like_phone(None)
+
+
+# ---- raised corner tags (Dec 1: tags on the fence corners, above the floor) -------------------------------
+TAG_H, CAM_H = 0.30, 2.5
+
+
+def _raised_setup(tmp_path, params):
+    """Camera 2.5 m up (95 deg lens), corner tags raised; an Eye whose params dict the test edits live."""
+    e = Eye(load_field(), [BLUE], params, source="synthetic", cal_path=tmp_path / "eye_cal.json")
+    e._open_source = lambda: types.SimpleNamespace(width=W, height=H, latency=False, close=lambda: None)
+    e._setup()
+    cam = _camera(hfov=95.0, centre=(0.02, -0.05, CAM_H), tilt_deg=(-1.0, 0.5, 0.0))
+    return e, cam, _tag_poses(e.field)
+
+
+def _observe_raised(cam, poses, heights, size=0.15):
+    from fieldcam.tagmeasure import tag_corners
+    out = {i: cam.project(np.column_stack([tag_corners(p, size), np.full(4, heights[i])])).astype(np.float32)
+           for i, p in poses.items()}
+    assert all(((c >= 0) & (c < (W, H))).all() for c in out.values())   # every corner tag in the picture
+    return out
+
+
+def _floor_err(fitted, cam, pts, z):
+    """Worst xy error (m) reading true points at height z through the fitted camera."""
+    px = cam.project(np.column_stack([pts, np.full(len(pts), z)]))
+    return float(np.hypot(*(fitted.pixel_to_plane(px, z) - pts).T).max())
+
+
+SPOTS = np.array([[0.0, 0.0], [1.2, 0.9], [-1.25, -1.0], [1.3, -1.05], [-0.6, 0.95], [0.9, 0.1]])
+
+
+def test_raised_tags_taken_as_floor_shrink_floor_readings_by_h_over_H(tmp_path):
+    """Today's assumption (height 0): a floor point d from the nadir reads at d (H - h) / H, i.e. the tag
+    rectangle is H / (H - h) too large against the robots (they walk into the fence)."""
+    e, cam, poses = _raised_setup(tmp_path, {})
+    ok, why = e._fit(np.zeros((H, W, 3), np.uint8), "full fit", tags=_observe_raised(cam, poses, dict.fromkeys(poses, TAG_H)))
+    assert ok, why
+    nadir = cam.center[:2]
+    read = e.perc.cam.pixel_to_plane(cam.project(np.column_stack([SPOTS, np.zeros(len(SPOTS))])), 0.0)
+    expect = nadir + (SPOTS - nadir) * (CAM_H - TAG_H) / CAM_H
+    assert np.abs(read - expect).max() < 0.005
+    corner = np.array([[e.field.length / 2, e.field.width / 2]])
+    d = float(np.hypot(*(corner[0] - nadir)))
+    assert _floor_err(e.perc.cam, cam, corner, 0.0) == pytest.approx(d * TAG_H / CAM_H, abs=0.005)   # ~21 cm short
+    assert e.perc.cam.center[2] == pytest.approx(CAM_H - TAG_H, abs=0.01)
+
+
+def test_raised_tag_height_recovers_floor_and_robot_positions(tmp_path):
+    e, cam, poses = _raised_setup(tmp_path, {"eye_field_tag_height": TAG_H})
+    ok, why = e._fit(np.zeros((H, W, 3), np.uint8), "full fit", tags=_observe_raised(cam, poses, dict.fromkeys(poses, TAG_H)))
+    assert ok, why
+    assert (e.cal.length, e.cal.width) == pytest.approx((e.field.length, e.field.width), abs=0.01)
+    assert e.perc.cam.center[2] == pytest.approx(CAM_H, abs=0.01) and e.cal.err < 1.0
+    assert _floor_err(e.perc.cam, cam, SPOTS, 0.0) < 0.02        # ball on the floor
+    assert _floor_err(e.perc.cam, cam, SPOTS, 0.267) < 0.02      # robot tag at its height
+    d = json.loads((tmp_path / "eye_cal.json").read_text())
+    assert d["tag_heights_m"] == {str(i): TAG_H for i in poses}
+    assert e.cal_status()["camera_height_m"] == pytest.approx(CAM_H, abs=0.01)
+    e._cal_check(_observe_raised(cam, poses, dict.fromkeys(poses, TAG_H)), 1.0)
+    assert e.cal_status()["state"] == "ok" and max(e.calmon["resid"].values()) < 1.0
+
+
+def test_setting_the_height_live_lifts_the_calibration_without_a_re_fit(tmp_path):
+    params = {}
+    e, cam, poses = _raised_setup(tmp_path, params)
+    ok, why = e._fit(np.zeros((H, W, 3), np.uint8), "full fit", tags=_observe_raised(cam, poses, dict.fromkeys(poses, TAG_H)))
+    assert ok, why
+    field = (e.cal.length, e.cal.width)
+    assert _floor_err(e.perc.cam, cam, SPOTS, 0.0) > 0.15
+    e._full_fit = lambda *a, **k: pytest.fail("one height for all tags: no re-fit needed")
+    params["eye_field_tag_height"] = TAG_H   # operator: live param
+    e._apply_tag_heights()
+    assert _floor_err(e.perc.cam, cam, SPOTS, 0.0) < 0.02 and (e.cal.length, e.cal.width) == field
+    assert "no re-fit needed" in e.cal_status()["events"][-1][1]
+    restarted = eye_mod.load_cal(tmp_path / "eye_cal.json", W, H, e.cfg["tags"]["floor_size"])[0]
+    assert restarted.tag_heights == dict.fromkeys(poses, TAG_H) and _floor_err(restarted.camera(), cam, SPOTS, 0.0) < 0.02
+
+
+def test_uneven_tag_heights_fit_and_pose_re_solve(tmp_path):
+    hs = {0: 0.30, 1: 0.22, 2: 0.38, 3: 0.27}
+    params = {f"eye_field_tag_height_{i}": h for i, h in hs.items()}
+    e, cam, poses = _raised_setup(tmp_path, params)
+    ok, why = e._fit(np.zeros((H, W, 3), np.uint8), "full fit", tags=_observe_raised(cam, poses, hs))
+    assert ok, why
+    assert (e.cal.length, e.cal.width) == pytest.approx((e.field.length, e.field.width), abs=0.02)
+    assert _floor_err(e.perc.cam, cam, SPOTS, 0.0) < 0.02 and _floor_err(e.perc.cam, cam, SPOTS, 0.267) < 0.02
+    # the camera is bumped: the pose re-solve uses the tags' heights too
+    moved = _camera(hfov=95.0, centre=(0.05, -0.07, CAM_H), tilt_deg=(-0.4, 1.0, 0.8))
+    for k in range(7):
+        e._cal_check(_observe_raised(moved, poses, hs), 0.25 * k)
+    assert e.cal_status()["pose_resolves"] == 1, e.cal_status()
+    assert _floor_err(e.perc.cam, moved, SPOTS, 0.0) < 0.02
+    # an old eye_cal.json (no heights = 0) under uneven heights: re-fit needed, said so
+    params.update({f"eye_field_tag_height_{i}": h + 0.01 * i for i, h in hs.items()})
+    e._apply_tag_heights()
+    assert e.cal is None and not e.perc.calibration_valid and "re-fit needed" in e.cal_status()["why"]

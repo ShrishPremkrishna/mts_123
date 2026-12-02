@@ -64,6 +64,7 @@ PARAM_FALLBACKS = {
     "deadman_mute_s": 2.0,      # deadman: send nothing for this long (bridge ttl must stop the robot)
     "eye_floor_size": 0.15875,  # corner tag black square side, m (Tej, 2026-11-20)
     "eye_tag_height": 0.24,     # floor -> robot tag while standing, m (Tej, 2026-11-20)
+    "eye_field_tag_height": 0.0,  # floor -> corner/floor tags (raised on the fence), m; eye_field_tag_height_<id> overrides
     "eye_tag_offset_x": 0.065,  # robot tag centre ahead of body centre, m
     "eye_yaw_offset_deg": 0.0,  # add if the tag top does not point at the nose (Tej used -180)
     "eye_latency_s": 0.12,      # glass-to-python delay
@@ -84,7 +85,7 @@ LIMITS = {
     "stale_stop_s": (0.1, 2.0), "teleop_timeout_s": (0.1, 2.0),
     "step_s": (0.2, 10.0), "step_settle_s": (0.5, 5.0),
     "deadman_vx": (0.03, 0.2), "deadman_drive_s": (0.5, 5.0), "deadman_mute_s": (0.5, 5.0),
-    "eye_floor_size": (0.03, 0.5), "eye_tag_height": (0.0, 0.5),
+    "eye_floor_size": (0.03, 0.5), "eye_tag_height": (0.0, 0.5), "eye_field_tag_height": (0.0, 1.0),
     "eye_tag_offset_x": (-0.3, 0.3), "eye_yaw_offset_deg": (-360, 360), "eye_latency_s": (0.0, 1.0),
     "act_lag_s": (0.0, 1.0), "decel_vx": (0.0, 5.0), "decel_wz": (0.0, 20.0), "fast_yaw_bias_deg": (-30.0, 30.0),
     "wall_margin_m": (0.18, 0.6), "wall_brake": (0.2, 3.0), "aggression": (0.0, 1.0),

@@ -240,6 +240,10 @@ are enforced (speed ceilings vx 1.5 / vy 0.3 / wz 2.0 = `link.CEIL`, the hard ca
 clamps again with its own `MAX_VX`. The `eye_*` mount knobs apply on the next frame
 (a new `eye_floor_size` triggers a full re-fit from the four corner tags); a robot with its own value in
 `config/robots/<id>.json` keeps that one.
+Raised corner tags (on the fence): set `eye_field_tag_height` (m, floor to tag face; 0 = on the floor) live; the
+calibration is lifted at once (no re-fit; `eye_cal.json` records `tag_heights_m`, FIELD CAM status shows
+`camera_height_m` to check with a tape). Posts of different heights: add `eye_field_tag_height_<id>` per tag to
+params.json (overrides, then live-editable); changing those re-fits from the corner tags (field empty), or press **Fit field**.
 
 Presets (`config/presets/<name>.json`, committed) hold only the keys they change. **Load** = base params
 (params.json + defaults at app start) + the preset's keys; presets never stack, **Base** returns to base,
