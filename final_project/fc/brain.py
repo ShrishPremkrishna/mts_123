@@ -41,6 +41,8 @@ constant in TUNE, measured or found in the sim; notes/brain.md has the experimen
   wall_brake        deceleration the fence guard allows for, m/s^2 (lower = brakes earlier)
   aggression        Coach, 0..1: how close the ball player may come to the other robot (stop at 0.45 - 0.09a m,
                     never under 2 robot_radius + opp_gap_m = 0.42 m)
+  wall_room_s       a ball on a fence we would push into it (> 60 deg off the fence line): back up to 0.45 m from it
+                    and hold this long (it rebounds / the referee frees it), then play on; 0 = off (_wall_room)
   gait_up_s, gait_min_fast_s   gait commitment, s (0 = off): the walker hard-switches trot -> fast gait at vx 0.5
                     (no blend, trained on 3-8 s steps of one gait), so the brain up-shifts only after wanting the fast
                     gait gait_up_s and then stays fast >= gait_min_fast_s unless it really must slow (_gait)
@@ -64,6 +66,9 @@ DEFAULTS = {
     # gait commitment (_gait), s, 0 = off: up-shift to the fast gait only after wanting it this long; once fast stay
     # fast at least this long unless a real slow-down is needed (stop, turn on the spot, guard, ball close, arrival)
     "gait_up_s": 0.0, "gait_min_fast_s": 0.0,
+    # a ball on the fence that we would push into it: back off and hold this long so it can come out (_wall_room),
+    # s, 0 = off
+    "wall_room_s": 0.0,
 }
 
 TUNE = {
@@ -145,6 +150,10 @@ TUNE = {
     # does not snag on them); inside a margin the speed toward it shrinks by up to wall_rep_v (to 0: a guard never
     # adds a reverse); banking a ball this close to a fence
     "goal_clear_m": 0.08, "wall_rep_v": 0.2, "wall_ball_m": 0.32,
+    # fence ball room (_wall_room, on with wall_room_s): the ball centre within ball_radius + wall_room_ball_m of a
+    # fence, our push more than wall_room_deg off the fence line -> back up to wall_room_m (centre to centre: a
+    # 0.18 m surface gap) and hold
+    "wall_room_ball_m": 0.04, "wall_room_deg": 60.0, "wall_room_m": 0.45,
     # off by default: a forward <-> backward change of a small vx (|wanted| < 0.2 m/s) waits this long at zero
     "vx_reversal_hold_s": 0.0,
 }
@@ -316,6 +325,7 @@ class Brain:
         self.dr_sg, self.dr_flip_t = 0.0, None  # turn commitment: committed direction, start of a pending reversal
         self.vx_sg, self.vx_flip_t = 0.0, None  # vx direction last sent, start of a pending reversal (_smooth)
         self.fenced = False       # the fence guard changed this tick's command
+        self.room: list | None = None  # fence ball room: [since, ball x, y, standoff x, y, held since] (_wall_room)
         self.bs: list | None = None  # contest: smoothed ball (x, y, vx, vy) at observation time bs_tobs
         self.bs_tobs = -1e9
         self.bs_hist: list = []      # contest: recent raw observations (t, x, y, vx, vy)
@@ -405,6 +415,7 @@ class Brain:
             want, dbg = self._defend(pose, Bd, bvd, others, p, t)
             if self.solo and not dbg["phase"].startswith("clear"):  # the dribble turn commitment, also
                 want = Cmd(want.vx, want.vy, self._turn_commit(want.wz, False, t, p), want.tag)  # for the goalie
+        want, dbg = self._wall_room(pose, B, want, dbg, others, t, p)
         want, dbg = self._unstick(pose, want, dbg, t, p)
         f = self.f
         if (not self.solo and abs(pose.x) > f.length / 2 - p["blind_goal_m"] and abs(pose.y) < f.goal_width / 2 + 0.3
@@ -857,6 +868,50 @@ class Brain:
             yw = math.copysign(hw, B[1])
             return unit(aim[0] - B[0], 2 * yw - aim[1] - B[1])
         return None  # end fence beside a goal: the goal is in that fence, aim straight (it slides along into the mouth)
+
+    def _wall_room(self, pose: Pose, B, want: Cmd, dbg: dict, others, t: float, p: dict):
+        """Give a fence ball room (owner, Dec 1 night: the robot pinned the ball on the fence, it could not bounce
+        out). Any role: a ball whose centre is within ball_radius + wall_room_ball_m of a fence (side fences, end
+        fences beside the mouths) that we are walking at (surface gap < 0.15 m, ball within 60 deg of the nose) with
+        the push (robot -> ball) more than wall_room_deg off the fence line, into it, is not pushed: we back up the
+        way we came to wall_room_m from the ball (centres), hold there facing it wall_room_s (it rebounds, or the
+        referee frees it), then play on. A push along the fence (shallower) passes. Ends early once the ball moves
+        0.1 m. wall_room_s 0 = off."""
+        hold = p["wall_room_s"]
+        rm = self.room
+        if rm is not None and (hold <= 0 or math.hypot(B[0] - rm[1], B[1] - rm[2]) > 0.1 or t >= rm[0] + hold + 2.0
+                               or (rm[5] is not None and t >= rm[5] + hold)):
+            self.room = rm = None
+        if hold <= 0:
+            return want, dbg
+        f = self.f
+        if rm is None:
+            dx, dy = B[0] - pose.x, B[1] - pose.y
+            gap = math.hypot(dx, dy) - f.ball_radius - f.robot_radius
+            if gap >= 0.15 or want.vx <= 0.05 or math.cos(wrap(math.atan2(dy, dx) - pose.yaw)) < 0.5:
+                return want, dbg
+            u = unit(dx, dy)
+            hl, hw = f.length / 2, f.width / 2
+            fences = [(hw - abs(B[1]), 0.0, -math.copysign(1.0, B[1]))]   # (ball distance, inward normal)
+            if abs(B[1]) >= f.goal_width / 2:
+                fences.append((hl - abs(B[0]), -math.copysign(1.0, B[0]), 0.0))
+            into = math.sin(math.radians(p["wall_room_deg"]))
+            if not any(d < f.ball_radius + p["wall_room_ball_m"] and -(u[0] * nx + u[1] * ny) > into
+                       for d, nx, ny in fences):
+                return want, dbg
+            S = self._clamp_field((B[0] - u[0] * p["wall_room_m"], B[1] - u[1] * p["wall_room_m"]), p)
+            self.room = rm = [t, B[0], B[1], S[0], S[1], None]   # since, ball, standoff, arrived at
+        S = (rm[3], rm[4])
+        if rm[5] is None and (math.hypot(S[0] - pose.x, S[1] - pose.y) < 0.03 or t >= rm[0] + 2.0
+                              or math.hypot(pose.x - B[0], pose.y - B[1]) >= p["wall_room_m"] - 0.02):
+            rm[5] = t
+        self.pushing = False
+        if rm[5] is None:   # back up straight (allow_back: the standoff is right behind us)
+            cmd = self._goto(pose, S, p, min(p["max_vx"], p["gait_lo"]), others, slow_r=0.1, allow_back=True,
+                             tag="wall_room", back_blend=p["return_back_vx"])
+        else:               # hold, facing the ball
+            cmd = Cmd(0.0, 0.0, p["k_turn"] * wrap(math.atan2(B[1] - pose.y, B[0] - pose.x) - pose.yaw), "wall_room")
+        return cmd, {**dbg, "phase": "wall_room", "target": [round(S[0], 3), round(S[1], 3)], "hold": rm[5] is not None}
 
     # ------------------------------------------------------------------ other robots
     def _opp_guard(self, pose: Pose, want: Cmd, others, p: dict, vel=None) -> Cmd:

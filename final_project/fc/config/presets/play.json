@@ -2,7 +2,7 @@
   "_stack": {
     "speed_cap": 1.5
   },
-  "_note": "play = the demo brain (brain.py doc). Walker cap 1.5. max_vx 0.8 (owner, Nov 30). Dec 1 night: turn shaping back to the Nov 27-30 values (max_wz 2.0, accel_wz 4.0, decel_wz 2.0, accel_vx 1.2, decel_vx 2.0), max_alat 1.0 (was 0.4: 1.6 m turn circle at 0.8 m/s) and the ball back on the nose line (dribble_side_m 0): the softened shaping made the robots slow and unable to loop the ball, and the Nov 30 falls came with Wi-Fi stalls (rtt p95 147-246 ms). If it tips: max_alat 0.7, max_wz 1.6, accel_wz 2.5. Nov 27 at 1.0 + wall_brake 0.5: 3/3 open-ball goals, 1.4 fell. Dec 2: gait commitment gait_up_s 1.5 / gait_min_fast_s 1.5 (the walker hard-switches trot -> fast gait at vx 0.5, trained on 3-8 s steps of one gait; Dec 1 night blue crossed 0.5 38x/min, half the fast stints < 1 s; off = 0).",
+  "_note": "play = the demo brain (brain.py doc). Walker cap 1.5. max_vx 0.8 (owner, Nov 30). Dec 1 night: turn shaping back to the Nov 27-30 values (max_wz 2.0, accel_wz 4.0, decel_wz 2.0, accel_vx 1.2, decel_vx 2.0), max_alat 1.0 (was 0.4: 1.6 m turn circle at 0.8 m/s) and the ball back on the nose line (dribble_side_m 0): the softened shaping made the robots slow and unable to loop the ball, and the Nov 30 falls came with Wi-Fi stalls (rtt p95 147-246 ms). If it tips: max_alat 0.7, max_wz 1.6, accel_wz 2.5. Nov 27 at 1.0 + wall_brake 0.5: 3/3 open-ball goals, 1.4 fell. Dec 2: gait commitment gait_up_s 1.5 / gait_min_fast_s 1.5 (the walker hard-switches trot -> fast gait at vx 0.5, trained on 3-8 s steps of one gait; Dec 1 night blue crossed 0.5 38x/min, half the fast stints < 1 s; off = 0). wall_room_s 1.5: a ball on the fence that the robot would push into it (> 60 deg off the fence line) gets room: back up to 0.45 m, hold 1.5 s, play on (owner Dec 1 night: it pinned the ball, no bounce-back; off = 0).",
   "max_vx": 0.8,
   "max_vy": 0.3,
   "max_wz": 2.0,
@@ -15,5 +15,6 @@
   "max_alat": 1.0,
   "dribble_side_m": 0.0,
   "gait_up_s": 1.5,
-  "gait_min_fast_s": 1.5
+  "gait_min_fast_s": 1.5,
+  "wall_room_s": 1.5
 }

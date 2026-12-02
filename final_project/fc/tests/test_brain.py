@@ -678,6 +678,73 @@ def test_wall_ball_banks_toward_goal_and_keeps_the_contact_point_off_the_fence()
     assert b._wall_aim((0.0, 0.0), (F.length / 2, 0.0), pw) is None  # open field: unchanged
 
 
+ROOM = {**P, "wall_room_s": 1.5}
+
+
+def test_fence_ball_pushed_into_the_fence_gets_room_then_play_resumes():
+    """Owner, Dec 1 night: the robot pinned the ball on the fence. Walking at a fence ball with the push > 60 deg off
+    the fence line: back up the way we came to wall_room_m, hold facing it wall_room_s, then play on."""
+    b = Brain(BLUE, WF)
+    c = WF.ball_radius + WF.robot_radius
+    B = (0.3, WF.width / 2 - WF.ball_radius - 0.01)       # ball on the north fence
+    pose, want, dt = Pose(0.3, B[1] - c - 0.05, math.pi / 2), Cmd(0.5, 0, 0, "dr_chase"), 1 / 30
+    log = []
+    for i in range(150):
+        cmd, d = b._wall_room(pose, B, want, {"phase": "dr_chase"}, [], i * dt, ROOM)
+        log.append((i * dt, cmd, d, math.hypot(pose.x - B[0], pose.y - B[1])))
+        pose = Pose(pose.x + math.cos(pose.yaw) * cmd.vx * dt, pose.y + math.sin(pose.yaw) * cmd.vx * dt, pose.yaw)
+    assert log[0][2]["phase"] == "wall_room" and log[0][1].vx < 0          # backs off at once, straight back
+    i0 = next(i for i, r in enumerate(log) if r[2].get("hold"))
+    i1 = next(i for i in range(i0, len(log)) if not log[i][2].get("hold"))
+    held, t_hold = log[i0:i1], log[i0][0]
+    assert t_hold < 1.0 and abs(held[0][3] - ROOM["wall_room_m"]) < 0.04   # at the standoff ~0.45 m from the ball
+    assert all(r[1].vx == 0.0 and r[1].vy == 0.0 for r in held)            # holds still (facing the ball)
+    assert held[-1][0] - t_hold >= ROOM["wall_room_s"] - 2 * dt            # ... for wall_room_s
+    assert log[i1][2]["phase"] == "dr_chase" and log[i1][1] == want         # then plays on (re-approaches)
+    assert any(r[2].get("hold") for r in log[i1:])                         # still pinned: room again
+
+
+def test_fence_ball_room_only_for_a_push_into_the_fence():
+    b = Brain(BLUE, WF)
+    c = WF.ball_radius + WF.robot_radius
+    hw = WF.width / 2
+    B = (0.3, hw - WF.ball_radius - 0.01)
+    want, dbg = Cmd(0.5, 0, 0, "dr_carry"), {"phase": "dr_carry"}
+
+    def phase(pose, ball=B, q=ROOM, w=want):
+        return Brain(BLUE, WF)._wall_room(pose, ball, w, dict(dbg), [], 0.0, q)[1]["phase"]
+
+    into = Pose(0.3, B[1] - c - 0.05, math.pi / 2)
+    assert phase(into) == "wall_room"
+    assert phase(Pose(B[0] - c - 0.05, B[1], 0.0)) == "dr_carry"            # along the fence toward the goal
+    u = b._dr_dir(B, ROOM)                                                  # the dribble's bank off the fence
+    assert phase(Pose(B[0] - u[0] * (c + 0.05), B[1] - u[1] * (c + 0.05), math.atan2(u[1], u[0]))) == "dr_carry"
+    assert phase(into, ball=(0.3, hw - 0.3)) == "dr_carry"                  # ball off the fence
+    assert phase(into, q=P) == "dr_carry"                                   # wall_room_s 0: off
+    assert phase(into, w=Cmd(0.0, 0, 0.5)) == "dr_carry"                    # not walking at it
+    assert phase(Pose(0.3, B[1] - c - 0.3, math.pi / 2)) == "dr_carry"      # not at it yet
+    # the end fence beside a mouth too; the mouth itself is open
+    L = WF.length / 2
+    Be = (L - WF.ball_radius - 0.01, WF.goal_width / 2 + 0.2)
+    assert phase(Pose(Be[0] - c - 0.05, Be[1], 0.0), ball=Be) == "wall_room"
+    assert phase(Pose(Be[0] - c - 0.05, 0.0, 0.0), ball=(Be[0], 0.0)) == "dr_carry"
+    # the ball moving 0.1 m (rebound, referee) ends the hold early
+    b = Brain(BLUE, WF)
+    assert b._wall_room(into, B, want, dict(dbg), [], 0.0, ROOM)[1]["phase"] == "wall_room"
+    assert b._wall_room(into, (B[0] + 0.15, B[1] - 0.05), want, dict(dbg), [], 0.1, ROOM)[1]["phase"] == "dr_carry"
+
+
+def test_fence_ball_room_in_decide_any_role():
+    """decide runs it on every role's command (here a stub dribble walking at a fence ball)."""
+    b = Brain(BLUE, WF)
+    c = WF.ball_radius + WF.robot_radius
+    B = (0.3, WF.width / 2 - WF.ball_radius - 0.01)
+    b._attack_dribble = lambda *a, **k: (Cmd(0.4, 0, 0, "dr_carry"), {"phase": "dr_carry", "target": None})
+    q = {**ROOM, **TASK, "role_mode": "attack"}
+    cmd, d = b.decide(world(0.0, (0.3, B[1] - c - 0.05, math.pi / 2), B), q)
+    assert d["phase"] == "wall_room" and cmd.vx <= 0.0
+
+
 def test_fence_guard_in_decide_with_dribble_preset_near_wall():
     b = Brain(BLUE, F)
     pw = {**P, "dribble": 1, "wall_margin_m": 0.28, "wall_ball_m": 0.32, "max_vx": 0.75}
