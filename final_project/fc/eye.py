@@ -574,7 +574,9 @@ _HDR_BYTES = 256
 ROOT = Path(__file__).resolve().parent.parent       # final_project (for the child's imports)
 CAPTURE_ENV = "FC_CAPTURE"   # "child" (default) | "inproc" = the pre-Nov 28 in-process grabber (escape hatch; app --capture)
 PERMISSION_WORDS = ("not authorized", "not authorised", "permission", "denied", "tcc")
-PERMISSION_MSG = "camera permission denied in capture child: run with --capture inproc"
+PERMISSION_MSG = ("macOS refused the camera (no Camera permission for the app that started fc): run fc/run.sh camera"
+                  " from Terminal, or allow that app in System Settings > Privacy & Security > Camera; not retrying"
+                  " (every try wakes the phone)")
 
 
 def _cam_views(np, buf, w: int, h: int):
@@ -774,6 +776,9 @@ class LiveSource:
         threading.Thread(target=self._watch, daemon=True, name="fc-eye-camwatch").start()
         t_end = None if wait is None else time.monotonic() + wait
         while self.state != "ok":   # a moving picture
+            if self.state == "refused":   # permanent for this launch: say so now instead of waiting it out
+                self.close()
+                raise RuntimeError(f"camera {self.source!r}: {PERMISSION_MSG}")
             if t_end is not None and time.monotonic() > t_end:
                 msg = self.message
                 self.close()
@@ -880,6 +885,10 @@ class LiveSource:
             return
         with self._mu:
             now = time.monotonic()
+            if why == PERMISSION_MSG:   # macOS refused this process tree: retrying only pings the phone every few s
+                self.state, self.reason, self._down_why, self._message = "refused", why, why, why
+                self._say(why)
+                return
             self.fails += 1
             self._next_spawn = now + CAM_BACKOFF_S[min(self.fails - 1, len(CAM_BACKOFF_S) - 1)]
             if self.state == "ok":
@@ -924,7 +933,7 @@ class LiveSource:
                     if why:
                         self._hi[_HI_OWNER] = -1   # retire it at once (its watchdog exits) ...
                         self._end(p, why)          # ... and make sure it is gone
-            if self.proc is None and not self._closed and now >= self._next_spawn:
+            if self.proc is None and not self._closed and self.state != "refused" and now >= self._next_spawn:
                 try:
                     self._spawn()
                 except OSError as e:

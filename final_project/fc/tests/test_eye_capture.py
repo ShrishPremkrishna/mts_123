@@ -213,11 +213,18 @@ def test_eye_default_cal_path_is_used_for_a_fake_live_camera_only_when_given(tmp
     assert Eye(load_field(), [BLUE], {}, source="fake:/nonexistent.json").cal_path == eye_mod.EYE_CAL_PATH
 
 
-def test_permission_denied_in_the_child_says_to_use_inproc(tmp_path):
+def test_permission_refused_stops_at_once_without_retrying(tmp_path):
+    """macOS refusing the camera is permanent for this launch: one attempt, a clear message, no respawn loop
+    (Dec 1: started without Camera permission, the watcher respawned a capture child every ~3 s and each
+    attempt woke the phone: ping, disconnect, ping)."""
     ctl = Ctl(tmp_path / "cam.json", size=[320, 180])
     ctl.set("denied")
-    with pytest.raises(RuntimeError, match="camera permission denied in capture child: run with --capture inproc"):
-        LiveSource(ctl.source, 320, 180, wait=3, say=lambda m: None)
+    said = []
+    t0 = time.monotonic()
+    with pytest.raises(RuntimeError, match="macOS refused the camera"):
+        LiveSource(ctl.source, 320, 180, wait=20, say=said.append)
+    assert time.monotonic() - t0 < 8.0          # not the 20 s wait: refused is final
+    assert sum("macOS refused the camera" in m for m in said) == 1
 
 
 def test_capture_inproc_restores_the_old_in_process_grabber(tmp_path, monkeypatch):
