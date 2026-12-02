@@ -1630,48 +1630,61 @@ class Eye:
             err = _rms_px(cam, _tag_xyz(poses, ids, size, hs), np.vstack([np.asarray(floor[i], float) for i in ids]))
             return cam, poses, ids, err
 
+        # Fit to the measured field (eye_fit_measured_field, opt-in). The survey above lays the tags out with a free
+        # homography of four small squares: that layout is not a rectangle (Dec 1: long sides 3.28 vs 3.20 m) and
+        # fits every lens angle 85-110 deg about equally, so the sweep picked 93 deg / 2.8 m camera for a 103 deg
+        # lens 2.46 m up. With the corner tags' centres put on field.json's rectangle (at their heights) the lens
+        # angle has a sharp minimum; only the tags' yaws still come from the survey.
+        roles = cfg["tags"]["corner_ids"]
+        inset = cfg["tags"]["corner_inset"]
+        L0, W0 = self._cfg_size
+        measured = bool(self.params.get("eye_fit_measured_field", False)) and all(i in floor for i in roles.values())
+        yaws: dict = {}
+
+        def fit_measured():
+            from fieldcam.camera_model import CameraModel, solve_camera_pose
+            from fieldcam.tagmeasure import tag_corners
+            if not yaws:
+                r = fit()
+                if r is None:
+                    return None
+                yaws.update({i: p[2] for i, p in r[1].items()})
+            hx, hy = L0 / 2 - inset[0], W0 / 2 - inset[1]
+            at = {"west_south": (-hx, -hy), "east_south": (hx, -hy), "east_north": (hx, hy), "west_north": (-hx, hy)}
+            poses = {int(roles[k]): (x, y, yaws[roles[k]]) for k, (x, y) in at.items()}
+            ids = list(poses)
+            px = np.vstack([np.asarray(floor[i], float) for i in ids])
+            cam = solve_camera_pose(sp.K, sp.dist, px, np.vstack([tag_corners(poses[i], size) for i in ids]))
+            if cam is None:
+                return None
+            ch = {i: hs[i] for i in ids}
+            cam = lift_camera(cam, sum(ch.values()) / len(ch))
+            xyz = _tag_xyz(poses, ids, size, ch)
+            if _uneven(ch.values()):
+                rvec, tvec = cv2.solvePnPRefineLM(xyz.reshape(-1, 1, 3), px.reshape(-1, 1, 2), sp.K, sp.dist,
+                                                  cam.rvec.copy(), cam.tvec.copy())
+                cam = CameraModel(sp.K, sp.dist, rvec, tvec)
+            set_field_size(cfg, L0, W0)
+            return cam, poses, ids, _rms_px(cam, xyz, px)
+
+        solve = fit_measured if measured else fit
         limit, pipeline.CALIBRATION_DRIFT_LIMIT_PX = pipeline.CALIBRATION_DRIFT_LIMIT_PX, 1e9   # judged below
         hfov = None
         fail = "the corner tags do not fit a camera above the floor"
         try:
             if not sp.has_calibrated_intrinsics:
-                # Nearly overhead corner tags fit many lens angles almost equally well (the scale then comes only from
-                # the printed tag size), so the lowest error can pick a camera far too high and a field too big
-                # (Dec 1: 2.86 m camera, 3.33 x 2.96 m field vs 2.46 m / 3.25 x 2.87 m measured). With
-                # eye_fit_measured_field on, among fits within eye_cal_max_px prefer the angle whose fitted field is
-                # closest to field.json's (operator-measured) size; the error breaks ties.
-                # The lens angle mostly trades against camera height (the field's scale comes from the printed tag
-                # size), so the useful prior is the measured camera height: eye_camera_height_m > 0 picks, among fits
-                # within eye_cal_max_px, the angle whose camera height is closest to it.
-                lim0 = float(self.params.get("eye_cal_max_px", FIT_MAX_PX)) * w / 1920.0
-                h0 = float(self.params.get("eye_camera_height_m", 0.0) or 0.0)
-                measured = bool(self.params.get("eye_fit_measured_field", False))
-                L0, W0 = self._cfg_size
-
-                def score(r):
-                    err = r[3]
-                    if h0 <= 0 and not measured:
-                        return err
-                    if err > lim0:
-                        return 1e6 + err
-                    if h0 > 0:
-                        return abs(float(r[0].center[2]) - h0) + 0.001 * err
-                    fl = cfg["field"]
-                    return abs(fl["length"] - L0) + abs(fl["width"] - W0) + 0.001 * err
                 best = None
                 for angles in ([float(a) for a in range(30, 121, 3)], None):
                     for a in angles or [best[1] + 0.5 * k for k in range(-5, 6)]:
                         sp.K, sp.dist = default_intrinsics(w, h, a)
-                        r = fit()
-                        if r is not None:
-                            sc = score(r)
-                            if best is None or sc < best[0]:
-                                best = (sc, a)
+                        r = solve()
+                        if r is not None and (best is None or r[3] < best[0]):
+                            best = (r[3], a)
                     if best is None:
                         return None, sp.calib_fail or fail
                 hfov = best[1]
                 sp.K, sp.dist = default_intrinsics(w, h, hfov)
-            r = fit()
+            r = solve()
             if r is None:
                 return None, sp.calib_fail or fail
             cam, poses, ids, err = r

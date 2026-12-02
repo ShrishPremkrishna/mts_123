@@ -244,6 +244,9 @@ Raised corner tags (on the fence): set `eye_field_tag_height` (m, floor to tag f
 calibration is lifted at once (no re-fit; `eye_cal.json` records `tag_heights_m`, FIELD CAM status shows
 `camera_height_m` to check with a tape). Posts of different heights: add `eye_field_tag_height_<id>` per tag to
 params.json (overrides, then live-editable); changing those re-fits from the corner tags (field empty), or press **Fit field**.
+Lens angle: four small tags alone leave it (and the camera height) open. With the field measured between tag
+centres in `config/field.json`, set `eye_fit_measured_field` and press **Fit field**: the tags are put on that
+rectangle and the lens angle is then well determined (check `camera_height_m` against a tape).
 
 Presets (`config/presets/<name>.json`, committed) hold only the keys they change. **Load** = base params
 (params.json + defaults at app start) + the preset's keys; presets never stack, **Base** returns to base,

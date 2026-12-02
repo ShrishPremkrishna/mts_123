@@ -333,3 +333,34 @@ def test_uneven_tag_heights_fit_and_pose_re_solve(tmp_path):
     params.update({f"eye_field_tag_height_{i}": h + 0.01 * i for i, h in hs.items()})
     e._apply_tag_heights()
     assert e.cal is None and not e.perc.calibration_valid and "re-fit needed" in e.cal_status()["why"]
+
+
+# ---- fit to the measured field (Dec 1: the free survey layout leaves the lens angle / camera height open) ------
+def _dec1_setup(tmp_path, params):
+    """The Dec 1 rig: 103 deg lens 2.44 m up, tilted 24.5 deg, corner tags 0.311 m up, detected with ~1 px noise."""
+    e = Eye(load_field(), [BLUE], dict({"eye_field_tag_height": 0.311}, **params), source="synthetic",
+            cal_path=tmp_path / "eye_cal.json")
+    e._open_source = lambda: types.SimpleNamespace(width=W, height=H, latency=False, close=lambda: None)
+    e._setup()
+    cam = _camera(hfov=103.0, centre=(-0.13, -1.3, 2.44), tilt_deg=(-24.5, 0.0, 0.0))
+    poses = _tag_poses(e.field)
+    tags = _observe_raised(cam, poses, dict.fromkeys(poses, 0.311), size=e.perc.cfg["tags"]["floor_size"])
+    rng = np.random.default_rng(0)
+    return e, cam, {i: c + rng.normal(0.0, 1.0, c.shape).astype(np.float32) for i, c in tags.items()}
+
+
+def test_free_survey_fit_misses_the_lens_and_measured_field_fit_recovers_it(tmp_path):
+    frame = np.zeros((H, W, 3), np.uint8)
+    e, cam, tags = _dec1_setup(tmp_path / "free", {"eye_cal_max_px": 20.0})
+    ok, why = e._fit(frame, "full fit", tags=tags)
+    assert ok, why
+    free_lens, free_h = e.cal.hfov, float(e.perc.cam.center[2])
+    assert abs(free_lens - 103.0) > 4.0 and abs(free_h - 2.44) > 0.12         # small tags alone: wrong lens and height
+
+    e, cam, tags = _dec1_setup(tmp_path / "measured", {"eye_cal_max_px": 20.0, "eye_fit_measured_field": True})
+    ok, why = e._fit(frame, "full fit", tags=tags)
+    assert ok, why
+    assert e.cal.hfov == pytest.approx(103.0, abs=2.0) and e.perc.cam.center[2] == pytest.approx(2.44, abs=0.08)
+    assert (e.cal.length, e.cal.width) == (e.field.length, e.field.width)     # the field is the measured one
+    assert e.cal.err < 3.0
+    assert _floor_err(e.perc.cam, cam, SPOTS, 0.267) < 0.03 and _floor_err(e.perc.cam, cam, SPOTS, 0.0) < 0.04
