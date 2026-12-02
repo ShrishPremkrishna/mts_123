@@ -1021,7 +1021,7 @@ def test_shot_counter_classifies_conceded_saved_missed():
     sc3 = ShotCounter("blue", f, p)
     sc3.log.append({"t0": 0, "t1": 1.0, "result": "saved", "v": 1, "y": 0, "near": True})
     res = []
-    for k, x in enumerate((-L + 0.3, -L + 0.2, -L + 0.1, -L + 0.0, -L - 0.05)):   # 0.2 m/s: below shot_vmin
+    for k, x in enumerate((-L + 0.3, -L + 0.2, -L + 0.1, -L + 0.0, -L - 0.1, -L - 0.12)):   # 0.2 m/s: below shot_vmin
         res += sc3.update(1.1 + k / 15, _w(1.1 + k / 15, (x, 0.0, -0.2, 0.0)), "blue")
     assert res[0]["late"] and sc3.counts()["conceded"] == 1 and sc3.counts()["saved"] == 0
     assert ShotCounter("blue", f, p).update(0.0, None, "blue") == []
@@ -1030,8 +1030,9 @@ def test_shot_counter_classifies_conceded_saved_missed():
 
 def test_shot_counter_goal_needs_a_tracked_crossing():
     """Nov 29 floor, video-checked: a ball resting against a post that creeps over the line in camera jitter,
-    and a ball seen again inside the goal while people retrieve it, are not goals; a chip whose fixes jump
-    from in front of the mouth to beside the net is (the crossing is interpolated between fixes)."""
+    and a ball turning up inside the goal after a gap from far out, are not goals; a chip whose fixes jump
+    from in front of the mouth to beside the net is (the crossing is interpolated between fixes). Dec 1 match
+    tracks: tests/test_goal_tracks.py."""
     f = load_field()
     p = {"ball_decel": 0.3, "shot_vmin": 0.3, "shot_horizon_s": 4.0, "shot_mouth_margin": 0.1, "shot_end_s": 0.3}
     L, gw = f.length / 2, f.goal_width / 2
@@ -1100,7 +1101,7 @@ def test_camera_goalie_counts_shots_in_summary(server):
             sc_t0 = time.monotonic()
             x, sp = 0.0, 1.2
             now = sc_t0
-            while x > -f.length / 2 - 0.01:
+            while x > -f.length / 2 - 0.15:   # the whole ball over the line
                 app._check_test(_w(now, (x, 0.0, -sp, 0.0)), now)
                 x, now = x - sp / 30, now + 1 / 30
             app._check_test(_w(now, (x, 0.0, 0.0, 0.0)), now)

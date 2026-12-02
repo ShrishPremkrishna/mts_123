@@ -140,10 +140,10 @@ def test_referee_counts_a_goal_in_the_edited_mouth(cam_app):
     y_cam = 0.2 + 0.61 + 0.05     # inside the edited mouth + margin, outside the fitted one (0.61 + 0.1)
     now = time.monotonic()
     seen = []
-    for i, x in enumerate((L / 2 - 0.4, L / 2 - 0.2, L / 2 + 0.05)):
+    for i, x in enumerate((L / 2 - 0.4, L / 2 - 0.2, L / 2 + 0.12, L / 2 + 0.15)):   # whole ball in, 2 fixes
         w = app.pframe.world(World(now, Ball(x, y_cam, 1.0, 0.0, now + 0.1 * i), {}))
         seen.append(ref.goal_seen(now + 0.1 * i, w))
-    assert seen == [False, False, True]
+    assert seen == [False, False, False, True]
 
 
 def test_goal_edits_are_idle_and_camera_only(cam_app):

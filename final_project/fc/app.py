@@ -642,20 +642,29 @@ class ShotCounter:
                 came within reach of the ball (robot + ball radius + 0.12 m) during the shot,
       missed    the same without our robot near the ball (stopped short, wide),
       unclear   ball not seen for 1 s.
-    Goals are judged from the track (the camera match referee, App._goal_events, uses goal_seen too): a goal is a tracked crossing,
-    two consecutive ball fixes (<= LOST_S apart) either side of our goal line whose interpolated
-    crossing is inside the mouth (+ MOUTH_M), by a ball that was >= APPROACH_M in front of the line within the
-    last APPROACH_S. Not goals: a ball seen again inside the goal after > LOST_S unseen (people
-    retrieving it), a ball resting on the line / against a post that creeps over in camera jitter.
-    Nov 29 floor (video-checked): the old referee rule counted both of those and missed a chip whose fixes
-    jumped from in front of the mouth to beside the net. A goal with no shot seen first counts as
-    a conceded shot. Known gaps: a ball carried through the air toward the goal looks like a shot;
-    a ball nudged in from < APPROACH_M on the line does not count."""
+    Goals are judged from the track (the camera match referee, App._goal_events, uses goal_seen too): a goal is the
+    ball IN the goal, entered through the mouth. In the goal = at least IN_FIXES fixes with the whole ball over our
+    goal line (depth <= -max(ball_radius, IN_MIN_M)) and no further back than the net (goal_depth + BACK_M). Through
+    the mouth = the crossing interpolated between the last fix in front of the line and the first fix behind it is
+    inside the mouth (+ MOUTH_M). A tracking gap across the line is fine (the net and robots hide the ball) when
+    it is <= LOST_S, or <= GAP_S and the ball was last seen <= NEAR_M in front of the line. A goal counts once: the
+    watcher re-arms when the ball is back >= REARM_M in front of the line.
+    Not goals: a ball resting on the line / against a post that creeps a few cm over in camera jitter (Nov 29), a ball
+    that goes behind the line wide of the mouth, a ball that turns up in the goal after a long gap or from far away.
+    Dec 1 match (20261202T014050Z, video-checked): the old crossing rule (needed the ball >= 0.15 m out within the last
+    1.5 s at the crossing tick) missed a ball a robot pushed in at walking speed (0.149 m) that then lay 0.19 m deep
+    in the net for 23 s, and counted (20261202T010443Z) a ball on the line 1.4 cm over. A chip whose fixes jump
+    from in front of the mouth to beside the net counts (Nov 29). A goal with no shot seen first counts as a
+    conceded shot. Known gap: a ball carried through the air into the goal looks like a goal."""
     GRACE_S = 1.5
-    LOST_S = 1.0
-    APPROACH_M = 0.15
-    APPROACH_S = 1.5
-    MOUTH_M = 0.1   # the camera puts a ball beside the posts ~5-8 cm wide (Nov 27: a corner goal crossed at |y| 0.68)
+    LOST_S = 1.0     # fixes closer than this are one continuous track
+    GAP_S = 5.0      # longest tracking gap across the line that can still be a goal (ball hidden by the net / a robot)
+    NEAR_M = 0.4     # ...when the ball was last seen this close in front of the line
+    IN_MIN_M = 0.08  # in the goal: the whole ball over the line, at least this far (Nov 29: jitter crept 7 cm over)
+    IN_FIXES = 2     # fixes in the goal before it counts (one stray fix is not a goal)
+    BACK_M = 0.3     # in the goal: up to goal_depth + this behind the line (a chipped ball's fix lands deep)
+    REARM_M = 0.3    # after a goal: the ball must come back this far in front of the line before the next one
+    MOUTH_M = 0.1    # the camera puts a ball beside the posts ~5-8 cm wide (Nov 27: a corner goal crossed at |y| 0.68)
 
     def __init__(self, team: str, field, params: dict):
         self.team, self.f, self.p = team, field, params
@@ -663,7 +672,11 @@ class ShotCounter:
         self.shot: dict | None = None
         self.log: list[dict] = []
         self.quiet_until = -math.inf
-        self.trk: deque = deque()   # recent ball fixes (t, depth in front of our goal line, y)
+        self.last_t = -math.inf     # newest ball fix seen (capture time)
+        self.front: tuple | None = None   # last fix in front of our goal line (t, depth, y)
+        self.over: tuple | None = None    # first fix behind the line since then (t, depth, y)
+        self.in_n = 0               # fixes in the goal since the ball went over
+        self.armed = True           # False after a goal until the ball is back in play
 
     def counts(self) -> dict:
         c = {k: sum(1 for s in self.log if s["result"] == k) for k in ("conceded", "saved", "missed", "unclear")}
@@ -680,23 +693,37 @@ class ShotCounter:
         return ok, t, y
 
     def goal_seen(self, now: float, world) -> bool:
-        """This tick's ball fix completes a tracked crossing of our goal line inside the mouth."""
+        """This tick's ball fix makes the ball in our goal, entered through the mouth (once per goal)."""
         b = world.ball if world else None
-        if b is None or now - b.t > 0.3 or (self.trk and b.t <= self.trk[-1][0]):
+        if b is None or now - b.t > 0.3 or b.t <= self.last_t:
             return False   # no new fix (the world repeats a ball it has not seen again)
+        self.last_t = b.t
         f = self.f
         depth = f.length / 2 - self.side * b.x
-        if self.trk and b.t - self.trk[-1][0] > self.LOST_S:
-            self.trk.clear()   # seen again after a gap: a new track, no crossing across the gap
-        prev = self.trk[-1] if self.trk else None
-        self.trk.append((b.t, depth, b.y))
-        while self.trk[0][0] < b.t - self.APPROACH_S:
-            self.trk.popleft()
-        if prev is None or prev[1] <= 0.0 or depth > 0.0 or now < self.quiet_until:
+        if depth > 0.0:
+            self.front, self.over, self.in_n = (b.t, depth, b.y), None, 0
+            self.armed = self.armed or depth >= self.REARM_M
             return False
-        k = prev[1] / (prev[1] - depth)
-        y = prev[2] + k * (b.y - prev[2])
-        return abs(y) < f.goal_width / 2 + self.MOUTH_M and max(d for _, d, _ in self.trk) >= self.APPROACH_M
+        if self.over is None:
+            self.over = (b.t, depth, b.y)
+        if not -(f.goal_depth + self.BACK_M) <= depth <= -max(f.ball_radius, self.IN_MIN_M):
+            return False
+        self.in_n += 1
+        if not self.armed or self.in_n < self.IN_FIXES or not self._entered():
+            return False
+        self.armed = False
+        return True
+
+    def _entered(self) -> bool:
+        """The ball went over the line through the mouth: no long gap, crossing inside the mouth (+ MOUTH_M)."""
+        if self.front is None or self.over is None:
+            return False   # first seen behind the line
+        (t0, d0, y0), (t1, d1, y1) = self.front, self.over
+        gap = t1 - t0
+        if gap > self.GAP_S or (gap > self.LOST_S and d0 > self.NEAR_M):
+            return False   # turned up in the goal after a long gap / from far away (carried, placed)
+        y = y0 + d0 / (d0 - d1) * (y1 - y0)
+        return abs(y) < self.f.goal_width / 2 + self.MOUTH_M
 
     def update(self, now: float, world, robot_id: str | None) -> list[dict]:
         """One tick. Returns the shots that ended this tick (each also kept in self.log)."""
@@ -1691,14 +1718,10 @@ class App:
             new = self.sim.events[self._sim_ev_n:]
             self._sim_ev_n = len(self.sim.events)
             return [ev["team"] for ev in new if ev.get("type") == "goal" and ev.get("team") in ("blue", "red")]
-        # Camera: the goalie test's rule (ShotCounter.goal_seen): a tracked crossing of a goal line inside the mouth
-        # (+ MOUTH_M) by a ball that approached it; a ball seen again in the goal after > 1 s unseen does not count.
-        out = []
-        for defender, sc in self._goal_refs.items():
-            if sc.goal_seen(now, world):
-                sc.quiet_until = now + 3.0   # the ball sits in the goal / is carried back
-                out.append("red" if defender == "blue" else "blue")
-        return out
+        # Camera: the goalie test's rule (ShotCounter.goal_seen): the whole ball in the goal for 2 fixes, entered
+        # through the mouth (+ MOUTH_M); once per goal (re-armed when the ball is back in play).
+        return ["red" if defender == "blue" else "blue"
+                for defender, sc in self._goal_refs.items() if sc.goal_seen(now, world)]
 
     def _check_test(self, world: World | None, now: float) -> None:
         goals = self._goal_events(world, now)

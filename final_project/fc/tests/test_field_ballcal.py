@@ -31,11 +31,11 @@ def test_camera_field_size_reaches_brain_referee_flow_and_run_log(tmp_path):
         def fix(x, y, t):
             return app._goal_events(World(t=t, ball=Ball(x, y, 0, 0, t)), t)
         assert fix(1.30, 0.0, 0.0) == [] and fix(1.60, 0.0, 0.1) == []   # past the old line (1.34): no goal
-        assert fix(1.76, 0.55, 0.2) == ["blue"]                    # tracked crossing inside a 1.22 m mouth
-        assert fix(1.80, 0.55, 0.3) == []                          # lying in the goal scores once
-        assert fix(-1.55, 0.75, 1.0) == [] and fix(-1.76, 0.75, 1.1) == []   # outside the mouth (+0.1 m)
-        assert fix(-1.55, 0.68, 2.0) == [] and fix(-1.76, 0.68, 2.1) == ["red"]   # inside mouth + 0.1 m
-        assert fix(1.55, 0.0, 10.0) == [] and fix(1.80, 0.0, 11.5) == []    # seen again in the goal after > 1 s
+        assert fix(1.86, 0.55, 0.2) == [] and fix(1.88, 0.55, 0.3) == ["blue"]   # in the goal, through a 1.22 m mouth
+        assert fix(1.90, 0.55, 0.4) == []                          # lying in the goal scores once
+        assert fix(-1.55, 0.75, 1.0) == [] and fix(-1.86, 0.75, 1.1) == [] and fix(-1.88, 0.75, 1.2) == []   # wide
+        assert fix(-1.55, 0.68, 2.0) == [] and fix(-1.86, 0.68, 2.1) == [] and fix(-1.88, 0.68, 2.2) == ["red"]
+        assert fix(1.00, 0.0, 10.0) == [] and fix(1.86, 0.0, 11.5) == [] and fix(1.88, 0.0, 11.6) == []   # from far
         app.params["record"] = False
         with app.lock:
             app._begin("unit", None)
