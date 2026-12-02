@@ -1062,7 +1062,10 @@ def test_bodies_lean_on_a_ball_between_them_but_keep_the_gap_otherwise():
     assert 0.05 < g.vx <= 0.15 + 1e-9                                            # leans on it, slowly
     assert b._opp_guard(me, want, o, q, None, (0.21, 0.3)).vx <= 1e-9            # ball not between: the gap
     assert b._opp_guard(me, want, o, q).vx <= 1e-9                               # no ball: the gap
-    floor = 2 * WF.robot_radius + q["opp_ball_gap_m"]
+    # run 20261202T090914Z: a carry toward a robot 0.8 m away with the ball between was held at 0.15: not any more
+    far = Brain(BLUE, WF)._opp_guard(me, Cmd(0.6, 0.0, 0.0), [Pose(0.8, 0.0, 0.0)], q, None, (0.25, 0.0))
+    assert far.vx > 0.4
+    floor =2 * WF.robot_radius + q["opp_ball_gap_m"]
     assert b._opp_guard(me, want, [Pose(floor, 0, 0)], q, None, (floor / 2, 0.0)).vx <= 1e-9   # new floor holds
     # two robots driven straight at each other with no ball between: never under 2 r + opp_gap_m
     a, c = Brain(BLUE, WF), Brain(RED, WF)

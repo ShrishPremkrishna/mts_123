@@ -1102,14 +1102,17 @@ class Brain:
             nx, ny = unit(pose.x - o.x, pose.y - o.y)  # away from the other robot
             vin = -(vx * nx + vy * ny)
             va = max(0.0, vel[i][0] * nx + vel[i][1] * ny) if vel else 0.0  # the other robot coming at us
-            st, vcap = stop, math.inf
+            lag = (max(0.0, -(ox * nx + oy * ny)) + va) * p["act_lag_s"]
+            cap = max(0.0, math.sqrt(2 * p["opp_brake"] * max(0.0, d - lag - stop)) - va)
             if p["opp_push_v"] > 0 and ball is not None and d > 1e-6:
                 bx_, by_ = ball[0] - pose.x, ball[1] - pose.y
                 along = -(bx_ * nx + by_ * ny)       # toward the other robot
                 if 0.0 < along < d and abs(bx_ * ny - by_ * nx) < self.f.ball_radius + 0.5 * rr:
-                    st, vcap = 2 * rr + p["opp_ball_gap_m"], p["opp_push_v"]
-            room = d - (max(0.0, -(ox * nx + oy * ny)) + va) * p["act_lag_s"] - st
-            cap = min(vcap, max(0.0, math.sqrt(2 * p["opp_brake"] * max(0.0, room)) - va))
+                    # the normal braking law down to the normal floor, then at most opp_push_v down to the ball floor
+                    # (Dec 2 run 20261202T090914Z: a flat opp_push_v cap at any distance held every carry toward
+                    # the other robot, 0.8 m away, at 0.15 m/s: red 95 % of its carry frames)
+                    cap_b = max(0.0, math.sqrt(2 * p["opp_brake"] * max(0.0, d - lag - 2 * rr - p["opp_ball_gap_m"])) - va)
+                    cap = min(cap_b, max(cap, p["opp_push_v"]))
             if vin > cap:
                 hit, vx, vy = True, vx + (vin - cap) * nx, vy + (vin - cap) * ny
         if not hit:
