@@ -53,6 +53,9 @@ constant in TUNE, measured or found in the sim; notes/brain.md has the experimen
   spin_deg          dribble speed law, deg (0 = off: v_des 0 beyond 75 deg off the nose): one continuous law for
                     route / chase / carry, v_des <= max_vx cos^2(alpha) but >= arc_vx (an arc, not a stop) while the
                     carrot is within spin_deg of the nose; turn on the spot above it until back under spin_out_deg
+  carrot_blend_deg  dribble route -> chase hand-over, deg (0 = off: the carrot jumps at the switch): from the chase
+                    boundary (|phi| = behind_cone_deg) out to this much further behind the ball the chase carrot is
+                    blended from the route's, so the aim point is one continuous function of phi
   vy_vx_max         no sideways at speed, m/s (0 = off): shape cuts vy to 0 at |vx| >= vy_vx_max (the fast gait),
                     full vy below 0.8 of it, linear between (Dec 2: the 26 deg tilt came at vx 0.79, vy -0.28)
 """
@@ -88,6 +91,8 @@ DEFAULTS = {
     "spin_deg": 0.0,
     # no sideways at speed (shape), m/s, 0 = off: vy 0 at |vx| >= vy_vx_max, tapering in from 0.8 of it
     "vy_vx_max": 0.0,
+    # dribble route -> chase carrot hand-over (_attack_dribble), deg of phi past behind_cone_deg, 0 = off
+    "carrot_blend_deg": 0.0,
 }
 
 TUNE = {
@@ -1270,24 +1275,32 @@ class Brain:
         v_now = max(0.0, self.out.vx)
         L = p["dribble_look_m"] + p["dribble_look_s"] * v_now
         gap = math.hypot(pose.x - B[0], pose.y - B[1]) - c
-        if not self.behind:
+
+        def route_carrot():
             tgt = self._route(pose, P, u, n, phi, clear, p, t)
-            phase = "dr_route"
             ex, ey = unit(tgt[0] - pose.x, tgt[1] - pose.y)
             back = c + 1.2 * abs(le)  # a far-off-line robot stages further back: it joins the line at a shallow angle
             Sf = self._clamp_field((P[0] - u[0] * back + n[0] * d_side, P[1] - u[1] * back + n[1] * d_side), p)
             if seg_dist((pose.x, pose.y), Sf, P) >= clear:
                 tgt, (ex, ey) = Sf, u  # ... and the carrot runs on along the line, not past the stage
             d = math.hypot(tgt[0] - pose.x, tgt[1] - pose.y)
-            carrot = tgt
             if d < L:  # never chase a point inside the turning circle: extend it
-                carrot = (tgt[0] + ex * (L - d), tgt[1] + ey * (L - d))
+                return (tgt[0] + ex * (L - d), tgt[1] + ey * (L - d))
+            return tgt
+
+        if not self.behind:
+            carrot, phase = route_carrot(), "dr_route"
         else:
             # pure pursuit on the ball line; far off the line the carrot stays behind the ball so the robot joins
             # the line before it reaches the ball; the carrot is always >= L/2 ahead of us
             along = max(a + 0.5 * L, min(a + L, -(c + 1.2 * max(0.0, abs(le) - 0.03))))
             carrot = (P[0] + u[0] * along + n[0] * d_side, P[1] + u[1] * along + n[1] * d_side)
             phase = "dr_carry" if gap < 0.15 and abs(le) < 0.08 else "dr_chase"
+            bd = p["carrot_blend_deg"]
+            wb = clamp((abs(phi) - cone) / math.radians(bd), 0.0, 1.0) if bd > 0 else 1.0
+            if wb < 1.0:  # just past the route <-> chase boundary: the route's carrot, handed over by phi (no jump)
+                rc = route_carrot()
+                carrot = (rc[0] + wb * (carrot[0] - rc[0]), rc[1] + wb * (carrot[1] - rc[1]))
         carrot = self._clamp_field(carrot, p)
         rpx, rpy = self._repel(pose, others, p)
         bx, by = to_body(pose, carrot[0] - pose.x + L * rpx, carrot[1] - pose.y + L * rpy)

@@ -30,7 +30,7 @@ def run(brain, w_fn, n, params=P, dt=1 / 30):
 
 
 def test_settings_are_few_and_everything_else_is_fixed_tuning():
-    assert len(DEFAULTS) <= 24 and not set(DEFAULTS) & set(TUNE)
+    assert len(DEFAULTS) <= 25 and not set(DEFAULTS) & set(TUNE)
     assert merged({"max_vx": 0.9})["max_vx"] == 0.9 and merged({})["dribble_close"] == 0.55
 
 
@@ -601,6 +601,31 @@ def test_dribble_speed_law_arcs_instead_of_a_75_deg_cliff_and_spins_with_hystere
         assert b.dr_spin == spinning, deg
         assert (d["v_des"] == 0.0) == spinning
     assert merged({})["spin_deg"] == 0.0                         # off in DEFAULTS
+
+
+def test_dribble_route_to_chase_hands_the_carrot_over_without_a_jump():
+    """carrot_blend_deg on: just past the route -> chase boundary (|phi| = behind_cone_deg) the chase carrot starts as
+    the route's and blends to its own over carrot_blend_deg of phi, so crossing the boundary (either way) does not move
+    the aim point. Off (0): the carrot bearing jumps ~80-90 deg at the switch (run 20261202T072926Z: median 59 deg)."""
+    q = {**DR, "max_alat": 1.0, "dribble_side_m": 0.0}
+    cone = TUNE["behind_cone_deg"]
+
+    def at(b, i, deg, prm, r=0.6):   # robot r from the ball (push direction +x) at angle phi = deg, facing the ball
+        x, y = r * math.cos(math.radians(deg)), r * math.sin(math.radians(deg))
+        _c, d = b.decide(world(i / 30, (x, y, math.atan2(-y, -x)), (0.0, 0.0)), prm)
+        return d["phase"], math.degrees(math.atan2(d["target"][1] - y, d["target"][0] - x))
+
+    for bd, ok in ((0.0, lambda j: j > 45), (30.0, lambda j: j < 10)):
+        prm = {**q, "carrot_blend_deg": bd}
+        b = Brain(BLUE, F)
+        (ph0, b0), (ph1, b1) = at(b, 0, cone - 1, prm), at(b, 1, cone + 1, prm)     # route -> chase
+        (ph2, b2), (ph3, b3) = at(b, 2, cone - 14, prm), at(b, 3, cone - 16, prm)   # chase -> route (hysteresis)
+        assert (ph0, ph1, ph2, ph3) == ("dr_route", "dr_chase", "dr_chase", "dr_route")
+        for j in (abs(wrap(math.radians(b1 - b0))), abs(wrap(math.radians(b3 - b2)))):
+            assert ok(math.degrees(j)), (bd, math.degrees(j))
+    for deg in (cone - 30, cone + 35):   # outside the hand-over band: the same carrot as before
+        assert at(Brain(BLUE, F), 0, deg, q) == at(Brain(BLUE, F), 0, deg, {**q, "carrot_blend_deg": 30.0})
+    assert merged({})["carrot_blend_deg"] == 0.0
 
 
 def test_dribble_snaps_to_a_deflected_ball():
