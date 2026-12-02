@@ -50,6 +50,9 @@ constant in TUNE, measured or found in the sim; notes/brain.md has the experimen
   gait_up_s, gait_min_fast_s   gait commitment, s (0 = off): the walker hard-switches trot -> fast gait at vx 0.5
                     (no blend, trained on 3-8 s steps of one gait), so the brain up-shifts only after wanting the fast
                     gait gait_up_s and then stays fast >= gait_min_fast_s unless it really must slow (_gait)
+  spin_deg          dribble speed law, deg (0 = off: v_des 0 beyond 75 deg off the nose): one continuous law for
+                    route / chase / carry, v_des <= max_vx cos^2(alpha) but >= arc_vx (an arc, not a stop) while the
+                    carrot is within spin_deg of the nose; turn on the spot above it until back under spin_out_deg
 """
 from __future__ import annotations
 
@@ -78,6 +81,9 @@ DEFAULTS = {
     "goto_db_deg": 0.0,
     # steering heading low-pass time constant (Brain._steer_yaw), s, 0 = off
     "yaw_tau_s": 0.0,
+    # dribble speed law (_attack_dribble), deg, 0 = off (the old cliff: v_des 0 beyond 75 deg off the nose): turn on
+    # the spot only beyond spin_deg; below it v_des <= max_vx cos^2(alpha), never under arc_vx
+    "spin_deg": 0.0,
 }
 
 TUNE = {
@@ -136,6 +142,10 @@ TUNE = {
     "dribble_cone_deg": 30, "dribble_near_m": 0.15, "dribble_line_m": 0.9, "dribble_line_lat": 0.3,
     "dribble_line_deg": 70, "dribble_line_look": 0.8, "dribble_db_deg": 7, "dribble_k_vy": 3.0, "dribble_k_head": 2.0,
     "dribble_commit_s": 0.3, "dribble_commit_wz": 0.8,
+    # the dribble speed law with spin_deg on: arc at >= arc_vx (m/s) while the carrot is within spin_deg of the nose;
+    # a turn on the spot ends below spin_out_deg (Dec 2 run 20261202T072926Z: the 75 deg cliff stopped the robot
+    # 27 times a minute, 21 of 40 for < 0.3 s, 27 from vx > 0.3, each one dropping the fast gait)
+    "arc_vx": 0.25, "spin_out_deg": 70.0,
     # the robot walks a line this far beside the ball line, so the ball sits beside the nose (in front of a front
     # leg) instead of riding under the chest (Dec 1 floor: a ball 8-20 cm off the nose line moved ~2x faster and
     # stalled half as often as a centred one); the ball sits on the field-centre side of the robot
@@ -332,6 +342,7 @@ class Brain:
         self.dr_t = -1e9          # dribble: time of the last update
         self.deflects = 0         # dribble: ball deflections seen since reset (sim_eval)
         self.dr_line = False      # dribble: line mode (heading on the push direction, lateral error by vy)
+        self.dr_spin = False      # dribble: turning on the spot (spin_deg on: entered above it, left below spin_out_deg)
         self.dr_side = 0.0        # dribble: latched side of the ball line we walk on (+1 = +n), _dr_side
         self.dr_sg, self.dr_flip_t = 0.0, None  # turn commitment: committed direction, start of a pending reversal
         self.vx_sg, self.vx_flip_t = 0.0, None  # vx direction last sent, start of a pending reversal (_smooth)
@@ -1310,7 +1321,15 @@ class Brain:
                     wall = min(f.length / 2 - abs(B[0]), f.width / 2 - abs(B[1])) < c + 0.05  # (a wall ball may
                     rel = max(0.15 if wall else 0.0, rel * clamp(1.0 - (abs(le) - 0.06) / 0.08, 0.0, 1.0))  # not let us)
                 v_des = min(v_des, max(0.0, vb) + rel)
-        spin = abs(alpha) > math.radians(75) and not self.dr_line
+        sd = p["spin_deg"]
+        if sd > 0:  # one continuous speed law: cos^2 of the carrot's bearing, an arc (>= arc_vx) up to spin_deg
+            out = min(sd, p["spin_out_deg"]) if self.dr_spin and not fresh else sd
+            self.dr_spin = spin = abs(alpha) > math.radians(out) and not self.dr_line
+            if not self.dr_line:
+                ca = max(0.0, math.cos(alpha))
+                v_des = min(v_des, max(p["arc_vx"], vmax * ca * ca))
+        else:  # off: the old cliff
+            spin = abs(alpha) > math.radians(75) and not self.dr_line
         if spin:
             v_des = 0.0
         self.slow |= spin or gap < 0.25   # turn on the spot / the ball close: real slow-downs (_gait)
