@@ -114,7 +114,14 @@ Settled Dec 1 (see "Decided Dec 1" above). Still open:
    show the margin (Dec 1 night fit: 2.5 px).
 2. **Robot side** (deferred to after Dec 3 unless needed): `fcctl getup` always cycles the walker; the bridge ramps
    after its own ttl zero, or reports it in acks.
-3. **Test pruning** (deferred): move ~117 off-demo tests (overhead_perception appearance / approach / net and pipeline
+3. **UI overhaul** (owner, Dec 2 night: "pretty shoddy"; owner takes it after the robot fixes): go through every
+   screen for the no-gamepad floor. Buttons for each step, clear state per robot (homing / stand retry / bridge up /
+   latched), E-STOP feedback that says what acted, no gamepad wording.
+4. **Stand + E-STOP robustness** (Dec 2 02:39, red, robot): Ready's software stand gave up after one 3 s
+   `controller_manager` lookup and then waited for a gamepad X; E-STOP only reaches the drive bridge, which is not up
+   during homing / Ready, and a running Ready could still stand the robot after the press. Fix in progress (stand
+   retries; `fcctl estop` over ssh when no bridge acks; the press cancels the Ready); needs a restage.
+5. **Test pruning** (deferred): move ~117 off-demo tests (overhead_perception appearance / approach / net and pipeline
    off-path groups, robot clone_live / provision, sim_eval smokes, rollcal_live) behind an opt-in marker.
 
 ## Failures on stage
