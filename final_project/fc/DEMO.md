@@ -89,6 +89,12 @@ Settled Dec 1 (see "Decided Dec 1" above). Still open:
 1. **Network watchdog** on the robots ("network works but unusable" → switch): yes/no after the CODA rehearsal.
 2. **Match length** for the 5-min slot: ~3 min suggested; confirm in rehearsal.
 
+### (e) Operator familiarity
+
+1. **Walk through the UI controls** (Home: Home/Ready/Home all/Ready all, Fit field, Edit goals (L, arrows, Enter), Battery;
+   Play: modes strip, Space/Esc/G/P/E, F field lines, paused-match prompt) until every action is second nature; note
+   anything confusing so it gets fixed or cut.
+
 ### (d) Explorations
 
 1. **BCI**: Shrish has the headset and aims for demo condition on Dec 2; earlier code preserved at tag
