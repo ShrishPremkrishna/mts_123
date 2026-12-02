@@ -54,6 +54,10 @@ DEFAULTS = {
     "accel_vx": 0.6, "accel_wz": 2.0, "decel_vx": 0.0, "decel_wz": 0.0,
     "ball_decel": 0.149, "act_lag_s": 0.15, "fast_yaw_bias_deg": -8.0,
     "wall_margin_m": 0.20, "wall_brake": 0.8, "aggression": 0.75, "goto_tol_m": 0.08,
+    # floor-tuned live (Dec 1 night regression: max_alat 0.4 made a 1.6 m turn circle at 0.8 m/s; dribble_side_m 0.09
+    # shimmied the robot sideways at the ball): the centripetal cap |vx wz| (m/s^2, 0 = off) and the dribble line's
+    # offset beside the ball line (TUNE comments explain both)
+    "max_alat": 0.4, "dribble_side_m": 0.09,
 }
 
 TUNE = {
@@ -68,7 +72,7 @@ TUNE = {
     # 2.5 % of moving samples vs Nov 27). shape caps the centripetal |vx wz| at max_alat m/s^2: vx slows (at decel_vx)
     # toward max_alat / |wz| for the turn wanted or still running, and wz waits for it. A pose older than pose_turn_s
     # (tag hidden, camera gap) lets wz decay to 0 and never speeds up or reverses (_smooth); brain stops ramp too
-    "max_alat": 0.4, "pose_turn_s": 0.3,
+    "pose_turn_s": 0.3,   # max_alat is a setting (DEFAULTS)
     # the walker clips backward vx at its max_vx_backward 0.3 (Nov 27 keeper: -0.75 commanded walked ~0.21 m/s); a
     # bigger ramp state only delayed reversals. On a robot the app overrides max_vx_back with the stack's reported
     # back cap (fcctl status back_cap: --back-cap, else 0.3; app._with_back_cap). Keeper on its line (guard): vx accel (and braking) limit
@@ -111,7 +115,7 @@ TUNE = {
     # the robot walks a line this far beside the ball line, so the ball sits beside the nose (in front of a front
     # leg) instead of riding under the chest (Dec 1 floor: a ball 8-20 cm off the nose line moved ~2x faster and
     # stalled half as often as a centred one); the ball sits on the field-centre side of the robot
-    "dribble_side_m": 0.09,
+    # dribble_side_m is a setting (DEFAULTS)
     # vs a human: contested ball, hard roles, wide-mouth keeper, occlusion
     "contest_dv": 0.3, "contest_hold_s": 1.0, "contest_self_m": 0.15, "contest_wall_m": 0.12, "contest_tau_p": 0.05,
     "contest_near_m": 0.4, "contest_tau_s": 0.4, "contest_horizon_s": 0.5, "contest_commit_s": 0.6,

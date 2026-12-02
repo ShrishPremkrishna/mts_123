@@ -30,7 +30,7 @@ def run(brain, w_fn, n, params=P, dt=1 / 30):
 
 
 def test_settings_are_few_and_everything_else_is_fixed_tuning():
-    assert len(DEFAULTS) <= 15 and not set(DEFAULTS) & set(TUNE)
+    assert len(DEFAULTS) <= 17 and not set(DEFAULTS) & set(TUNE)
     assert merged({"max_vx": 0.9})["max_vx"] == 0.9 and merged({})["dribble_close"] == 0.55
 
 
@@ -412,7 +412,7 @@ def test_dribble_meets_a_rolling_ball_ahead_and_carries_it_near_centre():
     _, d = b.decide(w, DR)
     assert d["intercept"][1] > -0.3  # aims where the ball will be, not where it is
     b = Brain(BLUE, F)  # behind the ball on our (offset) line: carry, firm hit, gentle turning
-    side = TUNE["dribble_side_m"]
+    side = DEFAULTS["dribble_side_m"]
     res = run(b, lambda t: world(t, (-0.29, side, 0.0), (0.0, 0.0)), 30, DR)
     cmd, d = res[-1]
     assert d["phase"] in ("dr_carry", "dr_chase", "dr_shot") and cmd.vx >= 0.45 and abs(cmd.wz) < 0.5
@@ -423,7 +423,7 @@ def test_dribble_keeps_the_ball_beside_the_nose_on_the_field_centre_side():
     """The robot walks dribble_side_m beside the ball line (the ball in front of a front leg, not under the chest),
     on the far side from the centre line, so the ball sits toward the middle; by a side fence where that line is
     outside the keep-in area it takes the other side."""
-    side = TUNE["dribble_side_m"]
+    side = DEFAULTS["dribble_side_m"]
     assert 0.08 <= side <= 0.12
     for by in (0.5, -0.5):
         b = Brain(BLUE, F)
@@ -454,7 +454,7 @@ def test_dribble_snaps_to_a_deflected_ball():
 
 def test_dribble_line_mode_slides_off_lateral_error_without_turning():
     b = Brain(BLUE, F)
-    cmd, d = b.decide(world(0.0, (-0.45, TUNE["dribble_side_m"] + 0.06, 0.0), (0.0, 0.0)), DR3)
+    cmd, d = b.decide(world(0.0, (-0.45, DEFAULTS["dribble_side_m"] + 0.06, 0.0), (0.0, 0.0)), DR3)
     assert b.dr_line and d["phase"].startswith("dr_")
     assert cmd.vy < 0 and abs(cmd.wz) < 0.05  # robot left of the line: slide right, small error inside the deadband
 
@@ -916,7 +916,7 @@ def _shaped(q, start, cmds, dt=1 / 30):
 def test_shape_caps_the_centripetal_acceleration_by_slowing_first():
     """Nov 30 floor: the falls came in fast yaw swings at speed. A hard turn wanted at 0.8 m/s slows vx (at decel_vx)
     while wz waits; |vx wz| never passes max_alat and no axis jumps."""
-    q, dt, ac = SOFT, 1 / 30, TUNE["max_alat"]
+    q, dt, ac = SOFT, 1 / 30, DEFAULTS["max_alat"]
     seq = _shaped(q, Cmd(0.8, 0, 0), [Cmd(0.8, 0, 1.2)] * 90)
     prev = Cmd(0.8, 0, 0)
     for c in seq:
