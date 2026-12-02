@@ -22,7 +22,7 @@ Read this first, then [AGENTS.md](../../AGENTS.md) (rules: git, docs, robot safe
 - **Floor results decide.** The sim is not trusted; it is a quick sanity check only. Get real runs from the owner fast.
 - **Field:** the size is per site (the camera fit measures it). Measurements are between **corner-tag centres** (the tag
   centres sit on the field corners). The corner tags are **raised**: `eye_field_tag_height` 0.311 in params.json is
-  right. Goal mouth **1.27 m**. Current site numbers: _pending from the owner_.
+  right. Goal mouth **1.27 m**. Current site (owner-confirmed Dec 1): **3.25 × 2.87 m** between tag centres, mouth 1.27 m (config/field.json). Fit field uses this rectangle (`eye_fit_measured_field` true): the free tag survey mis-sized the field and picked 93° / 2.78 m; the real pixels fit 104° / 2.41 m at 1 px.
 - **Camera:** phone on the **0.5× lens**; the phone's height can be changed as needed.
 - **Reversing is allowed** when it does something. The problem was useless forward/back jitter (84 per min Dec 1).
 - **Goal target** (≥ 2 per game) stays as is; judged on the floor, not in the sim.
