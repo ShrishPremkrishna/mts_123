@@ -30,7 +30,7 @@ def run(brain, w_fn, n, params=P, dt=1 / 30):
 
 
 def test_settings_are_few_and_everything_else_is_fixed_tuning():
-    assert len(DEFAULTS) <= 35 and not set(DEFAULTS) & set(TUNE)   # 35: gait_mode (Dec 2)
+    assert len(DEFAULTS) <= 36 and not set(DEFAULTS) & set(TUNE)   # 36: shot_vx (Dec 2)
     assert merged({"max_vx": 0.9})["max_vx"] == 0.9 and merged({})["dribble_close"] == 0.55
 
 
@@ -1528,3 +1528,70 @@ def test_keeper_positions_on_the_ball_of_gk_lag_s_ago_and_decides_on_the_current
         b.decide(World(i / 30, Ball(1.0, 0.5, 0.0, 0.0, i / 30), me(i / 30, 0.0)), ql)
     _, d = b.decide(World(1.0, Ball(gx + 0.25, 0.0, -0.05, 0.0, 1.0), me(1.0, 0.0)), ql)
     assert d["phase"].startswith("clear")
+
+
+
+def test_shot_fires_only_lined_up_in_range_with_a_clear_path_then_releases():
+    """shot_vx: the striker in line mode near the attacked goal, lined up, the ball's path to the goal line clear of
+    the keeper's body: through the ball at shot_vx; the ball running ahead or the keeper's floor near: release (stop
+    pushing) for shot_hold_s; off: the dribble's own speed, untouched."""
+    q = {**P, **TASK, "max_vx": 0.8, "shot_vx": 0.45}
+    gx = WF.length / 2
+    B, u = (gx - 0.8, 0.0), (1.0, 0.0)
+    me = Pose(B[0] - 0.27, 0.0, 0.0)
+    clear_k, block_k = Pose(gx - 0.25, 0.35, 0.0), Pose(gx - 0.25, 0.1, 0.0)
+
+    def shot(b=None, pose=me, ball=B, uu=u, herr=0.0, le=0.0, gap=0.0, others=(clear_k,), t=0.0, qq=q):
+        b = b or Brain(BLUE, WF)
+        b.dr_line, b.dr_bv = True, (0.3, 0.0)
+        return b._shot(pose, ball, uu, herr, le, gap, list(others), 0.2, t, qq), b
+
+    v, b = shot()
+    assert v == 0.45 and b.shot == 1                                            # fires
+    assert shot(qq={**q, "shot_vx": 0.0})[0] == 0.2                             # off: the dribble's speed
+    assert shot(herr=math.radians(TUNE["shot_deg"] + 2))[0] == 0.2              # heading off
+    assert shot(le=TUNE["shot_lat"] + 0.02)[0] == 0.2                           # off the line
+    assert shot(ball=(gx - TUNE["shot_range_m"] - 0.1, 0.0))[0] == 0.2          # out of range
+    assert shot(others=(block_k,))[0] == 0.2                                    # the keeper covers the path
+    assert shot(gap=TUNE["shot_gap_m"] + 0.01)[0] == 0.2                        # not at the ball
+    assert shot(uu=unit(0.8, 0.8))[0] == 0.2                                    # the push misses the mouth
+    b2 = Brain(BLUE, WF)
+    b2.dr_line = False
+    assert b2._shot(me, B, u, 0.0, 0.0, 0.0, [clear_k], 0.2, 0.0, q) == 0.2 and b2.shot == 0   # line mode only
+    # release: the ball ran ahead -> stop pushing while it rolls, then play on
+    _, b = shot()
+    assert shot(b, gap=TUNE["shot_gap_m"] + 0.06, t=0.1)[0] == 0.0 and b.shot == 2
+    assert shot(b, gap=0.5, t=0.5)[0] == 0.0                                    # the ball still rolling: held
+    assert shot(b, gap=0.5, t=0.1 + TUNE["shot_hold_s"] + 0.05)[0] == 0.2 and b.shot == 0
+    # release at the keeper's floor + shot_rel_m, even with the ball still on the nose
+    _, b = shot()
+    d = 2 * WF.robot_radius + P["opp_gap_m"] + TUNE["shot_rel_m"] - 0.01        # just inside the release ring
+    near = Pose(me.x + 0.8 * d, me.y + 0.6 * d, 0.0)
+    assert shot(b, others=(near,), t=0.1)[0] == 0.0 and b.shot == 2
+
+
+def test_shot_strikes_and_releases_in_decide_and_the_guard_keeps_the_body_gap():
+    """Closed loop (ideal walker, the ball kept just ahead of the nose): a striker carrying the ball past a keeper
+    whose body is 0.3 m off the ball line strikes, releases, and never comes closer than the guard's floor;
+    off: no shot state."""
+    gx, rr = WF.length / 2, WF.robot_radius
+    K = (gx - 0.35, 0.30)
+    floor = 2 * rr + P["opp_gap_m"]
+    for on in (0.45, 0.0):
+        q = {**P, **TASK, "max_vx": 0.8, "shot_vx": on}
+        b = Brain(BLUE, WF)
+        x, y, yaw, bx, bvx = gx - 1.1, 0.0, 0.0, gx - 1.1 + 0.27, 0.0
+        seen, dmin = set(), 9.0
+        for i in range(150):
+            t = i / 30
+            w = World(t, Ball(bx, 0.0, bvx, 0.0, t),
+                      {"blue": RobotObs("blue", Pose(x, y, yaw), t), "red": RobotObs("red", Pose(*K, math.pi / 2), t)})
+            cmd, d = b.decide(w, q)
+            seen.add(d.get("shot"))
+            c, s = math.cos(yaw), math.sin(yaw)
+            x, y, yaw = x + (c * cmd.vx - s * cmd.vy) / 30, y + (s * cmd.vx + c * cmd.vy) / 30, yaw + cmd.wz / 30
+            nb = max(bx, x + 0.27)
+            bvx, bx = (nb - bx) * 30, nb
+            dmin = min(dmin, math.hypot(x - K[0], y - K[1]))
+        assert dmin > floor - 0.01, dmin
+        assert ({"strike", "release"} <= seen) if on else (seen == {None})

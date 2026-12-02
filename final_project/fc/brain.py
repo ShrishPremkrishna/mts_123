@@ -96,6 +96,12 @@ constant in TUNE, measured or found in the sim; notes/brain.md has the experimen
                     *_out ones; the gait commitment still holds). While in or committing to the fast gait the
                     gait_tune "fast" values apply (gentler lateral accel and braking, longer lookahead, softer touch)
                     (_gallop, _gait_p). Floor: untested (sim only, Dec 2)
+  shot_vx           the shot, m/s (0 = off; at most gait_lo, trot): in dribble line mode, the ball within
+                    shot_range_m of the attacked goal line, lined up (shot_deg, shot_lat), at the ball, the push ray
+                    inside the mouth and the ball's path to the goal line clear of every other robot's body: walk
+                    through the ball at shot_vx; then release (stop pushing, shot_hold_s at most) once the ball runs
+                    ahead or another robot is within the guard floor + shot_rel_m, instead of following it into the
+                    keeper. The guards stay on the body unchanged (_shot; dbg shot strike / release)
 """
 from __future__ import annotations
 
@@ -154,6 +160,9 @@ DEFAULTS = {
     # the gait as a decision (_gallop): "auto" = today (the gait follows the wanted vx), "trot" = never the fast gait
     # (max_vx capped at gait_lo), "gallop" = the fast gait wherever there is room (app CHOICES)
     "gait_mode": "auto",
+    # the shot (_shot), m/s, 0 = off: lined up near the attacked goal with a clear path past its keeper, walk through
+    # the ball at this speed (absolute), then release it instead of following it into the keeper
+    "shot_vx": 0.0,
 }
 
 TUNE = {
@@ -262,6 +271,14 @@ TUNE = {
     # aim_switch_m (m) over onto it: about where its body (+ a ball radius, 0.27 m) starts to cover the aim point
     # (keeper tag noise and its shuffle are a few cm)
     "aim_gk_m": 0.6, "aim_switch_m": 0.2,
+    # the shot (shot_vx on, _shot): the ball within shot_range_m (m) of the attacked goal line, heading within
+    # shot_deg (deg) of the push and lateral error within shot_lat (m), the surface gap under shot_gap_m (m: in
+    # touch), the path ball -> goal line shot_clear_m (m) beyond a body + ball of every other robot. Release at a gap
+    # over shot_gap_m + 0.05 (the ball ran ahead) or another robot within the guard floor + shot_rel_m (m; set piece
+    # at the floor's ball decel, 60 seeds: 0.15, before the guard brakes, 7 goals; 0.05, 10; 0, 9); stop pushing for
+    # shot_hold_s (s) or until the ball is slower than shot_roll_v (m/s)
+    "shot_range_m": 1.2, "shot_deg": 15.0, "shot_lat": 0.06, "shot_gap_m": 0.10, "shot_clear_m": 0.0,
+    "shot_rel_m": 0.05, "shot_hold_s": 1.0, "shot_roll_v": 0.05,
     # gait_mode gallop (_fast_gate with these thresholds every tick, _gallop). Walker, robot-measured: trot 0.35 ->
     # 0.32 m/s, 0.49 -> 0.36 (ceiling); fast 0.6 -> 0.62, 0.7 -> ~0.6. Dec 2 step trials: straight trot 6-7 deg tilt,
     # straight fast 11-13 deg (and it yaws on its own), trot arcs 5-7, a 180 deg turn in a goto 46.8; the tips came
@@ -482,6 +499,7 @@ class Brain:
         self.jk: tuple | None = None  # coach: low-passed shadow point J (x, y, t)
         self.ot: dict = {}           # other robots: id -> (t, x, y, vx, vy) last fix and low-passed velocity
         self.aim_side = 0.0          # aim_open_m: side of the attacked mouth away from its keeper (+-1 = +-y; 0 none)
+        self.shot, self.shot_t = 0, -1e9  # shot_vx: 0 none, 1 strike, 2 release (since shot_t) (_shot)
         self.bh: list = []           # gk_lag_s: recent ball estimates (t, B, bv) for the keeper's positioning
         self._wk, self._wl = None, []  # fence / net segments (_walls) and the field + margins they were built for
 
@@ -1433,6 +1451,8 @@ class Brain:
         clear = c + p["clear_margin"]
         fresh = t - self.dr_t > 0.5
         self.dr_t = t
+        if fresh:
+            self.shot = 0
         # ball velocity: light low-pass; a big change of direction/speed is a deflection -> snap and re-solve
         sp = math.hypot(bv[0], bv[1])
         deflect = False
@@ -1544,6 +1564,7 @@ class Brain:
                     wall = min(f.length / 2 - abs(B[0]), f.width / 2 - abs(B[1])) < c + 0.05  # (a wall ball may
                     rel = max(0.15 if wall else 0.0, rel * clamp(1.0 - (abs(le) - 0.06) / 0.08, 0.0, 1.0))  # not let us)
                 v_des = min(v_des, max(0.0, vb) + rel)
+        v_des = self._shot(pose, B, u, herr, le, gap, others, v_des, t, p)
         sd = p["spin_deg"]
         if sd > 0:  # one continuous speed law: cos^2 of the carrot's bearing, an arc (>= arc_vx) up to spin_deg
             out = min(sd, p["spin_out_deg"]) if self.dr_spin and not fresh else sd
@@ -1591,7 +1612,47 @@ class Brain:
                "intercept": [round(P[0], 3), round(P[1], 3)], "kappa": round(kap, 2), "v_des": round(v_des, 2)}
         if deflect:
             dbg["deflect"] = 1
+        if self.shot:
+            dbg["shot"] = "strike" if self.shot == 1 else "release"
         return Cmd(v, vy, wz, phase), dbg
+
+    def _shot(self, pose: Pose, B, u, herr: float, le: float, gap: float, others, v_des: float, t: float,
+              p: dict) -> float:
+        """shot_vx on: the dribble's speed v_des for a shot (self.shot 0 none, 1 strike, 2 release). Strike: in line
+        mode, the ball within shot_range_m of the attacked goal line, heading within shot_deg of the push and the
+        lateral error within shot_lat (1.5x once striking), the push ray crossing the goal line inside the mouth and
+        its path from the ball clear of every other robot's body (robot_radius + ball_radius + shot_clear_m from the
+        segment): walk through the ball at shot_vx (absolute), so it leaves with the trot's full speed. Release: once
+        the ball runs clearly ahead (surface gap > shot_gap_m + 0.05) or another robot is within the guard's floor +
+        shot_rel_m, stop pushing (v_des 0) for shot_hold_s or until the ball is slower than shot_roll_v, then play on.
+        The guards stay on the body as always: the shot gives the ball speed before they bite, it never loosens them."""
+        if p["shot_vx"] <= 0:
+            self.shot = 0
+            return v_des
+        f = self.f
+        rr, br = f.robot_radius, f.ball_radius
+        if self.shot == 2:
+            bs = math.hypot(*(self.dr_bv or (0.0, 0.0)))
+            if t - self.shot_t < p["shot_hold_s"] and (t - self.shot_t < 0.3 or bs > p["shot_roll_v"]):
+                return 0.0
+            self.shot = 0
+        k = 1.5 if self.shot == 1 else 1.0
+        ok = (self.dr_line and abs(self.att_x - B[0]) <= p["shot_range_m"] and gap < p["shot_gap_m"]
+              and abs(herr) < math.radians(p["shot_deg"]) * k and abs(le) < p["shot_lat"] * k
+              and abs(u[0]) > 1e-3 and (self.att_x - B[0]) * u[0] > 0)
+        if ok:
+            s = (self.att_x - B[0]) / u[0]
+            G = (self.att_x, B[1] + s * u[1])
+            ok = abs(G[1]) < f.goal_width / 2 - br and all(
+                seg_dist(B, G, (o.x, o.y)) > rr + br + p["shot_clear_m"] for o in others)
+        if self.shot == 1:
+            floor = max(p["opp_stop_m"] - 0.09 * clamp(p["aggression"], 0.0, 1.0), 2 * rr + p["opp_gap_m"])
+            near = any(math.hypot(pose.x - o.x, pose.y - o.y) < floor + p["shot_rel_m"] for o in others)
+            if gap > p["shot_gap_m"] + 0.05 or near:
+                self.shot, self.shot_t = 2, t
+                return 0.0
+        self.shot = 1 if ok else 0
+        return min(p["max_vx"], p["shot_vx"]) if ok else v_des
 
     def _dr_side(self, P, u, n, p: dict) -> float:
         """Signed offset (m, along n) of the line we walk beside the ball line: the ball on our field-centre side

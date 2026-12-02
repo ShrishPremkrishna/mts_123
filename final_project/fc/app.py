@@ -97,6 +97,7 @@ LIMITS = {
     "fast_gate_deg": (0.0, 90.0), "wall_room_vmin": (0.0, 0.5), "wall_along_deg": (0.0, 45.0),
     "gk_sweep_v": (0.0, 0.5), "opp_gap_m": (-0.1, 0.3), "opp_push_v": (0.0, 0.4), "opp_ball_gap_m": (-0.2, 0.1),
     "aim_open_m": (0.0, 0.4), "gk_lag_s": (0.0, 1.0),
+    "shot_vx": (0.0, 0.45),   # trot only: at most gait_lo (brain._shot)
 }
 LIMITS.update(FLOW_LIMITS, record=(0, 1), rec_fps=(2, 30))
 LIMITS.update(shot_vmin=(0.05, 3.0), shot_horizon_s=(0.5, 10.0), shot_mouth_margin=(0.0, 0.5), shot_end_s=(0.1, 2.0),
