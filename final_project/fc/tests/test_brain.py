@@ -30,7 +30,7 @@ def run(brain, w_fn, n, params=P, dt=1 / 30):
 
 
 def test_settings_are_few_and_everything_else_is_fixed_tuning():
-    assert len(DEFAULTS) <= 26 and not set(DEFAULTS) & set(TUNE)
+    assert len(DEFAULTS) <= 32 and not set(DEFAULTS) & set(TUNE)
     assert merged({"max_vx": 0.9})["max_vx"] == 0.9 and merged({})["dribble_close"] == 0.55
 
 
@@ -935,6 +935,147 @@ def test_fence_ball_room_only_for_a_push_into_the_fence():
     assert b._wall_room(into, (B[0] + 0.15, B[1] - 0.05), want, dict(dbg), [], 0.1, ROOM)[1]["phase"] == "dr_carry"
 
 
+FLOOR = Field(length=3.33, width=2.87, goal_width=1.27, goal_depth=0.30, ball_radius=0.089, robot_radius=0.18)
+ROOM2 = {**ROOM, "wall_room_vmin": 0.05}
+
+
+def test_fence_room_judges_the_push_not_the_approach():
+    """Run 20261202T081924Z t 100-107 s: a dead ball on the end fence beside the post, blue routing below it; robot ->
+    ball pointed into the fence mid-approach, so it backed off 3 times without a touch. wall_room_vmin: only a push in
+    contact (planned push and robot -> ball both into the fence) fires it; a path into the mouth is a shot."""
+    c = WF.ball_radius + WF.robot_radius
+    B = (0.3, WF.width / 2 - WF.ball_radius - 0.01)              # on the north fence
+    into = Pose(0.3, B[1] - c - 0.05, math.pi / 2)
+    want = Cmd(0.4, 0, 0, "x")
+
+    def phase(dbg, q=ROOM2, pose=into, ball=B):
+        return Brain(BLUE, WF)._wall_room(pose, ball, want, dict(dbg), [], 0.0, q)[1]["phase"]
+
+    assert phase({"phase": "dr_chase"}, q=ROOM) == "wall_room"                         # off: the old trigger
+    assert phase({"phase": "dr_chase", "push": [0.0, 1.0]}) == "dr_chase"              # approach: never
+    assert phase({"phase": "dr_carry", "push": [0.0, 1.0]}) == "wall_room"             # blocked carry: backs off
+    assert phase({"phase": "clear_push", "push": [0.0, 1.0]}) == "wall_room"
+    assert phase({"phase": "dr_carry", "push": [0.97, 0.26]}) == "dr_carry"            # planned along it: slides
+    # the floor ball beside the post, carried at 29 deg off +x: its path enters the mouth
+    Bp = (1.546, -0.775)
+    k = Pose(Bp[0] - 0.27 * math.cos(0.5), Bp[1] - 0.27 * math.sin(0.5), 0.5)
+    run_q = {**ROOM2}
+    assert Brain(RED, FLOOR)._wall_room(k, Bp, want, {"phase": "dr_carry", "push": [0.6, 0.8]}, [], 0.0,
+                                        run_q)[1]["phase"] == "dr_carry"
+
+
+def test_fence_room_dead_ball_backs_off_then_replans_without_holding():
+    """A blocked carry into the fence still backs off (owner, Dec 1); a dead ball is not waited for (no rebound)."""
+    c = WF.ball_radius + WF.robot_radius
+    B = (0.3, WF.width / 2 - WF.ball_radius - 0.01)
+    dbg = {"phase": "dr_carry", "push": [0.0, 1.0]}
+    for bv, expect_hold in (((0.0, 0.0), False), ((0.0, -0.2), True)):
+        b = Brain(BLUE, WF)
+        pose, dt, log = Pose(0.3, B[1] - c - 0.05, math.pi / 2), 1 / 30, []
+        for i in range(90):
+            cmd, d = b._wall_room(pose, B, Cmd(0.4, 0, 0, "dr_carry"), dict(dbg), [], i * dt, ROOM2, bv)
+            log.append(d)
+            pose = Pose(pose.x, pose.y + math.sin(pose.yaw) * cmd.vx * dt, pose.yaw) if d["phase"] == "wall_room" \
+                else Pose(pose.x, B[1] - c - 0.3, pose.yaw)   # after: re-plans (here: stays out of reach)
+        assert log[0]["phase"] == "wall_room"                                 # backs off at once
+        assert any(d.get("hold") for d in log) == expect_hold                 # holds only for a moving ball
+        assert log[-1]["phase"] == "dr_carry"                                 # then plays on
+
+
+def test_side_fence_ball_pushed_along_it_and_corner_ball_left_alone():
+    """Run 20261202T081924Z t 58-61 s: red pressed a corner ball 4 s. wall_along_deg: a side-fence ball is pushed
+    along the fence toward the attack goal, angled inward; a corner ball is not pressed (the attacker stands off)."""
+    b = Brain(BLUE, WF)
+    q = {**P, "wall_along_deg": 15.0}
+    B = (0.0, -WF.width / 2 + WF.ball_radius + 0.01)
+    u = b._wall_aim(B, (WF.length / 2, 0.0), q)
+    assert abs(u[0] - math.cos(math.radians(15))) < 1e-9 and u[1] > 0           # along +x, inward (+y)
+    assert b._wall_aim(B, (WF.length / 2, 0.0), P)[1] < 0                        # off: the bank, into the fence
+    ud = b._dr_dir(B, q)                                                           # feasible: <= 30 deg into it
+    assert ud[0] > 0.85 and b._out(B[0] - ud[0] * 0.3, B[1] - ud[1] * 0.3, q) == 0.0
+    # corner: stands off facing it, never closes in; off: dribbles at it
+    Bc = (-WF.length / 2 + 0.1, -WF.width / 2 + 0.1)
+    qa = {**q, **TASK, "role_mode": "attack"}
+    b = Brain(RED, WF)
+    pose = Pose(Bc[0] + 0.35, Bc[1] + 0.3, -2.3)
+    for i in range(60):
+        cmd, d = b.decide(World(i / 30, Ball(Bc[0], Bc[1], 0, 0, i / 30), {"red": RobotObs("red", pose, i / 30)}), qa)
+        assert d["phase"] == "corner_hold"
+        c, s = math.cos(pose.yaw), math.sin(pose.yaw)
+        pose = Pose(pose.x + (c * cmd.vx - s * cmd.vy) / 30, pose.y + (s * cmd.vx + c * cmd.vy) / 30, pose.yaw + cmd.wz / 30)
+    assert math.hypot(pose.x - Bc[0], pose.y - Bc[1]) > 0.5
+    _, d = Brain(RED, WF).decide(World(0, Ball(Bc[0], Bc[1], 0, 0, 0), {"red": RobotObs("red", pose, 0)}),
+                                 {**P, **TASK, "role_mode": "attack"})
+    assert d["phase"].startswith("dr_")
+
+
+def test_keeper_sweeps_a_dead_ball_off_its_line_never_goalward():
+    """Run 20261202T081924Z t 138-144 s: dead ball just inside the post, keeper on guard. gk_sweep_v: the keeper pushes
+    it along the goal line to the near side, out of the goal; never with a goalward component."""
+    q = {**P, "role_mode": "defend", "coach_task": "defend", "gk_sweep_v": 0.1}
+    hl = FLOOR.length / 2
+    B = (-hl + 0.12, -0.5)                      # blue defends west: own goal line x = -hl
+    keeper = (-hl + 0.2, -0.15, -math.pi / 2)    # on the goal-centre side, facing -y
+    b = Brain(BLUE, FLOOR)
+    _, d = b.decide(world(0.0, keeper, B), q)
+    assert d["phase"].startswith("sweep_")
+    u = b._sweep(Pose(*keeper), B, (0.0, 0.0), [], q)
+    assert u[0] > 0 and u[1] < -0.9                                        # along -y, out of the goal (+x)
+    assert Brain(BLUE, FLOOR)._sweep(Pose(*keeper), (B[0], 0.5), (0.0, 0.0), [], q)[1] > 0   # the ball's side
+    _, d = Brain(BLUE, FLOOR).decide(world(0.0, keeper, B), {**q, "gk_sweep_v": 0.0})
+    assert not d["phase"].startswith("sweep")                               # off: guard as before
+    assert Brain(BLUE, FLOOR)._sweep(Pose(*keeper), B, (0.3, 0.0), [], q) is None        # rolling: no
+    assert Brain(BLUE, FLOOR)._sweep(Pose(-hl + 0.2, -0.8, math.pi / 2), B, (0, 0), [], q) is None  # wrong side
+    assert Brain(BLUE, FLOOR)._sweep(Pose(*keeper), B, (0, 0), [Pose(B[0] + 0.05, -0.85, 0.0)], q) is None  # path
+    # hard guard: from the field side (ball goal-side of us) no velocity toward the ball
+    g = b._sweep_guard(Pose(B[0] + 0.25, B[1] + 0.1, math.pi), B, Cmd(0.3, 0.0, 0.0))
+    c = Pose(B[0] + 0.25, B[1] + 0.1, math.pi)
+    wx, wy = math.cos(c.yaw) * g.vx - math.sin(c.yaw) * g.vy, math.sin(c.yaw) * g.vx + math.cos(c.yaw) * g.vy
+    assert wx * (B[0] - c.x) + wy * (B[1] - c.y) <= 1e-9
+    # every sweep command over a short walk: the ball is never touched from the field side
+    b, pose = Brain(BLUE, FLOOR), Pose(*keeper)
+    for i in range(60):
+        cmd, d = b.decide(world(i / 30, (pose.x, pose.y, pose.yaw), B), q)
+        cc, s = math.cos(pose.yaw), math.sin(pose.yaw)
+        vx, vy = cc * cmd.vx - s * cmd.vy, s * cmd.vx + cc * cmd.vy
+        gap = math.hypot(B[0] - pose.x, B[1] - pose.y) - 0.269
+        if gap < 0.12 and B[0] < pose.x:   # ball goal-side of us
+            assert vx * (B[0] - pose.x) + vy * (B[1] - pose.y) <= 1e-6
+        pose = Pose(pose.x + vx / 30, pose.y + vy / 30, pose.yaw + cmd.wz / 30)
+
+
+def test_keeper_sweep_covers_the_squeezed_ball():
+    """Run 20261202T083907Z t 36-96 s: ball dead at (1.17, 0.39) pressed between blue (attack) and red (keeper)."""
+    q = {**P, "coach_task": "defend", "gk_sweep_v": 0.1}
+    u = Brain(RED, FLOOR)._sweep(Pose(1.35, 0.27, 1.536), (1.17, 0.39), (0.0, 0.0), [Pose(0.94, 0.37, 0.07)], q)
+    assert u is not None and u[0] < 0 and u[1] > 0.9                     # out to +y, away from the east goal
+
+
+def test_bodies_lean_on_a_ball_between_them_but_keep_the_gap_otherwise():
+    """Run 20261202T083907Z t 36-96 s: a dead ball between the two at 0.42 m centres, both held at 0 for 60 s.
+    opp_push_v: with the ball between them the floor is 2 r + opp_ball_gap_m and the closing speed <= opp_push_v."""
+    q = {**P, **TASK, "opp_push_v": 0.15, "opp_ball_gap_m": -0.08}
+    b, want, me = Brain(BLUE, WF), Cmd(0.4, 0.0, 0.0), Pose(0.0, 0.0, 0.0)
+    o = [Pose(0.42, 0.0, 0.0)]
+    assert b._opp_guard(me, want, o, P, None, (0.21, 0.0)).vx <= 1e-9            # off: held, as before
+    g = b._opp_guard(me, want, o, q, None, (0.21, 0.0))
+    assert 0.05 < g.vx <= 0.15 + 1e-9                                            # leans on it, slowly
+    assert b._opp_guard(me, want, o, q, None, (0.21, 0.3)).vx <= 1e-9            # ball not between: the gap
+    assert b._opp_guard(me, want, o, q).vx <= 1e-9                               # no ball: the gap
+    floor = 2 * WF.robot_radius + q["opp_ball_gap_m"]
+    assert b._opp_guard(me, want, [Pose(floor, 0, 0)], q, None, (floor / 2, 0.0)).vx <= 1e-9   # new floor holds
+    # two robots driven straight at each other with no ball between: never under 2 r + opp_gap_m
+    a, c = Brain(BLUE, WF), Brain(RED, WF)
+    pa, pc, mind = Pose(-0.4, 0.0, 0.0), Pose(0.4, 0.0, math.pi), 9.0
+    for i in range(150):
+        ga = a._opp_guard(pa, Cmd(0.3, 0, 0), [pc], q, None, (0.0, 1.0))
+        gc = c._opp_guard(pc, Cmd(0.3, 0, 0), [pa], q, None, (0.0, 1.0))
+        a.out, c.out = ga, gc
+        pa, pc = Pose(pa.x + ga.vx / 30, 0, 0), Pose(pc.x - gc.vx / 30, 0, math.pi)
+        mind = min(mind, pc.x - pa.x)
+    assert mind >= 2 * WF.robot_radius + DEFAULTS["opp_gap_m"] - 0.01
+
+
 def test_fence_ball_room_in_decide_any_role():
     """decide runs it on every role's command (here a stub dribble walking at a fence ball)."""
     b = Brain(BLUE, WF)
@@ -1080,7 +1221,7 @@ def test_goto_walks_keep_the_fence_and_robot_guards():
     res = run(Brain(BLUE, WF), lambda t: World(t, None, {"blue": RobotObs("blue", Pose(-0.6, 0.0, 0.0), t)}), 30, goto)
     assert abs(res[-1][0].vx - 0.35) < 1e-9 and "fence" not in res[-1][1]   # nothing in the way: the walk speed
     b, calls = Brain(BLUE, WF), []
-    b._opp_guard = lambda pose, w, others, p, vel=None: calls.append(len(others)) or Cmd(0.0, w.vy, w.wz, w.tag)
+    b._opp_guard = lambda pose, w, others, p, vel=None, ball=None: calls.append(len(others)) or Cmd(0.0, w.vy, w.wz, w.tag)
     res = run(b, lambda t: world(t, (-0.6, 0.0, 0.0), ball=None, other=(-0.15, 0.0, math.pi)), 5, goto)
     assert calls == [1] * 5 and all(c.vx == 0.0 for c, _ in res)   # the robot guard has the last word
     hw = WF.width / 2   # walking at the side fence (target beyond it), from inside the margin: braked to a crawl
@@ -1108,7 +1249,7 @@ def test_opp_guard_brakes_before_the_other_robot():
     side = b._opp_guard(Pose(0.0, 0.0, 0.0), Cmd(0.0, 0.3, 0.0), [Pose(0.40, 0.0, 0.0)], q)
     assert far.vx == 0.6 and near.vx < 0.15 and abs(side.vy - 0.3) < 1e-9  # passing sideways is not braked
     # owner, Dec 1: bodies opp_gap_m (6 cm) apart in every role, no creeping on at the stop line
-    floor = 2 * WF.robot_radius + TUNE["opp_gap_m"]
+    floor = 2 * WF.robot_radius + DEFAULTS["opp_gap_m"]
     for task in ("attack", "defend"):
         for role in ("attack", "defend"):
             b.role = role
@@ -1160,7 +1301,7 @@ def test_opp_guard_runs_without_a_coach_task_and_sees_closing_speed():
     assert coming.vx < near.vx - 0.2                    # the other robot walking at us: brake for the closing speed
     # decide: the guard runs whenever another robot is tracked (the Coach gives {} on a stale tag / unseen ball)
     calls = []
-    b._opp_guard = lambda pose, w, others, p, vel=None: calls.append(len(others)) or w
+    b._opp_guard = lambda pose, w, others, p, vel=None, ball=None: calls.append(len(others)) or w
     b.decide(world(0.0, (-0.6, 0.0, 0.0), ball=(0.3, 0.0), other=(0.0, 0.0, math.pi)), P)
     assert calls == [1]
     # a lost robot stops itself within blind_max_m: it stays an obstacle up to opp_keep_s, rolled by its velocity

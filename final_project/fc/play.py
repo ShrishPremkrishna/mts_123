@@ -61,6 +61,7 @@ ACTION = {
     "guard": "blocking", "block": "blocking", "return": "back to goal", "clear": "clearing", "unstick": "unsticking",
     "ball_lost": "looking for ball", "pose_stale": "can't see itself", "wall_room": "giving the ball room",
     "goto": "to kickoff spot", "goto_turn": "facing the field", "goto_done": "in position",
+    "corner_hold": "leaving the corner ball", "sweep": "sweeping off the line",
 }
 # app-made stop tags -> action label
 STOP_ACTION = {
@@ -79,6 +80,8 @@ TICKER = {
     "ball_lost": "lost the ball: holding still", "hold_goal": "lost the ball: guarding the goal centre",
     "pose_stale": "can't see its own tag: stopped", "wall_room": "ball on the fence: backing off to give it room",
     "goto": "walking to its kickoff spot", "goto_done": "in position",
+    "corner_hold": "ball stuck in a corner: standing off for the referee",
+    "sweep": "sweeping a dead ball off its goal line, out to the side",
 }
 
 
@@ -103,12 +106,14 @@ def _clamp(v: float, lo: float, hi: float) -> float:
 
 
 def phase_key(phase) -> str:
-    """Brain debug phase -> ACTION / TICKER key: clear_* -> clear, ball_lost* -> ball_lost, dr_X (dribble) -> X."""
+    """Brain debug phase -> ACTION / TICKER key: clear_* -> clear, sweep_* -> sweep, ball_lost* -> ball_lost, dr_X (dribble) -> X."""
     p = str(phase or "")
     if p.startswith("dr_"):
         return p[3:]
     if p.startswith("clear"):
         return "clear"
+    if p.startswith("sweep"):
+        return "sweep"
     if p.startswith("ball_lost"):
         return "ball_lost"
     return p

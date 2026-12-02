@@ -17,10 +17,10 @@ The system, from the top:
      pure pursuit bounded by lateral acceleration, line up behind it with the ball beside the nose (dribble_side_m),
      hit it firmly (closing 0.55 m/s) and keep driving through.
      Defend = keeper (_defend): hold the middle of the mouth, shift toward a threatening ball; walk back, block
-     or clear a slow ball in front of goal.
+     or clear a slow ball in front of goal, or sweep one off the goal line (gk_sweep_v).
   6. Safety on every command: fences (targets kept wall_margin_m off the fence segments; goal mouths are open, posts
      and nets kept robot_radius + goal_clear_m away; speed toward any of them capped to what can brake; a ball on a
-     fence is banked off it; 1v1 at a goal with our tag or the ball unseen: hold), any other tracked robot (no rams,
+     fence is banked off it, or pushed along it (wall_along_deg; a corner ball is left to the referee); 1v1 at a goal with our tag or the ball unseen: hold), any other tracked robot (no rams,
      bodies >= opp_gap_m apart, any role), contact speed near the ball, the gait band, rate limits (shape).
 
 Geometry: B = ball, u = unit push direction (ball -> aim point in the attack goal), n = u rotated +90 deg. For the robot
@@ -62,6 +62,24 @@ constant in TUNE, measured or found in the sim; notes/brain.md has the experimen
                     the aim < this, |wz| <= gate_wz, the run >= gate_run_m, the ball >= gate_ball_m away (unless
                     carrying it straight at the goal), no fence within gate_fence_m ahead, no robot within gate_opp_m;
                     else trot. Once fast, gait_min_fast_s holds as before (_fast_gate, _gait; dbg gait "gated")
+  wall_room_vmin    fence back-off judged on the push, m/s (0 = off: any phase, on the robot -> ball bearing, always
+                    the full hold): only a push in contact fires it (dr_carry, clear / sweep push) whose planned
+                    direction and robot -> ball both go into the fence; a ball path into the mouth is a shot; the
+                    hold waits only while the ball moves faster than this;
+                    a dead ball: back off, then re-plan at once (_wall_room)
+  wall_along_deg    side-fence ball, deg (0 = off: banked off the fence, a corner ball pushed into the corner): push
+                    along the fence toward the attack goal this far inward (_feasible_dir steepens it as the stage
+                    needs); a slow corner ball is not pressed, the attacker stands corner_off_m off it facing it until
+                    a referee frees it (_wall_aim, _corner_hold; dbg phase corner_hold)
+  gk_sweep_v        keeper sweep, m/s (0 = off): a ball slower than this just in front of our goal mouth (where the
+                    clear has no room), which the keeper is behind for the push and reaches first or with its stage
+                    clear of the other robot, is pushed along the goal line to its side and gk_sweep_deg out of the
+                    goal; no other robot may stand ahead on the ball's path, and the keeper never walks into the ball
+                    from the field side (no goalward touch); then guard (_sweep, _sweep_guard; dbg phase sweep_*)
+  opp_gap_m         bodies (robot_radius circles) never closer than this, m, any role (owner, Dec 1: 0.06)
+  opp_push_v, opp_ball_gap_m   lean on a shared ball, m/s (0 = off) and m: with the ball between us and the other
+                    robot the body floor is opp_ball_gap_m (-0.08: 0.28 m centres, the ball keeps them apart) and the
+                    closing speed is capped at opp_push_v, so both push the ball and it squeezes out (_opp_guard)
 """
 from __future__ import annotations
 
@@ -99,6 +117,19 @@ DEFAULTS = {
     "carrot_blend_deg": 0.0,
     # fast-gait entry gate (_fast_gate), deg, 0 = off: up-shift only when the fast stint will be a clean straight run
     "fast_gate_deg": 0.0,
+    # fence back-off judged on the push (_wall_room), m/s, 0 = off (any phase, robot -> ball bearing, always hold):
+    # only a carry / push contact fires it, and the hold waits only for a ball moving faster than this
+    "wall_room_vmin": 0.0,
+    # side-fence ball (_wall_aim), deg, 0 = off (bank shot, corner ball pushed into the corner): push along the fence
+    # toward the attack goal this far inward; a corner ball is not pressed, the attacker stands off (_corner_hold)
+    "wall_along_deg": 0.0,
+    # keeper sweep (_sweep), m/s, 0 = off: a ball slower than this at our goal mouth, which the keeper reaches first or
+    # without the other robot in the way, is pushed out along the goal line to the near side, never goalward
+    "gk_sweep_v": 0.0,
+    # other robots (_opp_guard): bodies (robot_radius circles) never closer than opp_gap_m, any role (owner, Dec 1).
+    # opp_push_v (m/s, 0 = off): with the ball between the two, the floor is opp_ball_gap_m instead (the ball keeps
+    # the bodies apart) and the closing speed is capped at opp_push_v: both lean on the ball
+    "opp_gap_m": 0.06, "opp_push_v": 0.0, "opp_ball_gap_m": -0.08,
 }
 
 TUNE = {
@@ -183,7 +214,6 @@ TUNE = {
     # (eye.KEEP_ROBOT_S carries every fix this long): a robot seen within it is on the field, its last fix an obstacle
     # (guard, steering) and a player for the Coach; it stops itself within blind_max_m, so that fix stays fair
     "opp_stop_m": 0.45, "opp_brake": 0.8, "opp_keep_s": 4.0,
-    "opp_gap_m": 0.06,      # bodies (robot_radius circles) never closer than this, any role (owner, Dec 1)
     "blind_goal_m": 0.5,    # 1v1: own tag or ball unseen > pose_turn_s within this of a goal line (by the mouth): hold
     # fences: a goal's posts and nets keep the robot body goal_clear_m away (owner, Dec 1: a few inches, so the keeper
     # does not snag on them); inside a margin the speed toward it shrinks by up to wall_rep_v (to 0: a guard never
@@ -193,6 +223,14 @@ TUNE = {
     # fence, our push more than wall_room_deg off the fence line -> back up to wall_room_m (centre to centre: a
     # 0.18 m surface gap) and hold
     "wall_room_ball_m": 0.04, "wall_room_deg": 60.0, "wall_room_m": 0.45,
+    # corner ball (wall_along_deg on): a ball within wall_ball_m of two fences and slower than corner_vmax (m/s) is
+    # not pressed: the attacker stands corner_off_m (centres) off it toward the field centre, facing it (a referee
+    # frees it)
+    "corner_off_m": 0.6, "corner_vmax": 0.15,
+    # keeper sweep (gk_sweep_v on): the ball at most gk_sweep_depth in front of our goal line (m), across the mouth,
+    # the keeper within gk_sweep_reach (centres, m); the push runs gk_sweep_deg out of the goal off the goal line,
+    # and no other robot may stand ahead of the ball on its first gk_sweep_len (m) within a ball + body
+    "gk_sweep_depth": 0.55, "gk_sweep_reach": 0.7, "gk_sweep_deg": 10.0, "gk_sweep_len": 0.4,
     # off by default: a forward <-> backward change of a small vx (|wanted| < 0.2 m/s) waits this long at zero
     "vx_reversal_hold_s": 0.0,
 }
@@ -350,6 +388,7 @@ class Brain:
         self.pushing = False
         self.returning = False
         self.clearing = False
+        self.sweeping, self.sweep_sg = False, 0.0  # keeper sweep on, and its latched side (+-1 = toward +-y)
         self.stuck_ref: tuple | None = None  # (t, x, y) where forward progress was last seen
         self.unstick_until = -1.0
         self.fast = False         # commanding the walker's fast gait (vx >= gait_hi)
@@ -461,14 +500,17 @@ class Brain:
         role, info = self._role(pose, B, t, p, bv)
         self.hold_goal = role == "defend" and self.b_state == "occluded"
         if role == "attack":
-            self.returning = self.clearing = False
-            want, dbg = self._attack_dribble(pose, B, bv, others, p, t, dt)
+            self.returning = self.clearing = self.sweeping = False
+            if self._corner_ball(B, bv, p):
+                want, dbg = self._corner_hold(pose, B, others, p)
+            else:
+                want, dbg = self._attack_dribble(pose, B, bv, others, p, t, dt)
         else:
             Bd, bvd = self.b_raw or (B, bv)
             want, dbg = self._defend(pose, Bd, bvd, others, p, t)
             if self.solo and not dbg["phase"].startswith("clear"):  # the dribble turn commitment, also
                 want = Cmd(want.vx, want.vy, self._turn_commit(want.wz, False, t, p), want.tag)  # for the goalie
-        want, dbg = self._wall_room(pose, B, want, dbg, others, t, p)
+        want, dbg = self._wall_room(pose, B, want, dbg, others, t, p, bv)
         want, dbg = self._unstick(pose, want, dbg, t, p)
         f = self.f
         if (not self.solo and abs(pose.x) > f.length / 2 - p["blind_goal_m"] and abs(pose.y) < f.goal_width / 2 + 0.3
@@ -477,11 +519,14 @@ class Brain:
             want, dbg["blind"] = Cmd(0.0, 0.0, 0.0, "blind"), "goal"
         if dbg["phase"] != "return" and not dbg["phase"].startswith("dr_"):
             want = self._pace(pose, B, want, p)
-        want = self._occ_scale(self._guards(pose, want, dbg, world, t, p), pose_occ, p)
+        want = self._occ_scale(self._guards(pose, want, dbg, world, t, p, B), pose_occ, p)
         if dbg["phase"] == "guard" and p["gk_accel_vx"] > p["accel_vx"]:
             p = {**p, "accel_vx": p["gk_accel_vx"], "decel_vx": max(p["decel_vx"], p["gk_accel_vx"])}
         self._fast_gate(pose, dbg, B if role == "attack" else None, others, p, B)
         cmd = self._smooth(want, dt, p, t)
+        if self.sweeping and role != "attack":   # the sweep's hard guard holds on the shaped command too
+            cmd = self._sweep_guard(pose, B, cmd)
+            self.sent(cmd)
         dbg.update(role=role, pose=[round(pose.x, 3), round(pose.y, 3), round(pose.yaw, 3)],
                    ball=[round(B[0], 3), round(B[1], 3)], **info)
         self._gait_dbg(dbg)
@@ -492,15 +537,15 @@ class Brain:
             dbg["ball_state"] = self.b_state
         return cmd, dbg
 
-    def _guards(self, pose: Pose, want: Cmd, dbg: dict, world: World, t: float, p: dict) -> Cmd:
+    def _guards(self, pose: Pose, want: Cmd, dbg: dict, world: World, t: float, p: dict, ball=None) -> Cmd:
         """Safety on every walking command, any role and goto: the fence guard, then no rams on any other robot on
-        the field (with or without a Coach task)."""
+        the field (with or without a Coach task; `ball` = our ball estimate, for a ball between the two)."""
         w0 = want.vx
         want, self.fenced = self._fence_guard(pose, want, p)  # (a fence guard's command passes the reversal hold)
         if self.fenced:
             dbg["fence"] = 1
         near, vel = self._movers(world, t, p)
-        want = self._opp_guard(pose, want, near, p, vel) if near else want
+        want = self._opp_guard(pose, want, near, p, vel, ball) if near else want
         self.slow |= want.vx < w0 - 1e-6   # a guard slowed us: a real slow-down for the gait commitment
         return want
 
@@ -919,36 +964,70 @@ class Brain:
         bx = clamp(bx, min(0.0, want.vx), max(0.0, want.vx))
         return Cmd(clamp(bx, -0.3, max(p["max_vx"], 0.3)), clamp(by, -p["max_vy"], p["max_vy"]), want.wz, want.tag), True
 
+    def _wall_near(self, B, p: dict) -> list:
+        """The fences a ball is within wall_ball_m of: "y" a side fence, "x" an end fence beside a mouth."""
+        wb, f = p["wall_ball_m"], self.f
+        near = []
+        if f.width / 2 - abs(B[1]) < wb:
+            near.append("y")
+        if f.length / 2 - abs(B[0]) < wb and abs(B[1]) >= f.goal_width / 2:
+            near.append("x")
+        return near
+
     def _wall_aim(self, B, aim, p: dict):
         """Push direction for a ball within wall_ball_m of a fence (None = not a wall ball): the robot cannot get
-        behind it, so it banks: at the goal mirrored through a side fence (the ball comes off it toward the goal),
-        into the corner for two fences (it comes out toward the centre). _feasible_dir then steepens it as needed."""
-        wb = p["wall_ball_m"]
-        f = self.f
-        hl, hw = f.length / 2, f.width / 2
-        near = []
-        if hw - abs(B[1]) < wb:
-            near.append("y")
-        if hl - abs(B[0]) < wb and abs(B[1]) >= f.goal_width / 2:
-            near.append("x")
+        behind it. Side fence: along it toward the attack goal, wall_along_deg inward (the walker pushes at 0.1-0.4
+        m/s, too slow for a bank to come off the fence); wall_along_deg 0: the old bank, at the goal mirrored through
+        the fence. Two fences: into the corner (with wall_along_deg on the attacker does not press it, _corner_hold).
+        _feasible_dir then steepens it as needed (a ball touching the fence is pushed ~22 deg into it: it slides)."""
+        near = self._wall_near(B, p)
         if not near:
             return None
         if len(near) == 2:
             return unit(math.copysign(1.0, B[0]), math.copysign(1.0, B[1]))
         if near[0] == "y":
-            yw = math.copysign(hw, B[1])
+            a = math.radians(p["wall_along_deg"])
+            if a > 0:
+                return math.copysign(math.cos(a), aim[0] - B[0]), -math.copysign(math.sin(a), B[1])
+            yw = math.copysign(self.f.width / 2, B[1])
             return unit(aim[0] - B[0], 2 * yw - aim[1] - B[1])
         return None  # end fence beside a goal: the goal is in that fence, aim straight (it slides along into the mouth)
 
-    def _wall_room(self, pose: Pose, B, want: Cmd, dbg: dict, others, t: float, p: dict):
+    def _corner_ball(self, B, bv, p: dict) -> bool:
+        """wall_along_deg on: a slow ball (< corner_vmax) within wall_ball_m of two fences: not pressed."""
+        return (p["wall_along_deg"] > 0 and math.hypot(bv[0], bv[1]) < p["corner_vmax"]
+                and len(self._wall_near(B, p)) == 2)
+
+    def _corner_hold(self, pose: Pose, B, others, p: dict):
+        """A ball in a corner: pressing it pins it (Dec 2 floor, run 20261202T081924Z t 57-61 s: red carried into a
+        corner ball 4 s with the fence guard on). Stand corner_off_m off it toward the field centre, facing it, until
+        it comes out (a referee frees it)."""
+        self.pushing = False
+        S = self._clamp_field((B[0] - unit(B[0], B[1])[0] * p["corner_off_m"],
+                               B[1] - unit(B[0], B[1])[1] * p["corner_off_m"]), p)
+        dbg = {"phase": "corner_hold", "target": [round(S[0], 3), round(S[1], 3)]}
+        if math.hypot(S[0] - pose.x, S[1] - pose.y) > 0.08:
+            return self._goto(pose, S, p, min(p["max_vx"], p["gait_lo"]), others, slow_r=0.2, allow_back=True,
+                              tag="corner_hold", back_blend=p["return_back_vx"]), dbg
+        err = wrap(math.atan2(B[1] - pose.y, B[0] - pose.x) - pose.yaw)
+        return Cmd(0.0, 0.0, self._head_db(err, p["k_turn"] * err, p), "corner_hold"), dbg
+
+    def _wall_room(self, pose: Pose, B, want: Cmd, dbg: dict, others, t: float, p: dict, bv=(0.0, 0.0)):
         """Give a fence ball room (owner, Dec 1 night: the robot pinned the ball on the fence, it could not bounce
         out). Any role: a ball whose centre is within ball_radius + wall_room_ball_m of a fence (side fences, end
         fences beside the mouths) that we are walking at (surface gap < 0.15 m, ball within 60 deg of the nose) with
         the push (robot -> ball) more than wall_room_deg off the fence line, into it, is not pushed: we back up the
         way we came to wall_room_m from the ball (centres), hold there facing it wall_room_s (it rebounds, or the
         referee frees it), then play on. A push along the fence (shallower) passes. Ends early once the ball moves
-        0.1 m. wall_room_s 0 = off."""
-        hold = p["wall_room_s"]
+        0.1 m. wall_room_s 0 = off.
+        wall_room_vmin on (Dec 2 floor, run 20261202T081924Z t 100-107 s: a dead ball on the end fence beside the
+        post, the dribble routing below it to push it along the fence into the mouth; robot -> ball mid-approach
+        pointed into the fence, so it backed off three times without a touch): only a push in contact fires it (the
+        carry dr_carry, a clear / sweep push), and only when both the planned push (dbg push) and the contact push
+        (robot -> ball) go into the fence; a push whose ball path crosses the goal line inside the mouth is a shot,
+        not into the fence; and the hold waits only while the ball moves faster
+        than wall_room_vmin (a dead ball never rebounds): backed off, the robot re-plans at once."""
+        hold, vmin = p["wall_room_s"], p["wall_room_vmin"]
         rm = self.room
         if rm is not None and (hold <= 0 or math.hypot(B[0] - rm[1], B[1] - rm[2]) > 0.1 or t >= rm[0] + hold + 2.0
                                or (rm[5] is not None and t >= rm[5] + hold)):
@@ -961,14 +1040,24 @@ class Brain:
             gap = math.hypot(dx, dy) - f.ball_radius - f.robot_radius
             if gap >= 0.15 or want.vx <= 0.05 or math.cos(wrap(math.atan2(dy, dx) - pose.yaw)) < 0.5:
                 return want, dbg
+            if vmin > 0 and dbg.get("phase") not in ("dr_carry", "clear_push", "sweep_push"):
+                return want, dbg   # route / chase / approach: robot -> ball is not the push we will make
             u = unit(dx, dy)
             hl, hw = f.length / 2, f.width / 2
             fences = [(hw - abs(B[1]), 0.0, -math.copysign(1.0, B[1]))]   # (ball distance, inward normal)
             if abs(B[1]) >= f.goal_width / 2:
                 fences.append((hl - abs(B[0]), -math.copysign(1.0, B[0]), 0.0))
             into = math.sin(math.radians(p["wall_room_deg"]))
-            if not any(d < f.ball_radius + p["wall_room_ball_m"] and -(u[0] * nx + u[1] * ny) > into
-                       for d, nx, ny in fences):
+
+            def pinned(d, nx, ny, u):   # the ball on this fence and the push u into it
+                if d >= f.ball_radius + p["wall_room_ball_m"] or -(u[0] * nx + u[1] * ny) <= into:
+                    return False
+                if vmin > 0 and nx:  # end fence: a ball path crossing the goal line inside the mouth is a shot
+                    return abs(B[1] + u[1] / u[0] * (-nx * hl - B[0])) >= f.goal_width / 2
+                return True
+
+            pu = dbg.get("push") if vmin > 0 else None   # the planned push must agree (a carry is lined up within
+            if not any(pinned(*fc, u) and (pu is None or pinned(*fc, pu)) for fc in fences):   # ~17 deg of it)
                 return want, dbg
             S = self._clamp_field((B[0] - u[0] * p["wall_room_m"], B[1] - u[1] * p["wall_room_m"]), p)
             self.room = rm = [t, B[0], B[1], S[0], S[1], None]   # since, ball, standoff, arrived at
@@ -976,6 +1065,9 @@ class Brain:
         if rm[5] is None and (math.hypot(S[0] - pose.x, S[1] - pose.y) < 0.03 or t >= rm[0] + 2.0
                               or math.hypot(pose.x - B[0], pose.y - B[1]) >= p["wall_room_m"] - 0.02):
             rm[5] = t
+        if rm[5] is not None and vmin > 0 and math.hypot(bv[0], bv[1]) < vmin:
+            self.room = None   # backed off and the ball is dead: no rebound to wait for, play on (re-plan)
+            return want, dbg
         self.pushing = False
         if rm[5] is None:   # back up straight (allow_back: the standoff is right behind us)
             cmd = self._goto(pose, S, p, min(p["max_vx"], p["gait_lo"]), others, slow_r=0.1, allow_back=True,
@@ -985,13 +1077,17 @@ class Brain:
         return cmd, {**dbg, "phase": "wall_room", "target": [round(S[0], 3), round(S[1], 3)], "hold": rm[5] is not None}
 
     # ------------------------------------------------------------------ other robots
-    def _opp_guard(self, pose: Pose, want: Cmd, others, p: dict, vel=None) -> Cmd:
+    def _opp_guard(self, pose: Pose, want: Cmd, others, p: dict, vel=None, ball=None) -> Cmd:
         """Any other robot (Coach task or not): the closing speed is capped at what brakes at opp_brake (after
         act_lag_s) before opp_stop_m centre distance, and our share is that cap minus the other robot's own speed at
         us (vel, from _movers): no body rams; a ball between the two (0.54 m) still gets played. The ball player
         (Coach task attack, or role attack without a task) stops 0.09 aggression m closer, but no role
         closes in below 2 robot_radius + opp_gap_m and nobody creeps on at the stop line (owner, Dec 1: keeper and
-        attacker tangled at ~1 inch)."""
+        attacker tangled at ~1 inch).
+        opp_push_v on (Dec 2 floor, run 20261202T083907Z t 36-96 s: a dead ball pressed between attacker and keeper
+        at exactly 0.42 m centres, both held at 0 for 60 s): with `ball` between the two (its centre projects inside
+        the centre segment, within ball_radius + robot_radius / 2 of it) the floor is 2 robot_radius + opp_ball_gap_m
+        (the ball keeps the bodies apart) and the closing speed is capped at opp_push_v: both lean on the ball."""
         c, s = math.cos(pose.yaw), math.sin(pose.yaw)
         vx, vy = c * want.vx - s * want.vy, s * want.vx + c * want.vy
         ox, oy = c * self.out.vx - s * self.out.vy, s * self.out.vx + c * self.out.vy
@@ -999,14 +1095,21 @@ class Brain:
         task = p.get("coach_task")
         if task == "attack" or (not task and self.role == "attack"):  # the ball player: a bit closer
             stop -= 0.09 * clamp(p["aggression"], 0.0, 1.0)
-        stop = max(stop, 2 * self.f.robot_radius + p["opp_gap_m"])  # every role: bodies opp_gap_m apart at least
+        rr = self.f.robot_radius
+        stop = max(stop, 2 * rr + p["opp_gap_m"])  # every role: bodies opp_gap_m apart at least
         for i, o in enumerate(others):
             d = math.hypot(pose.x - o.x, pose.y - o.y)
             nx, ny = unit(pose.x - o.x, pose.y - o.y)  # away from the other robot
             vin = -(vx * nx + vy * ny)
             va = max(0.0, vel[i][0] * nx + vel[i][1] * ny) if vel else 0.0  # the other robot coming at us
-            room = d - (max(0.0, -(ox * nx + oy * ny)) + va) * p["act_lag_s"] - stop
-            cap = max(0.0, math.sqrt(2 * p["opp_brake"] * max(0.0, room)) - va)
+            st, vcap = stop, math.inf
+            if p["opp_push_v"] > 0 and ball is not None and d > 1e-6:
+                bx_, by_ = ball[0] - pose.x, ball[1] - pose.y
+                along = -(bx_ * nx + by_ * ny)       # toward the other robot
+                if 0.0 < along < d and abs(bx_ * ny - by_ * nx) < self.f.ball_radius + 0.5 * rr:
+                    st, vcap = 2 * rr + p["opp_ball_gap_m"], p["opp_push_v"]
+            room = d - (max(0.0, -(ox * nx + oy * ny)) + va) * p["act_lag_s"] - st
+            cap = min(vcap, max(0.0, math.sqrt(2 * p["opp_brake"] * max(0.0, room)) - va))
             if vin > cap:
                 hit, vx, vy = True, vx + (vin - cap) * nx, vy + (vin - cap) * ny
         if not hit:
@@ -1105,11 +1208,12 @@ class Brain:
             return 0.0
         return math.copysign(max(abs(wz), p["wz_floor"]), wz)
 
-    def _frame(self, pose: Pose, B, p: dict):
+    def _frame(self, pose: Pose, B, p: dict, u0=None):
+        """Push frame at ball B: u (toward the attack goal, or u0 as given), n, a, l, phi (module doc)."""
         f = self.f
         hw = f.goal_width / 2 - f.ball_radius
         aim = (self.att_x, clamp(B[1] * p["aim_y_frac"], -hw, hw))
-        ux, uy = self._feasible_dir(B, self._wall_aim(B, aim, p) or unit(aim[0] - B[0], aim[1] - B[1]), p)
+        ux, uy = u0 or self._feasible_dir(B, self._wall_aim(B, aim, p) or unit(aim[0] - B[0], aim[1] - B[1]), p)
         nx, ny = -uy, ux
         rx, ry = pose.x - B[0], pose.y - B[1]
         a, l = rx * ux + ry * uy, rx * nx + ry * ny
@@ -1165,12 +1269,13 @@ class Brain:
         return self._clamp_field(wp(self.orbit_side), p)
 
     # ------------------------------------------------------------------ push (a defender clearing the ball)
-    def _clear_push(self, pose: Pose, B, others, p: dict, t: float):
+    def _clear_push(self, pose: Pose, B, others, p: dict, t: float, u0=None):
         """Walk round to the stage behind the ball (k_curve*|l| back), then on the shot line walk push_ahead
-        through it; on the line next to the ball but facing > push_max_heading_deg off: square up first."""
+        through it; on the line next to the ball but facing > push_max_heading_deg off: square up first. The shot
+        line points at the attack goal, or along u0 when given (the keeper sweep)."""
         f = self.f
         c = f.ball_radius + f.robot_radius
-        u, n, a, l, phi = self._frame(pose, B, p)
+        u, n, a, l, phi = self._frame(pose, B, p, u0)
         clear = c + p["clear_margin"]
         cone = math.radians(p["behind_cone_deg"])
         self.behind = abs(phi) > (cone - math.radians(15) if self.behind else cone)
@@ -1205,7 +1310,8 @@ class Brain:
         if self.pushing:  # slide onto the shot line with the weak lateral axis
             cmd = Cmd(cmd.vx, clamp(-p["k_vy"] * l, -p["max_vy"], p["max_vy"]) * (1 - w),
                       cmd.wz * p["push_turn_scale"], phase)
-        return cmd, {"phase": phase, "target": [round(tgt[0], 3), round(tgt[1], 3)], "lat": round(l, 3)}
+        return cmd, {"phase": phase, "target": [round(tgt[0], 3), round(tgt[1], 3)], "lat": round(l, 3),
+                     "push": [round(u[0], 3), round(u[1], 3)]}
 
     # ------------------------------------------------------------------ attack = dribble
     def _dr_eta(self, pose: Pose, Q, u, p: dict) -> float:
@@ -1400,6 +1506,7 @@ class Brain:
             vy = clamp(-p["k_vy"] * le, -p["max_vy"], p["max_vy"])
         self.pushing = phase == "dr_carry"
         dbg = {"phase": phase, "target": [round(carrot[0], 3), round(carrot[1], 3)], "lat": round(le, 3),
+               "push": [round(u[0], 3), round(u[1], 3)],
                "intercept": [round(P[0], 3), round(P[1], 3)], "kappa": round(kap, 2), "v_des": round(v_des, 2)}
         if deflect:
             dbg["deflect"] = 1
@@ -1475,7 +1582,14 @@ class Brain:
             cmd, dbg = self._clear_push(pose, B, others, p, t)
             dbg["phase"] = "clear_" + dbg["phase"]
             return cmd, dbg
-        self.clearing, self.pushing = False, False
+        self.clearing = False
+        u = self._sweep(pose, B, bv, others, p)
+        if u is not None:
+            self.returning = False
+            cmd, dbg = self._clear_push(pose, B, others, p, t, u)
+            dbg["phase"] = "sweep_" + dbg["phase"]
+            return self._sweep_guard(pose, B, cmd), dbg
+        self.pushing = False
         x_line = self.own_x - s * p["goalie_dist"]
         lim = f.goal_width / 2 + p["goalie_margin"]
         G, shot = self._gk_target(B, bv, x_line, approach, t, p, pose)
@@ -1537,6 +1651,68 @@ class Brain:
         if gm > 0:  # wide mouth: a heading deadband (15 deg) so gait wobble is not chased with turn reversals
             herr = math.copysign(max(0.0, abs(herr) - math.radians(15)), herr)
         return Cmd(bx, by, p["k_turn"] * herr, "guard"), {"phase": "guard", "target": tgt}
+
+    def _sweep(self, pose: Pose, B, bv, others, p: dict):
+        """Keeper sweep (gk_sweep_v on; Dec 2 floor, run 20261202T081924Z t 138-144 s: a dead ball just inside the
+        post, attacker and keeper 0.41 m apart, each held by the body gap, the guard never clears it). The push
+        direction (or None): along the goal line to the ball's side (latched), gk_sweep_deg out of the goal, so it
+        never has a goalward component. Only for a ball slower than gk_sweep_v, across the mouth (|y| < half the
+        mouth + ball_radius) and at most gk_sweep_depth in front of the goal line (not yet in), the keeper within
+        gk_sweep_reach of it and already behind it for that push (|phi| > behind_cone_deg: no walk round a ball at
+        our goal), the stage point inside the field, no other robot ahead of the ball within gk_sweep_len of its path
+        by a ball + body (a ball squeezed against it squirts goalward; one level with the ball, leaning on it from
+        the field side, does not block), and the keeper nearer the
+        ball than the other robot or its stage clear of the body gap (opp_gap_m). Holds while the pushed ball rolls
+        (gk_sweep_v + 0.25), ends once it is past the post; then guard."""
+        f, on = self.f, self.sweeping
+        self.sweeping = False
+        if p["gk_sweep_v"] <= 0 or self.hold_goal:
+            return None
+        s = 1.0 if self.own_x > 0 else -1.0
+        depth = abs(self.own_x) - s * B[0]
+        if (math.hypot(bv[0], bv[1]) >= p["gk_sweep_v"] + (0.25 if on else 0.0)
+                or abs(B[1]) >= f.goal_width / 2 + f.ball_radius or not -f.ball_radius < depth < p["gk_sweep_depth"]
+                or math.hypot(pose.x - B[0], pose.y - B[1]) > p["gk_sweep_reach"]):
+            return None
+        sg = self.sweep_sg if on and self.sweep_sg else (1.0 if B[1] >= 0 else -1.0)
+        b = math.radians(p["gk_sweep_deg"])
+        u = (-s * math.sin(b), sg * math.cos(b))   # along the goal line, out of the goal
+        c = f.ball_radius + f.robot_radius
+        rx, ry = pose.x - B[0], pose.y - B[1]
+        phi = math.atan2(rx * -u[1] + ry * u[0], rx * u[0] + ry * u[1])
+        if abs(phi) < math.radians(p["behind_cone_deg"] - (15 if on else 0)):
+            return None
+        S = (B[0] - u[0] * (c + 0.03), B[1] - u[1] * (c + 0.03))
+        if self._out(S[0], S[1], p) > 0:
+            return None
+        d_me = math.hypot(rx, ry)
+        gap = 2 * f.robot_radius + p["opp_gap_m"] + 0.05
+        for o in others:
+            ahead = (o.x - B[0]) * u[0] + (o.y - B[1]) * u[1]   # a robot level with the ball does not block it
+            if 0.05 < ahead < p["gk_sweep_len"] + c and abs((o.x - B[0]) * u[1] - (o.y - B[1]) * u[0]) < c + 0.03:
+                return None
+            if math.hypot(o.x - B[0], o.y - B[1]) <= d_me and math.hypot(o.x - S[0], o.y - S[1]) < gap:
+                return None
+        self.sweeping, self.sweep_sg = True, sg
+        return u
+
+    def _sweep_guard(self, pose: Pose, B, cmd: Cmd) -> Cmd:
+        """Hard guard on the sweep: within reach of the ball, no velocity toward it while the contact normal (robot
+        -> ball) points at our goal (a touch from the field side would knock it in); a lateral slide passes."""
+        f = self.f
+        gx, gy = B[0] - pose.x, B[1] - pose.y
+        d = math.hypot(gx, gy)
+        s = 1.0 if self.own_x > 0 else -1.0
+        if d - f.ball_radius - f.robot_radius > 0.12 or s * gx <= 0.0:
+            return cmd
+        gx, gy = gx / d, gy / d
+        c, sn = math.cos(pose.yaw), math.sin(pose.yaw)
+        vx, vy = c * cmd.vx - sn * cmd.vy, sn * cmd.vx + c * cmd.vy
+        vin = vx * gx + vy * gy
+        if vin <= 0.0:
+            return cmd
+        vx, vy = vx - vin * gx, vy - vin * gy
+        return Cmd(c * vx + sn * vy, -sn * vx + c * vy, cmd.wz, cmd.tag)
 
     @staticmethod
     def _hold(dx: float, dy: float, shot: bool, p: dict) -> tuple[float, float]:
