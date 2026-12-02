@@ -898,7 +898,7 @@ def cmd_ready(c: Client, a) -> None:
     # home only with --home: otherwise fcctl ready --no-home refuses if the stack died since the check above
     op = run_op(c, rid, {"op": "ready", "confirm": True, "home": bool(a.home), **pov, **back}, timeout, stream=True)
     if is_dry(op):
-        say(f"  dry-run: {short(op.get('out') or op.get('cmd'), 200)}")
+        say(f"  dry-run: {short(op.get('out') or op.get('cmd'), 400)}")
         say(f"READY {rid} (dry run: nothing ran)")
         return
     if op.get("rc") != 0:
@@ -937,7 +937,7 @@ def cmd_getup(c: Client, a) -> None:
         return
     op = run_op(c, rid, {"op": "getup", "confirm": True}, 150, stream=True)
     if is_dry(op):
-        say(f"  dry-run: {short(op.get('out') or op.get('cmd'), 200)}")
+        say(f"  dry-run: {short(op.get('out') or op.get('cmd'), 400)}")
         say(f"GOT UP {rid} (dry run: nothing ran)")
         return
     lines = [o for _, o in json_lines(op.get("out", ""))]
@@ -962,7 +962,7 @@ def cmd_down(c: Client, a) -> None:
     c.post("/action", {"action": "stop"})       # zero speed (ends a running test) before it lies down
     op = run_op(c, rid, body, 120, stream=True)
     if is_dry(op):
-        say(f"  dry-run: {short(op.get('out') or op.get('cmd'), 200)}")
+        say(f"  dry-run: {short(op.get('out') or op.get('cmd'), 400)}")
         say(f"DOWN {rid} (dry run: nothing ran)")
         return
     if op.get("rc") != 0:

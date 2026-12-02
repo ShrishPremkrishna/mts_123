@@ -92,9 +92,9 @@ LIMITS = {
     "act_lag_s": (0.0, 1.0), "decel_vx": (0.0, 5.0), "decel_wz": (0.0, 20.0), "fast_yaw_bias_deg": (-30.0, 30.0),
     "wall_margin_m": (0.10, 0.6), "wall_brake": (0.2, 3.0), "aggression": (0.0, 1.0),
     "max_alat": (0.0, 3.0), "dribble_side_m": (0.0, 0.2), "gait_up_s": (0.0, 5.0), "gait_min_fast_s": (0.0, 5.0),
-    "wall_room_s": (0.0, 5.0), "goto_db_deg": (0.0, 20.0), "yaw_tau_s": (0.0, 1.0),
+    "goto_db_deg": (0.0, 20.0), "yaw_tau_s": (0.0, 1.0),
     "spin_deg": (0.0, 175.0), "vy_vx_max": (0.0, 1.5), "carrot_blend_deg": (0.0, 60.0),
-    "fast_gate_deg": (0.0, 90.0), "wall_room_vmin": (0.0, 0.5), "wall_along_deg": (0.0, 45.0),
+    "fast_gate_deg": (0.0, 90.0),
     "gk_sweep_v": (0.0, 0.5), "opp_gap_m": (-0.1, 0.3), "opp_push_v": (0.0, 0.4), "opp_ball_gap_m": (-0.2, 0.1),
     "aim_open_m": (0.0, 0.4), "gk_lag_s": (0.0, 1.0),
     "shot_vx": (0.0, 0.45),   # trot only: at most gait_lo (brain._shot)

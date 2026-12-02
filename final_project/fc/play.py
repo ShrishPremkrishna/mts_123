@@ -59,7 +59,7 @@ ACTION = {
     "route": "circling the ball", "chase": "chasing the ball", "carry": "pushing to goal", "shot": "shooting",
     "follow": "following through", "backoff": "backing off", "jockey": "shadowing", "hold_goal": "guarding the goal",
     "guard": "blocking", "block": "blocking", "return": "back to goal", "clear": "clearing", "unstick": "unsticking",
-    "ball_lost": "looking for ball", "pose_stale": "can't see itself", "wall_room": "giving the ball room",
+    "ball_lost": "looking for ball", "pose_stale": "can't see itself",
     "goto": "to kickoff spot", "goto_turn": "facing the field", "goto_done": "in position",
     "corner_hold": "leaving the corner ball", "sweep": "sweeping off the line",
 }
@@ -78,7 +78,7 @@ TICKER = {
     "guard": "guarding the goal mouth", "block": "stepping out to block", "return": "running back to its goal",
     "clear": "clearing the ball away from its goal", "unstick": "stuck: backing out",
     "ball_lost": "lost the ball: holding still", "hold_goal": "lost the ball: guarding the goal centre",
-    "pose_stale": "can't see its own tag: stopped", "wall_room": "ball on the fence: backing off to give it room",
+    "pose_stale": "can't see its own tag: stopped",
     "goto": "walking to its kickoff spot", "goto_done": "in position",
     "corner_hold": "ball stuck in a corner: standing off for the referee",
     "sweep": "sweeping a dead ball off its goal line, out to the side",

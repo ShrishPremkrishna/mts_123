@@ -48,7 +48,7 @@ Rows:
   stalled while hidden = share of hidden ticks (robot or ball) with the robot standing off its line; recovery =
   s from the end of a hiding burst until the robot moves (> 0.1 m/s) or is on its line.
 - wall: ball resting against a fence or in a corner (sim scenario wall_balls), robot in the open, 40 s: goals and
-  median s for fence and corner balls; robot fence contacts / would-tip events (sim_fence_r, sim_tip_v) / referee traps.
+  median s for fence and corner balls; robot fence contacts / would-tip events (sim_body_half_w / _l, sim_tip_v) / referee traps.
 - moving: ball rolled across the field (0.5-1.1 m/s), robot role attack from its own half: first
   touch within 6 s, that touch sends the ball toward the attack goal, goal within 15 s (median s).
 """
