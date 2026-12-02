@@ -1,6 +1,6 @@
 # Pupper FC handoff
 
-Read this first, then [AGENTS.md](../../AGENTS.md) (rules: git, docs, robot safety). Updated Dec 1, 2026 (night).
+Read this first, then [AGENTS.md](../../AGENTS.md) (rules: git, docs, robot safety). Updated Dec 2, 2026 (night).
 
 ## Project
 
@@ -11,7 +11,7 @@ Read this first, then [AGENTS.md](../../AGENTS.md) (rules: git, docs, robot safe
 
 ## Objectives (in order)
 
-1. **No falls on stage.** Softer driving landed Dec 1 (`play` preset 0.8 m/s, gentle turns); prove it on the floor.
+1. **No falls on stage.** Dec 2 `play` shaping: no falls in the last three floor matches (max tilt ≤ 18.4°).
 2. **Reliable setup and show from the UI**: Home all → Ready all → Pupper vs Pupper, ~3 min match in a 5-min slot.
 3. **Network that just works**: CODA router → Stanford Visitor (auto sign-in) → owner's TP-Link → Tailscale.
 4. **Fallback ready**: a film of a good 1v1, then a one-Pupper game (Human vs Pupper tile).
@@ -26,42 +26,34 @@ Read this first, then [AGENTS.md](../../AGENTS.md) (rules: git, docs, robot safe
 - **Camera:** phone on the **0.5× lens**; the phone's height can be changed as needed.
 - **Reversing is allowed** when it does something. The problem was useless forward/back jitter (84 per min Dec 1).
 - **Goal target** (≥ 2 per game) stays as is; judged on the floor, not in the sim.
-- **Run folders** before Dec 1 night were deleted on purpose (disk space); new runs start tonight.
+- **Run folders** before Dec 1 night were deleted on purpose (disk space); later runs are in `fc/runs/` on the laptop.
 - Ground truth is updated here as the owner gives it.
 
-## Current state (Dec 1 night)
+## Current state (Dec 2 night)
 
-- **Robots (robot):** staged, `sha_check` MATCH (47 files) on mts and pupper-red; Visitor hook installed on both.
-- **Camera (robot, observed):** phone on USB, 0.5× lens; Fit field on the measured rectangle (raw field.json, not the
-  goal-edited field): lens 101.5°, camera 2.48 m (taped 2.46), fit error 2.5 px, overlay on the real fence, no visible
-  bowing. Fit limits 6 px. Start `fc/run.sh camera` from Terminal: a camera refusal now stops with a message.
-- **Brain (sim / device-free):** one boundary model (fence segments + open goal mouths; near a fence the body is an
-  oriented footprint, Dec 2); bodies ≥ 6 cm apart; Coach 2 tasks. Guards only cap speed toward an obstacle, never add a
-  reverse (the fence push-away made 27 of 53 reversals/min), and they trim the output, not the dribble's own speed
-  plan (Dec 2). No stuck-escape back-off (deleted Dec 2).
-- **Motion safety (device-free / sim):** a lost robot stays an obstacle 4 s (`opp_keep_s`), in the Coach's plan but
-  never attacking. Kickoff / celebrate / warm-up walks at `play.WALK_VX` 0.35 under the guards. Link `zeroed` → ramp
-  restarts from zero. **Instant** stops: Space, Esc, Mark fallen, halts, no link, fall / E-STOP pause (all robots),
-  step/deadman edge abort, mode switch. **Ramped** (~0.7 s from 0.8): full time, P pause, tag lost, camera stale.
-- **UI (device-free + dry-run):** robot card states UNKNOWN (Check) → OFF (Home, on the stand) → HOMED (Ready, on the
-  floor) → READY; DOWN (Get up / G; Re-arm for IMU); ERROR (Check again); BUSY. One primary button, More, E-stop. A
-  playing robot's fall pauses the match (G, then P; or "Resume without BLUE"); Mark fallen = E-STOP for a fall the app
-  missed; K / P / tiles need READY (link acks); an E-STOP after a confirm cancels the command.
+- **Floor (robot), Dec 2:** ten matches; link loss 0 %, RTT p95 ~12 ms (phone on USB, laptop AWDL off with a guard
+  daemon: [notes/mac-setup.md](notes/mac-setup.md)). Last match `105229Z`: full 300 s, blue 1–0, no falls, but the ball
+  sat by a fence 88 % of the time. Details: [STATUS](STATUS.md#floor-history--robot-blue--mts-red--pupper-red-purple-ball-field-325--287-m).
+- **Built after the floor (device-free, not floor-tested):** the fence root cause (body footprint, the dribble ramp
+  no longer fed by guard trims, own-end and corner rules, dead mechanisms deleted); Ready's stand retries; E-STOP over
+  ssh when no bridge runs; the Pi times out before the laptop; `fc/run.sh camera` finds the robots itself; camera
+  reconnect fix. List and evidence: [STATUS "NOT floor-tested"](STATUS.md#since-the-dec-2-floor-session-not-floor-tested).
+- **Robots (robot):** both staged at the Dec 2 robot code, `sha_check` MATCH (48 files). The laptop app's checkout
+  (`~/workspace/cs123`, fc-v1) is current; the app picks it up on its next start.
+- **Off / sim only:** `shot_vx` 0, `gait_mode` auto (trot / gallop untested on the floor).
+- **UI (device-free + dry-run):** robot card states UNKNOWN → OFF (Home, on the stand) → HOMED (Ready, on the floor) →
+  READY; DOWN (Get up / G); ERROR; BUSY. One primary button, More, E-stop. The owner plans a UI pass after Dec 3's
+  robot fixes (DEMO open thread).
 - **Run summary** per robot (ctl prints it): `vx_rev_per_min`, `vx_rev_useless`, `tilt20_frac`, `tilt_max_deg`.
 
 ## Test next (floor, in this order)
 
-1. Restart the app **from Terminal** (`fc/run.sh camera`); Fit field passes (RUNBOOK step 3).
-2. **Robot-card walk-through on blue** (preset `slow`, R3 in hand): stack off → OFF, Home → HOMED → on the floor
-   Ready → READY → Lie down → K refused → Ready → Start Human vs Pupper → Space, P → Mark fallen pauses "BLUE DOWN" →
-   on its side G refused → flat G stands → P resumes → Esc: STOPPED stays latched → restart the app with the robot
-   standing: READY, no Home → Lie down + stack off → OFF. Note anything confusing.
-3. **Pupper vs Pupper** at `play` 0.8, 10 min (red's own R3 first: DEMO test 0). Read the run summary: 0 falls,
-   `tilt20_frac` < 0.005, `vx_rev_per_min` and `vx_rev_useless` vs the 84/min baseline (DEMO test 1).
-4. **Motion checks:** cover the keeper's tag ~3 s: the attacker stops ≥ 0.45 m away and the keeper stays DEFEND;
-   kickoff walks calm (~0.35 m/s) and stops short; block Wi-Fi < 1 s: gentle restart, no jump; full time or P slows
-   over ~0.7 s, Space stops dead.
-5. Anything fails: keep the run folder, find the cause in its events.jsonl / video, fix it, re-test. No sim sweeps.
+1. Restart the app from Terminal: `fc/run.sh camera` (no `--venue`). Fit field passes (RUNBOOK step 3).
+2. **E-STOP mid-stand** (DEMO test 14), robot on the stand: Ready, E-STOP during the stand → cancelled, never stands.
+3. **Fence play** (DEMO test 15): Pupper vs Pupper 5 min with fence balls; no attacker parked > 3 s at a fence ball.
+4. **Measure the body** (DEMO test 16) → `brain.py` TUNE `body_half_w` / `body_half_l`.
+5. **Full show** with operator and referee; film one clean 1v1 for the fallback if none yet.
+6. Anything fails: keep the run folder, find the cause in its events.jsonl / video, fix it, re-test. No sim sweeps.
 
 Open threads, physical tasks and decisions before Dec 3: **[DEMO.md → Open threads to Dec 3](DEMO.md#open-threads-to-dec-3)**.
 
@@ -89,7 +81,8 @@ Open threads, physical tasks and decisions before Dec 3: **[DEMO.md → Open thr
 - **Adversarial verification.** Don't trust claims (including agents' and docs'): check code and data. Label every
   claim robot / device-free / sim. Say plainly what is untested.
 - **Safety first.** Robots never fall or move unexpectedly; Ready never homes; an operator E-STOP never auto-clears.
-- **Freeze as a principle, not a lock.** Anything changed after the last good rehearsal gets rehearsed again.
+- **No freeze (owner, Dec 2).** Keep pushing, conservatively, always with a working version; a change gets a floor
+  run before it is trusted on stage.
 - **Keep the repo clean and current.** Update STATUS on capability changes; close threads in DEMO; no stale docs.
 - **Commits are Shrish's**: no AI attribution. Commit to `fc-v1`; fast-forward `main` after the full suite passes.
 
@@ -99,7 +92,7 @@ Open threads, physical tasks and decisions before Dec 3: **[DEMO.md → Open thr
   Every safety-path change gets an independent review.
 - The owner runs all physical tests; agents prepare software, sim and the exact floor checks.
 - Test: `cd final_project && ../.venv-fc/bin/python -m pytest -q fc/tests fc/robot/tests overhead_perception/tests`
-  (837 passed Dec 1 night; two wall-clock sim tests may flake under load: rerun alone). When robot files change: `fc/robot/stage.sh mts` and
+  (a few wall-clock tests fail while the live app loads the Mac: rerun them alone). When robot files change: `fc/robot/stage.sh mts` and
   `fc/robot/stage.sh pupper-red`, then `fc/robot/sha_check.sh` each.
-- Communicate with the owner short and plain; explain the "why"; push back when the evidence says so; when he says
+- Communicate with the owner short and plain; explain the "why"; push back when the evidence says so; when the owner says
   "let's talk", discuss — don't build.

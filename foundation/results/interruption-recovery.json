@@ -1,10 +1,10 @@
 {
   "schema": "pupper_current_session_v2",
-  "objective": "Dec 3 demo: Pupper FC on final_project/fc/ (lean v1). A 1v1 exhibition match (warm-up, 3-2-1 kickoff, 90 s, goal celebration, >= 2 goals per game) with a one-robot show as fallback (final_project/fc/DEMO.md). Shot = running through the ball at speed; no kick policy.",
+  "objective": "Dec 3 demo: Pupper FC on final_project/fc/ (lean v1). A 1v1 exhibition match (warm-up, 3-2-1 kickoff, match length per tile in a 5-min slot, goal celebration, >= 2 goals per game) with a one-robot show as fallback (final_project/fc/DEMO.md). Shot = running through the ball at speed; no kick policy.",
   "worktree": "/Users/shrish/workspace/cs123",
   "branch": "fc-v1",
   "mode": "fc_v1_floor_testing",
-  "updated_utc": "2026-12-02T06:00:00+00:00",
+  "updated_utc": "2026-12-03T08:00:00+00:00",
   "current_report": "final_project/fc/HANDOFF.md",
   "historical_recovery": {
     "path": "foundation/results/history/interruption-recovery-20261116-before-movement-release.json",
@@ -57,8 +57,8 @@
     }
   },
   "hardware_session": {
-    "status": "Dec 1 night (robot): both robots staged, sha_check MATCH (47 files) on mts and pupper-red; Visitor dispatcher hook installed on both. Red's touchscreen does not answer (cable). Not a live check: run sha_check and fcctl status before the next session.",
-    "observed_utc": "2026-12-02",
+    "status": "Dec 2 night (robot): both robots staged with the Dec 2 robot code (stand retry, fcctl estop, monotonic deadlines), sha_check MATCH (48 files) on mts and pupper-red. Red's touchscreen does not answer (cable); red's back-right motor fidgets (check pending). Not a live check: run sha_check and fcctl status before the next session.",
+    "observed_utc": "2026-12-03",
     "ssh": "mts, pupper-red",
     "pi_install": "~/fc-v1 only",
     "teammate_experiment": "/home/pi/kick preserved; do not modify or name-kill its processes"
