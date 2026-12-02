@@ -120,8 +120,11 @@ TUNE = {
     "opp_gap_m": 0.06,      # bodies (robot_radius circles) never closer than this, any role (owner, Dec 1)
     "blind_goal_m": 0.5,    # 1v1: own tag or ball unseen > pose_turn_s within this of a goal line (by the mouth): hold
     # fences: a goal's posts and nets keep the robot body goal_clear_m away (owner, Dec 1: a few inches, so the keeper
-    # does not snag on them); push-away speed inside a margin; banking a ball this close to a fence
+    # does not snag on them); inside a margin the speed toward it shrinks by up to wall_rep_v (to 0: a guard never
+    # adds a reverse); banking a ball this close to a fence
     "goal_clear_m": 0.08, "wall_rep_v": 0.2, "wall_ball_m": 0.32,
+    # off by default: a forward <-> backward change of a small vx (|wanted| < 0.2 m/s) waits this long at zero
+    "vx_reversal_hold_s": 0.0,
 }
 
 
@@ -281,6 +284,8 @@ class Brain:
         self.dr_line = False      # dribble: line mode (heading on the push direction, lateral error by vy)
         self.dr_side = 0.0        # dribble: latched side of the ball line we walk on (+1 = +n), _dr_side
         self.dr_sg, self.dr_flip_t = 0.0, None  # turn commitment: committed direction, start of a pending reversal
+        self.vx_sg, self.vx_flip_t = 0.0, None  # vx direction last sent, start of a pending reversal (_smooth)
+        self.fenced = False       # the fence guard changed this tick's command
         self.bs: list | None = None  # contest: smoothed ball (x, y, vx, vy) at observation time bs_tobs
         self.bs_tobs = -1e9
         self.bs_hist: list = []      # contest: recent raw observations (t, x, y, vx, vy)
@@ -307,7 +312,7 @@ class Brain:
         dt = 1.0 / p.get("loop_hz", 30) if self.last_t is None else clamp(t - self.last_t, 0.0, 0.25)
         self.last_t = t
         task = p.get("coach_task")
-        self.solo = not task
+        self.solo, self.fenced = not task, False
         me = world.robots.get(self.cfg.id)
         dr_s = p["occl_pose_s"] if self.solo else 0.0  # own tag hidden: keep playing this long (vs a human)
         if me is None or t - me.t > max(p["pose_stale_s"], dr_s):
@@ -379,6 +384,7 @@ class Brain:
         if dbg["phase"] != "return" and not dbg["phase"].startswith("dr_"):
             want = self._pace(pose, B, want, p)
         want, fenced = self._fence_guard(pose, want, p)
+        self.fenced = fenced  # (a fence guard's command passes the reversal hold at once)
         if fenced:
             dbg["fence"] = 1
         near, vel = self._movers(world, t, p)
@@ -763,9 +769,11 @@ class Brain:
 
     def _fence_guard(self, pose: Pose, want: Cmd, p: dict) -> tuple[Cmd, bool]:
         """Fence guard on the final command, every role: the world velocity toward each fence / net / post is capped
-        at what can still brake (wall_brake, after act_lag_s of travel) before its stop line (robot_radius, or
-        4 cm inside a smaller margin), and inside the margin a push away is added (0 at the margin, wall_rep_v at
-        the stop line)."""
+        at what can still brake (wall_brake, after act_lag_s of travel) before its stop line (robot_radius, or the
+        margin if smaller; the body reaches ~0.16 m), and inside the margin a further wall_rep_v * depth share (0 at
+        the margin, all at the stop line). It only caps the speed toward the obstacle, never adds a reverse (Dec 1
+        floor replay: the old push-away turned the carry's forward command backward, 27 of 53 vx reversals a minute);
+        forward / backward never flips sign, sliding along the fence stays."""
         c, s = math.cos(pose.yaw), math.sin(pose.yaw)
         vx, vy = c * want.vx - s * want.vy, s * want.vx + c * want.vy
         hit = False
@@ -775,20 +783,20 @@ class Brain:
             m = w[6]
             if d > m + 1.0:
                 continue
-            stop = min(self.f.robot_radius, m - 0.04)
+            stop = min(self.f.robot_radius, m)
             vin = -(vx * nx + vy * ny)  # commanded speed toward the wall
             d_eff = d - max(0.0, -(ox * nx + oy * ny)) * p["act_lag_s"]
             cap = math.sqrt(2 * p["wall_brake"] * max(0.0, d_eff - stop))
+            if d < m:
+                hit = True
+                cap = max(0.0, cap - p["wall_rep_v"] * clamp((m - d) / max(1e-3, m - stop), 0.0, 1.0))
             if vin > cap:
                 hit = True
                 vx, vy = vx + (vin - cap) * nx, vy + (vin - cap) * ny
-            if d < m:
-                hit = True
-                k = clamp((m - d) / max(1e-3, m - stop), 0.0, 1.0)  # 0 at the margin, 1 at the stop line
-                vx, vy = vx + p["wall_rep_v"] * k * nx, vy + p["wall_rep_v"] * k * ny
         if not hit:
             return want, False
         bx, by = c * vx + s * vy, -s * vx + c * vy
+        bx = clamp(bx, min(0.0, want.vx), max(0.0, want.vx))
         return Cmd(clamp(bx, -0.3, max(p["max_vx"], 0.3)), clamp(by, -p["max_vy"], p["max_vy"]), want.wz, want.tag), True
 
     def _wall_aim(self, B, aim, p: dict):
@@ -839,7 +847,8 @@ class Brain:
                 hit, vx, vy = True, vx + (vin - cap) * nx, vy + (vin - cap) * ny
         if not hit:
             return want
-        return Cmd(c * vx + s * vy, clamp(-s * vx + c * vy, -p["max_vy"], p["max_vy"]), want.wz, want.tag)
+        bx = clamp(c * vx + s * vy, min(0.0, want.vx), max(0.0, want.vx))  # only slows: vx never flips sign
+        return Cmd(bx, clamp(-s * vx + c * vy, -p["max_vy"], p["max_vy"]), want.wz, want.tag)
 
     def _movers(self, world: World, t: float, p: dict):
         """The other robots now: ([Pose], [(vx, vy)]), each last fix rolled forward (<= 0.5 s) by its low-passed
@@ -1457,6 +1466,16 @@ class Brain:
         if p["pose_turn_s"] > 0 and self.pose_age > p["pose_turn_s"]:  # stale pose: no new turn, no speed-up
             want = Cmd(clamp(want.vx, min(0.0, o.vx), max(0.0, o.vx)), clamp(want.vy, min(0.0, o.vy), max(0.0, o.vy)),
                        0.0, want.tag)
+        sg = 1.0 if want.vx > 0.02 else -1.0 if want.vx < -0.02 else 0.0
+        if sg and self.vx_sg and sg != self.vx_sg and abs(want.vx) < 0.2 and not self.fenced:  # small reversal
+            self.vx_flip_t = t if self.vx_flip_t is None else self.vx_flip_t
+            if t - self.vx_flip_t < p["vx_reversal_hold_s"]:
+                want = Cmd(0.0, want.vy, want.wz, want.tag)
+                sg = 0.0
+        else:
+            self.vx_flip_t = None
+        if sg:
+            self.vx_sg = sg
         ac, w = p["max_alat"], max(abs(clamp(want.wz, -p["max_wz"], p["max_wz"])), abs(o.wz))
         if ac > 0 and abs(want.vx) * w > ac:  # shape's turn cap, seen by the gait band too
             want = Cmd(math.copysign(ac / w, want.vx), want.vy, want.wz, want.tag)

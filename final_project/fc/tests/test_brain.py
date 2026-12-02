@@ -603,9 +603,14 @@ def test_fence_guard_stops_walking_into_a_fence_and_pushes_away():
     far = Pose(0.0, 0.0, math.pi / 2)
     cmd, hit = b._fence_guard(far, Cmd(0.75, 0.0, 0.0, "x"), pw)
     assert not hit and cmd.vx == 0.75
-    along = Pose(0.0, hw - 0.20, 0.0)  # walking along the fence is allowed, with a small push away
+    along = Pose(0.0, hw - 0.22, 0.0)  # walking along the fence is allowed (no push: guards only slow)
     cmd, hit = b._fence_guard(along, Cmd(0.5, 0.0, 0.0, "x"), pw)
-    assert hit and abs(cmd.vx - 0.5) < 1e-9 and cmd.vy < 0
+    assert hit and abs(cmd.vx - 0.5) < 1e-9 and cmd.vy == 0.0
+    back = Pose(0.0, hw - 0.22, -math.pi / 2)  # backing toward it: slowed, never turned into forward
+    cmd, hit = b._fence_guard(back, Cmd(-0.3, 0.0, 0.0, "x"), pw)
+    assert hit and -0.2 < cmd.vx <= 0.0
+    cmd, hit = b._fence_guard(Pose(0.0, hw - 0.15, math.pi / 2), Cmd(0.0, 0.0, 0.0, "x"), pw)
+    assert cmd.vx == 0.0          # past the stop line: no push (a guard only caps the speed toward the fence)
 
 
 def test_wall_ball_banks_toward_goal_and_keeps_the_contact_point_off_the_fence():
@@ -671,7 +676,9 @@ def test_post_wall_stops_sliding_into_the_end_fence_beside_the_post():
     pw = {**P, "max_vx": 0.75, "max_vy": 0.3}
     deep = Pose(-WF.length / 2 + 0.1, 0.5, math.pi / 2)  # deep in the own mouth, walking toward the post
     cmd, hit = b._fence_guard(deep, Cmd(0.6, 0.0, 0.0, "x"), pw)
-    assert hit and cmd.vx < 0.2
+    px, py = -WF.length / 2 - deep.x, WF.goal_width / 2 - deep.y   # toward the post
+    wx, wy = -cmd.vy, cmd.vx                                       # world velocity (yaw +90 deg)
+    assert hit and wx * px + wy * py <= 1e-9   # slides round the post, never toward it
 
 
 # ---------------------------------------------------------------- 1v1 Coach
@@ -898,3 +905,21 @@ def test_stale_pose_decays_the_turn_and_never_speeds_up():
             assert 0.0 <= cmd.wz <= prev.wz + 1e-9 and abs(cmd.vx) <= abs(prev.vx) + 1e-9
         prev = cmd
     assert cmd.wz < 0.3
+
+
+def test_small_vx_reversal_hold_flag_and_guards_only_slow():
+    """vx_reversal_hold_s (off by default): a small forward <-> backward change waits at zero; the other-robot guard
+    never turns a forward command into a backward one."""
+    assert TUNE["vx_reversal_hold_s"] == 0.0
+    q = {**P, "max_vx": 0.8, "accel_vx": 5.0, "decel_vx": 5.0, "vx_reversal_hold_s": 0.4}
+    b = Brain(BLUE, F)
+    b.out = Cmd(0.15, 0.0, 0.0)
+    b._smooth(Cmd(0.15, 0.0, 0.0), 1 / 30, q, 0.0)
+    out = [b._smooth(Cmd(-0.1, 0.0, 0.0), 1 / 30, q, i / 30).vx for i in range(1, 20)]
+    assert all(v >= 0.0 for v in out[:11]) and out[-1] < 0.0   # zero for ~0.4 s, then backward
+    b = Brain(BLUE, F)
+    b.out = Cmd(0.15, 0.0, 0.0)
+    b._smooth(Cmd(0.15, 0.0, 0.0), 1 / 30, q, 0.0)
+    assert b._smooth(Cmd(-0.3, 0.0, 0.0), 1 / 30, q, 1 / 30).vx < 0.0   # a big reversal is not held
+    g = b._opp_guard(Pose(0.0, 0.0, 0.5), Cmd(0.3, 0.1, 0.0), [Pose(0.4, 0.0, 0.0)], {**P, **TASK})
+    assert 0.0 <= g.vx <= 0.3
