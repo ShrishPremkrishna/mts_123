@@ -90,7 +90,7 @@ LIMITS = {
     "eye_floor_size": (0.03, 0.5), "eye_tag_height": (0.0, 0.5), "eye_field_tag_height": (0.0, 1.0),
     "eye_tag_offset_x": (-0.3, 0.3), "eye_yaw_offset_deg": (-360, 360), "eye_latency_s": (0.0, 1.0),
     "act_lag_s": (0.0, 1.0), "decel_vx": (0.0, 5.0), "decel_wz": (0.0, 20.0), "fast_yaw_bias_deg": (-30.0, 30.0),
-    "wall_margin_m": (0.18, 0.6), "wall_brake": (0.2, 3.0), "aggression": (0.0, 1.0),
+    "wall_margin_m": (0.10, 0.6), "wall_brake": (0.2, 3.0), "aggression": (0.0, 1.0),
 }
 LIMITS.update(FLOW_LIMITS, record=(0, 1), rec_fps=(2, 30))
 LIMITS.update(shot_vmin=(0.05, 3.0), shot_horizon_s=(0.5, 10.0), shot_mouth_margin=(0.0, 0.5), shot_end_s=(0.1, 2.0),

@@ -695,3 +695,43 @@ Stuck fence ball (1v1 only): 2 s at it with < 0.1 m movement -> wait 3 s at the 
 puts it. Most of the sim-referee gain is that the sim only nudges with a robot at the ball; alone vs a human (sim_eval
 wall) it scored fewer wall balls, so it is off there. Not changed: `wall_margin_m` 0.28. Floor check: the 3-s push-off
 with robots waiting, keeper vs close dribbles.
+
+### Fences as segments, open goal mouths, body spacing (2026-12-01 night, floor logs + sim)
+
+Floor (Dec 1, 3.20 x 2.86 m, mouth 1.27, `wall_margin_m` 0.21, `runs/20261202T014050Z-match`): every stuck episode was at a
+goal post. 44-67 s: the ball crept over the west line at y -0.49 (crossing max depth 0.149 m in the last 1.5 s, the
+referee needs 0.15: **a real goal not counted**, `app.ShotCounter.APPROACH_M`) and sat 0.19 m inside the net by the post
+for 23 s; the attacker's targets were clamped to 5 cm short of the line (old mouth band ended 9 cm inside each post, a
+16 cm step in the x limit there) and the keeper's guard point was 0.17 m from the attacker, so `_opp_guard` (0.45 m)
+kept it away ("return" for 23 s). 111-161 s: ball wedged on the outside of the east post (1.56, -0.67) (red e-stopped:
+no Coach, no `wall_wait`), then nudged over the line (depth 0.009 m: never counted) into the pocket at x 1.75.
+Earlier run (`20261202T010443Z`, old fit): red's tag dropped out 0.4-1.2 s at a time at x 1.48-1.61 (at its own post,
+half under the goal frame), the ball 0.8-1.1 s at (1.26, 0.3-0.6).
+
+Owner rules (Dec 1): margin from the fence only, 0.14 m; mouth and goal interior open; keep a few inches from posts and
+nets; bodies >= 6 cm apart in every role, no creeping. Change: `_walls` = side fences, end fences beside each mouth
+(margin `wall_margin_m`), each goal's side and back nets (margin robot_radius + `goal_clear_m` 0.08 = 0.26); posts are
+segment ends (the larger margin, walked round radially). `_clamp_field` / `_out` / `_fence_guard` use it for every role
+(stop line min(robot_radius, margin - 4 cm)); `wall_mouth_m` and the post-wall special case are gone. With depth 0.3 the
+deepest centre is line + 0.04 m (not under the frame). `_opp_guard`: stop >= 2 robot_radius + `opp_gap_m` 0.06 for
+every role, no walking-pace allowance. 1v1 within `blind_goal_m` 0.5 of a goal line by the mouth with our tag or the ball
+older than 0.3 s: ramped hold. Sim: robots may enter goal boxes, fence/net/post contacts by segment, posts stop the ball.
+
+Show 1v1 (scratch harness: real App, show flow, field 3.20 x 2.86 x 1.27, `max_vx` 0.8, 3-s push-off referee, 300 games)
+and keeper gallery (1500 floor-like shots, + close / corner):
+
+| per game of 90 s | before (0.21) | after, 0.14 | after, 0.21 |
+|---|---|---|---|
+| goals (>= 2) | 1.38 (40 %) | 0.71 (15 %) | 0.66 (15 %) |
+| robot bumps / hard (> 0.3 m/s) | 5.5 / 0.43 | 2.0 / 0.11 | 2.0 / 0.10 |
+| fence touches / would-tip | 1.4 / 0.9 | 3.1 / 2.3 | 0.6 / 0.3 |
+| ball stuck >= 3 s (s), of it at a post | 12.4, 0.5 | 14.9, 1.5 | 15.7, 2.0 |
+| ball both robots within 0.5 m (duel, s) | 23.2 | 30.5 | 29.4 |
+| dwz / dvx events, harsh reversals | 0 / 0 / 0 | 0 / 0 / 0 | |
+| gallery saves base / close / corner | 88.8 / 88.9 / 79.4 % | 88.8 / 88.9 / 79.4 % | |
+
+Ablations at 0.14 (150 games): no blind hold 0.59 goals (the hold costs nothing); floor off but no creep 0.86; floor and
+creep as before (0.21) 1.20. So the goal drop is the spacing rule (the attacker stops 0.42 m from a keeper instead of
+walking the ball through it: longer duels), the geometry costs ~0.15. A side-fence ball now banks 10 deg into the fence
+(was 25); a ball in the goal pocket by a post is out of reach (post margin 0.26). Floor checks: fence touches at 0.14
+(sim body 0.16 > margin), keeper stepping onto its line and out, the attacker stopping short of the keeper.

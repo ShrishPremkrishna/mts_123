@@ -174,7 +174,7 @@ def test_ball_stuck_in_a_corner_waits_for_the_referee_then_plays_it():
     phases = [b.decide(world(i / 30, me, B), q)[1] for i in range(75)]   # (the test pose never moves: unstick later)
     assert all(d["phase"] != "wall_wait" for d in phases[:55]) and phases[-1]["phase"] == "wall_wait"
     tx, ty = phases[-1]["target"]
-    assert math.hypot(tx - B[0], ty - B[1]) > 0.6 and abs(tx) <= L - q["wall_margin_m"] + 1e-6   # room for the push-off
+    assert math.hypot(tx - B[0], ty - B[1]) > 0.55 and abs(tx) <= L - q["wall_margin_m"] + 1e-6  # room for the push-off
     _, d = b.decide(world(2.6, me, (B[0] - 0.35, B[1] - 0.35)), q)   # pushed off: play it at once
     assert d["phase"] != "wall_wait"
     b = Brain(BLUE, WF)                           # far from it: no giving up
@@ -571,12 +571,35 @@ def test_hidden_ball_keeps_the_estimate_then_guards_the_goal_centre():
     assert d["phase"].startswith("ball_lost")
 
 
-def test_fence_clamp_with_mouth_exception():
+def test_keep_in_area_is_fence_segments_with_open_goal_mouths():
+    """Owner, Dec 1: the margin is from the fence only; mouth and goal interior are open; posts and nets keep the
+    body goal_clear_m away (centre robot_radius + goal_clear_m)."""
     b = Brain(BLUE, F)
-    x, y = b._clamp_field((F.length / 2 + 1, F.width / 2 + 1), P)
-    assert abs(x - (F.length / 2 - 0.28)) < 1e-9 and abs(y - (F.width / 2 - 0.28)) < 1e-9
-    x, y = b._clamp_field((F.length, 0.0), P)  # in the goal mouth: up to wall_mouth_m short of the line
-    assert abs(x - (F.length / 2 - P["wall_mouth_m"])) < 1e-9
+    hl, hw, gw, gd = F.length / 2, F.width / 2, F.goal_width / 2, F.goal_depth
+    m, g = P["wall_margin_m"], F.robot_radius + P["goal_clear_m"]
+    assert m == 0.14 and abs(g - 0.26) < 1e-9
+    x, y = b._clamp_field((hl + 1, hw + 1), P)   # corner: the fence margin on both fences
+    assert abs(x - (hl - m)) < 1e-9 and abs(y - (hw - m)) < 1e-9
+    x, y = b._clamp_field((hl + 1, 0.0), P)      # behind the goal: in the goal, the back net's margin
+    assert abs(x - (hl + gd - g)) < 1e-9 and x > hl and y == 0.0
+    assert b._out(hl + gd - g, 0.0, P) == 0.0 and b._out(hl - 0.1, 0.0, P) == 0.0   # on / inside the goal line: free
+    assert b._out(hl - m, gw + 0.3, P) == 0.0     # beside the mouth: the fence margin only
+    x, y = b._clamp_field((hl - 0.05, gw - 0.05), P)   # at the post: walked round it
+    assert math.hypot(x - hl, y - gw) >= g - 1e-6
+    x, y = b._clamp_field((hl + 0.02, gw - 0.05), P)   # inside the goal by the side net: off the net
+    assert y <= gw - g + 1e-9
+    d = {round(dd, 6) for dd, *_ in (b._seg(0.0, 0.0, w) for w in b._walls(P))}
+    assert round(hw, 6) in d   # the side fences are walls; a target in the open is untouched
+    assert b._clamp_field((0.3, -0.2), P) == (0.3, -0.2)
+
+
+def test_keeper_guard_and_goal_line_are_not_pushed_out_of_the_mouth():
+    b = Brain(BLUE, F)
+    s = -1.0
+    G = b._clamp_field((s * (F.length / 2 - P["goalie_dist"]), 0.15), P)
+    assert G == (s * (F.length / 2 - P["goalie_dist"]), 0.15)
+    cmd, hit = b._fence_guard(Pose(-F.length / 2, 0.0, math.pi), Cmd(0.3, 0.0, 0.0), P)  # on the line, backing in
+    assert cmd.vx > 0.0   # may still step into its goal (the back net is 0.3 m behind)
 
 
 def test_fence_guard_stops_walking_into_a_fence_and_pushes_away():
@@ -740,8 +763,28 @@ def test_opp_guard_brakes_before_the_other_robot():
     near = b._opp_guard(Pose(0.0, 0.0, 0.0), want, [Pose(0.46, 0.0, 0.0)], q)
     side = b._opp_guard(Pose(0.0, 0.0, 0.0), Cmd(0.0, 0.3, 0.0), [Pose(0.40, 0.0, 0.0)], q)
     assert far.vx == 0.6 and near.vx < 0.15 and abs(side.vy - 0.3) < 1e-9  # passing sideways is not braked
-    att = b._opp_guard(Pose(0.0, 0.0, 0.0), want, [Pose(0.36, 0.0, 0.0)], {**q, "coach_task": "attack", "aggression": 1.0})
-    assert abs(att.vx - 0.3) < 1e-6  # the ball player may brush past at a walking pace (aggression 1: 0.3 m/s)
+    # owner, Dec 1: bodies opp_gap_m (6 cm) apart in every role, no creeping on at the stop line
+    floor = 2 * WF.robot_radius + TUNE["opp_gap_m"]
+    for task in ("attack", "challenge", "goalie", "jockey"):
+        for role in ("attack", "defend"):
+            b.role = role
+            g = b._opp_guard(Pose(0.0, 0.0, 0.0), want, [Pose(floor, 0.0, 0.0)], {**q, "coach_task": task, "aggression": 1.0})
+            assert g.vx <= 1e-9, (task, role, g)
+    b.role = "defend"   # a keeper (no task) guarding: braked as well
+    assert b._opp_guard(Pose(0.0, 0.0, 0.0), want, [Pose(floor, 0.0, 0.0)], P).vx <= 1e-9
+
+
+def test_one_v_one_holds_at_a_goal_while_the_tag_or_ball_is_hidden():
+    """Dec 1 floor: tags and the ball drop out under the goal frame; at a goal the 1v1 brain holds (ramped stop)."""
+    hl = WF.length / 2
+    q = {**P, **TASK, "role_mode": "attack", "max_vx": 0.8}
+    b = Brain(BLUE, WF)
+    b.out, b.last_t = Cmd(0.5, 0.0, 0.0), 0.95
+    _c, d = b.decide(world(1.0, (hl - 0.4, 0.1, 0.0), ball=(hl - 0.15, 0.1), me_t=0.6), q)   # own tag 0.4 s old
+    assert d.get("blind") == "goal"
+    b = Brain(BLUE, WF)
+    _c, d = b.decide(world(1.0, (0.0, 0.1, 0.0), ball=(0.3, 0.1), me_t=0.6), q)                 # mid-field: plays on
+    assert "blind" not in d
 
 
 def test_blind_walk_stops_after_blind_max_m_in_every_mode():

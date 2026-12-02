@@ -35,8 +35,10 @@ Physics knobs (always on): sim_ball_decel (m/s^2), sim_ball_e_robot, sim_ball_e_
   0 = ball leaving the field is an "out" event and a kickoff reset), sim_trap_s (a ball
   near a wall that stays within 10 cm for this long is a "trapped" event: the referee nudges it
   0.35 m inward, like the accepted manual ball replacement).
-Fences (robots): sim_fence_r body reach from the centre; touching a fence is a "wall" event, touching it faster than
+Fences (robots): sim_fence_r body reach from the centre; touching a fence, a goal net or a post (the boundary is the
+  fence segments plus each goal box: robots may walk into a goal) is a "wall" event, touching it faster than
   sim_tip_v (m/s into it) or sim_tip_pen deeper is a "tip" event (would fall over; the robot is not stopped).
+  The goal posts (radius POST_R) stop the ball.
   Scenario "wall_balls": one robot in the open, the ball resting against a fence or in a corner.
 
 Scripted human (for one-robot play): `kick(x, y, vx, vy)` places the ball and rolls it now;
@@ -73,6 +75,7 @@ SIM_DEFAULTS = {
     "sim_fast_dir_deg": 0.0, "sim_ball_curve": 0.0, "sim_goal_bounce": 0.35,
     "sim_fence_r": 0.16, "sim_tip_v": 0.15, "sim_tip_pen": 0.04,
 }
+POST_R = 0.02   # goal post radius (m): the ball bounces off it
 OFF = {"sim_gain_vx": 1.0, "sim_gain_vy": 1.0, "sim_gain_wz": 1.0, "sim_lag_s": 0.0,
        "sim_drift_deg_per_m": 0.0, "sim_yaw_walk_deg": 0.0, "sim_latency_s": 0.0,
        "sim_pos_noise": 0.0, "sim_yaw_noise_deg": 0.0, "sim_yaw_bias_a_deg": 0.0,
@@ -119,6 +122,22 @@ def vx_actual(c: float, p: dict) -> float:
         if c <= x1 or x1 == pts[-1][0]:
             return y0 + (y1 - y0) * (c - x0) / (x1 - x0)
     return pts[-1][1]
+
+
+def _wall_dist(f: Field, x: float, y: float) -> list[tuple[float, float, float]]:
+    """[(distance, outward unit normal x, y)] from (x, y) to each fence segment, goal net and post: side fences, the
+    end fence beside each goal, each goal's side nets and back net (goal_depth behind the line)."""
+    hl, hw, gw, gd = f.length / 2, f.width / 2, f.goal_width / 2, f.goal_depth
+    sx, sy = math.copysign(1.0, x), math.copysign(1.0, y)
+    out = [(hw - abs(y), 0.0, sy)]
+    if abs(y) >= gw:  # beside the mouth: the end fence; at the mouth: the post (segment end)
+        out.append((hl - abs(x), sx, 0.0))
+    elif abs(x) <= hl:
+        d = math.hypot(hl - abs(x), gw - abs(y))
+        out.append((d, sx * (hl - abs(x)) / max(d, 1e-9), sy * (gw - abs(y)) / max(d, 1e-9)))
+    else:  # in the goal: side net and back net
+        out += [(gw - abs(y), 0.0, sy), (hl + gd - abs(x), sx, 0.0)]
+    return out
 
 
 class Sim:
@@ -345,21 +364,23 @@ class Sim:
                     a.x, a.y = a.x - dx / d * push, a.y - dy / d * push
                     b.x, b.y = b.x + dx / d * push, b.y + dy / d * push
         lx, ly = f.length / 2 - 0.08, f.width / 2 - 0.08  # body is narrower than its clearance circle
+        gx, gy = f.length / 2 + f.goal_depth - 0.08, f.goal_width / 2 - 0.08  # inside a goal's nets
         for b in bots:
-            b.x, b.y = max(-lx, min(lx, b.x)), max(-ly, min(ly, b.y))
+            b.y = max(-ly, min(ly, b.y))
+            if abs(b.x) > lx:  # past the end fence line: in the goal (inside its nets) or back in the field
+                if abs(b.x) - lx <= abs(b.y) - gy:
+                    b.x = math.copysign(lx, b.x)
+                else:
+                    b.x, b.y = max(-gx, min(gx, b.x)), max(-gy, min(gy, b.y))
 
     def _fences(self) -> None:
         """Fence contacts: body (sim_fence_r from the centre) against a side fence or an end fence outside the goal
         mouth. A contact faster than sim_tip_v into the fence, or one pressing sim_tip_pen deeper, would tip the
         robot (floor Nov 27: walked into the fence, tipped, fallen cutoff at 137 deg): a "tip" event."""
-        p, f = self.p, self.f
-        hl, hw, gw = f.length / 2, f.width / 2, f.goal_width / 2
+        p = self.p
         fr = p["sim_fence_r"]
         for b in self.bots.values():
-            walls = [(hw - abs(b.y), 0.0, math.copysign(1.0, b.y))]
-            if abs(b.y) >= gw:
-                walls.append((hl - abs(b.x), math.copysign(1.0, b.x), 0.0))
-            d, nx, ny = min(walls)
+            d, nx, ny = min(_wall_dist(self.f, b.x, b.y))
             if d > fr + 0.02:
                 b.fence = b.tipped = False
                 continue
@@ -417,6 +438,15 @@ class Sim:
                     vy -= (1 + p["sim_ball_e_robot"]) * rel * ny
         hl, hw, gw = f.length / 2, f.width / 2, f.goal_width / 2
         e = p["sim_ball_e_wall"]
+        for px, py in ((hl, gw), (hl, -gw), (-hl, gw), (-hl, -gw)):  # posts
+            dx, dy = bx - px, by - py
+            d = math.hypot(dx, dy)
+            if 1e-9 < d < br + POST_R:
+                nx, ny = dx / d, dy / d
+                bx, by = px + nx * (br + POST_R), py + ny * (br + POST_R)
+                vn = vx * nx + vy * ny
+                if vn < 0:
+                    vx, vy = vx - (1 + e) * vn * nx, vy - (1 + e) * vn * ny
         if abs(bx) >= hl + br and abs(by) < gw:
             side = "east" if bx > 0 else "west"
             team = "blue" if side == "east" else "red"

@@ -18,9 +18,10 @@ The system, from the top:
      and keep driving through; a lined-up hard touch near the goal is a long shot (then a half turn away).
      Defend = keeper (_defend): shuffle in the middle of the mouth, shift toward a threatening ball; walk back, block
      or clear a slow ball in front of goal.
-  6. Safety on every command: fences (targets kept wall_margin_m inside, speed toward a fence capped to what can
-     brake, a ball on a fence is banked off it), any other tracked robot (no rams, with or without a Coach task),
-     contact speed near the ball, the gait band, rate limits (shape).
+  6. Safety on every command: fences (targets kept wall_margin_m off the fence segments; goal mouths are open, posts
+     and nets kept robot_radius + goal_clear_m away; speed toward any of them capped to what can brake; a ball on a
+     fence is banked off it; 1v1 at a goal with our tag or the ball unseen: hold), any other tracked robot (no rams,
+     bodies >= opp_gap_m apart, any role), contact speed near the ball, the gait band, rate limits (shape).
 
 Geometry: B = ball, u = unit push direction (ball -> aim point in the attack goal), n = u rotated +90 deg. For the robot
 R, a = (R-B).u (negative = behind the ball), l = (R-B).n (offset from the shot line), phi = atan2(l, a) (+-pi = behind).
@@ -35,10 +36,11 @@ constant in TUNE, measured or found in the sim; notes/brain.md has the experimen
   ball_decel        ball rolling deceleration, m/s^2 (measure with `ctl rollcal`)
   act_lag_s         command -> motion delay, s (pose prediction, fence braking)
   fast_yaw_bias_deg the fast gait walks this far off its tag heading, deg (step test; floor: -8 = to the right)
-  wall_margin_m     robot centre keeps this far from every fence, m (in a goal mouth: up to 5 cm short of the line)
+  wall_margin_m     robot centre keeps this far from every fence segment, m (owner Dec 1: 0.14). Goal mouths and goal
+                    interiors are open; posts and nets keep the body goal_clear_m (0.08) away
   wall_brake        deceleration the fence guard allows for, m/s^2 (lower = brakes earlier)
   aggression        Coach, 0..1: how close the ball player may come to the other robot (stop at 0.45 - 0.09a m,
-                    walking pace 0.3a m/s allowed there) and how soon the shadow dashes for an opening
+                    never under 2 robot_radius + opp_gap_m = 0.42 m) and how soon the shadow dashes for an opening
 """
 from __future__ import annotations
 
@@ -51,7 +53,7 @@ DEFAULTS = {
     "max_vx": 0.30, "max_vy": 0.15, "max_wz": 1.0,
     "accel_vx": 0.6, "accel_wz": 2.0, "decel_vx": 0.0, "decel_wz": 0.0,
     "ball_decel": 0.149, "act_lag_s": 0.15, "fast_yaw_bias_deg": -8.0,
-    "wall_margin_m": 0.28, "wall_brake": 0.8, "aggression": 0.75, "goto_tol_m": 0.08,
+    "wall_margin_m": 0.14, "wall_brake": 0.8, "aggression": 0.75, "goto_tol_m": 0.08,
 }
 
 TUNE = {
@@ -112,8 +114,11 @@ TUNE = {
     "first_hyst_s": 0.4, "first_hold_s": 1.5, "jockey_m": 0.75, "jockey_sway_m": 0.10, "jockey_sway_s": 2.5,
     # any other robot: no rams (stop distance m, braking assumed m/s^2, a lost robot stays an obstacle this long s)
     "opp_stop_m": 0.45, "opp_brake": 0.8, "opp_keep_s": 4.0,
-    # fences: end limit in a goal mouth, push-away speed inside the margin, banking a ball this close to a fence
-    "wall_mouth_m": 0.05, "wall_rep_v": 0.2, "wall_ball_m": 0.32,
+    "opp_gap_m": 0.06,      # bodies (robot_radius circles) never closer than this, any role (owner, Dec 1)
+    "blind_goal_m": 0.5,    # 1v1: own tag or ball unseen > pose_turn_s within this of a goal line (by the mouth): hold
+    # fences: a goal's posts and nets keep the robot body goal_clear_m away (owner, Dec 1: a few inches, so the keeper
+    # does not snag on them); push-away speed inside a margin; banking a ball this close to a fence
+    "goal_clear_m": 0.08, "wall_rep_v": 0.2, "wall_ball_m": 0.32,
     "wall_giveup_s": 2.0,   # 1v1: stuck fence/corner ball, wait for the referee's push-off after this (_wall_wait)
 }
 
@@ -294,6 +299,7 @@ class Brain:
         self.jk: tuple | None = None  # coach: low-passed shadow point J (x, y, t)
         self.ws: tuple | None = None  # wall ball: (since, x, y) we have been at it without it moving
         self.ot: dict = {}           # other robots: id -> (t, x, y, vx, vy) last fix and low-passed velocity
+        self._wk, self._wl = None, []  # fence / net segments (_walls) and the field + margins they were built for
 
     # ------------------------------------------------------------------ entry
     def decide(self, world: World, params: dict) -> tuple[Cmd, dict]:
@@ -366,6 +372,11 @@ class Brain:
             if self.solo and not dbg["phase"].startswith("clear"):  # the dribble turn commitment, also
                 want = Cmd(want.vx, want.vy, self._turn_commit(want.wz, False, t, p), want.tag)  # for the goalie
         want, dbg = self._unstick(pose, want, dbg, t, p)
+        f = self.f
+        if (not self.solo and abs(pose.x) > f.length / 2 - p["blind_goal_m"] and abs(pose.y) < f.goal_width / 2 + 0.3
+                and (self.pose_age > p["pose_turn_s"] or world.ball is None or t - world.ball.t > p["pose_turn_s"])):
+            # at a goal the frame and net hide tags and the ball (Dec 1 floor): hold still (ramped) until seen again
+            want, dbg["blind"] = Cmd(0.0, 0.0, 0.0, "blind"), "goal"
         if dbg["phase"] != "return" and not dbg["phase"].startswith("dr_"):
             want = self._pace(pose, B, want, p)
         want, fenced = self._fence_guard(pose, want, p)
@@ -688,66 +699,93 @@ class Brain:
         return self.role, {"solo": 1}
 
     # ------------------------------------------------------------------ fences
-    def _box(self, y: float, p: dict):
-        """(x limit, y limit) for a robot centre at height y: the field shrunk by the walking margin; in a goal
-        mouth the end limit is wall_mouth_m inside the goal line."""
+    # One boundary for every role: fence segments (side fences, the end fence beside each mouth) keep the robot
+    # centre wall_margin_m away; each goal (mouth + net, goal_depth behind the line) is open space whose nets keep
+    # it robot_radius + goal_clear_m away. The posts are segment ends shared by fence and net: the larger margin.
+    def _walls(self, p: dict):
+        """[(ax, ay, bx, by, nx, ny, margin)]: each fence / net segment, its inward unit normal, the centre margin."""
         f = self.f
-        m = max(p["field_margin"], p["wall_margin_m"])
-        mouth = abs(y) < f.goal_width / 2 - 0.5 * f.robot_radius
-        return f.length / 2 - (min(m, p["wall_mouth_m"]) if mouth else m), f.width / 2 - m
+        m, g = max(p["field_margin"], p["wall_margin_m"]), f.robot_radius + p["goal_clear_m"]
+        key = (f.length, f.width, f.goal_width, f.goal_depth, m, g)
+        if key != self._wk:
+            hl, hw, gw, gd = f.length / 2, f.width / 2, f.goal_width / 2, max(0.0, f.goal_depth)
+            W = [(-hl, -hw, hl, -hw, 0.0, 1.0, m), (-hl, hw, hl, hw, 0.0, -1.0, m)]
+            for s in (-1.0, 1.0):
+                bx = s * (hl + gd)
+                W += [(s * hl, gw, s * hl, hw, -s, 0.0, m), (s * hl, -gw, s * hl, -hw, -s, 0.0, m),
+                      (s * hl, gw, bx, gw, 0.0, -1.0, g), (s * hl, -gw, bx, -gw, 0.0, 1.0, g), (bx, -gw, bx, gw, -s, 0.0, g)]
+            self._wk, self._wl = key, W
+        return self._wl
+
+    @staticmethod
+    def _seg(x: float, y: float, w) -> tuple[float, float, float]:
+        """(distance, inward unit normal) from (x, y) to segment w: signed (< 0 = beyond it) along the segment,
+        radial at its ends (a post is a point to walk round)."""
+        ax, ay, bx, by, nx, ny, _m = w
+        ex, ey = bx - ax, by - ay
+        L2 = ex * ex + ey * ey
+        t = ((x - ax) * ex + (y - ay) * ey) / L2 if L2 > 1e-12 else 0.0
+        if 0.0 < t < 1.0:
+            return (x - ax) * nx + (y - ay) * ny, nx, ny
+        cx, cy = (bx, by) if t >= 1.0 else (ax, ay)
+        d = math.hypot(x - cx, y - cy)
+        return (d, (x - cx) / d, (y - cy) / d) if d > 1e-9 else (0.0, nx, ny)
+
+    def _area(self, q):
+        """Nearest point of the walkable area: the field rectangle or a goal box behind its mouth."""
+        f = self.f
+        hl, hw, gw, gd = f.length / 2, f.width / 2, f.goal_width / 2, max(0.0, f.goal_depth)
+        a = (clamp(q[0], -hl, hl), clamp(q[1], -hw, hw))
+        if a == (q[0], q[1]):
+            return a
+        g = (math.copysign(clamp(abs(q[0]), hl, hl + gd), q[0]), clamp(q[1], -gw, gw))
+        return a if math.hypot(a[0] - q[0], a[1] - q[1]) <= math.hypot(g[0] - q[0], g[1] - q[1]) else g
 
     def _out(self, x: float, y: float, p: dict) -> float:
-        hl, hw = self._box(y, p)
-        return max(0.0, abs(x) - hl) + max(0.0, abs(y) - hw)
+        """How far (x, y) is outside the keep-in area (0 = a robot centre may stand there)."""
+        a = self._area((x, y))
+        o = math.hypot(x - a[0], y - a[1])
+        for w in self._walls(p):
+            o += max(0.0, w[6] - self._seg(a[0], a[1], w)[0])
+        return o
 
     def _clamp_field(self, q, p: dict):
-        hl, hw = self._box(q[1], p)
-        y = clamp(q[1], -hw, hw)
-        hl = self._box(y, p)[0]
-        return (clamp(q[0], -hl, hl), y)
-
-    def _fences(self, x: float, y: float, p: dict, post: bool = True):
-        """[(distance, inward normal)] to each fence; in the mouth band the end 'fence' is virtual, placed so
-        the margin ends wall_mouth_m inside the goal line. post=False leaves out the post walls."""
-        f, wm = self.f, p["wall_margin_m"]
-        hl, hw = f.length / 2, f.width / 2
-        edge = f.goal_width / 2 - 0.5 * f.robot_radius
-        out = self._post_walls(x, y) if post else []
-        if abs(y) < edge:
-            hl += max(0.0, wm - p["wall_mouth_m"])
-        return out + [(hw - y, (0.0, -1.0)), (hw + y, (0.0, 1.0)), (hl - x, (-1.0, 0.0)), (hl + x, (1.0, 0.0))]
-
-    def _post_walls(self, x: float, y: float):
-        """Deep in a goal mouth (centre within robot_radius + 2 cm of the goal line) the end fence beside each post
-        is a side wall: stop at the mouth band edge instead of sliding into it."""
-        f = self.f
-        edge = f.goal_width / 2 - 0.5 * f.robot_radius
-        if abs(y) < edge and f.length / 2 - abs(x) < f.robot_radius + 0.02:
-            return [(edge + f.robot_radius - abs(y), (0.0, -math.copysign(1.0, y)))]
-        return []
+        """q moved into the keep-in area (each fence / net margin, posts walked round)."""
+        x, y = self._area(q)
+        for _ in range(4):
+            moved = False
+            for w in self._walls(p):
+                d, nx, ny = self._seg(x, y, w)
+                if d < w[6] - 1e-9:
+                    x, y, moved = x + (w[6] - d) * nx, y + (w[6] - d) * ny, True
+            if not moved:
+                break
+        return (x, y)
 
     def _fence_guard(self, pose: Pose, want: Cmd, p: dict) -> tuple[Cmd, bool]:
-        """Fence guard on the final command, every role: the world velocity toward a fence is capped at what can
-        still brake (wall_brake, after act_lag_s of travel) before robot_radius, and within wall_margin_m a push
-        away is added (0 at the margin, wall_rep_v at robot_radius)."""
-        wm = p["wall_margin_m"]
-        stop = self.f.robot_radius
+        """Fence guard on the final command, every role: the world velocity toward each fence / net / post is capped
+        at what can still brake (wall_brake, after act_lag_s of travel) before its stop line (robot_radius, or
+        4 cm inside a smaller margin), and inside the margin a push away is added (0 at the margin, wall_rep_v at
+        the stop line)."""
         c, s = math.cos(pose.yaw), math.sin(pose.yaw)
         vx, vy = c * want.vx - s * want.vy, s * want.vx + c * want.vy
         hit = False
         ox, oy = c * self.out.vx - s * self.out.vy, s * self.out.vx + c * self.out.vy  # what we are doing now
-        post = self._post_walls(pose.x, pose.y)
-        for i, (d, (nx, ny)) in enumerate(post + self._fences(pose.x, pose.y, p, post=False)):
-            vin = -(vx * nx + vy * ny)  # commanded speed toward the fence
+        for w in self._walls(p):
+            d, nx, ny = self._seg(pose.x, pose.y, w)
+            m = w[6]
+            if d > m + 1.0:
+                continue
+            stop = min(self.f.robot_radius, m - 0.04)
+            vin = -(vx * nx + vy * ny)  # commanded speed toward the wall
             d_eff = d - max(0.0, -(ox * nx + oy * ny)) * p["act_lag_s"]
             cap = math.sqrt(2 * p["wall_brake"] * max(0.0, d_eff - stop))
             if vin > cap:
                 hit = True
                 vx, vy = vx + (vin - cap) * nx, vy + (vin - cap) * ny
-            if d < wm and i >= len(post):  # the post wall only caps: its push-away cancelled a robot's
-                # first metres per second leaving the mouth past the post (1v1 deadlocks 6 -> 64 at 6c3f8ee)
+            if d < m:
                 hit = True
-                k = clamp((wm - d) / max(1e-3, wm - stop), 0.0, 1.0)  # 0 at the margin, 1 at the stop line
+                k = clamp((m - d) / max(1e-3, m - stop), 0.0, 1.0)  # 0 at the margin, 1 at the stop line
                 vx, vy = vx + p["wall_rep_v"] * k * nx, vy + p["wall_rep_v"] * k * ny
         if not hit:
             return want, False
@@ -807,22 +845,24 @@ class Brain:
         """Any other robot (Coach task or not): the closing speed is capped at what brakes at opp_brake (after
         act_lag_s) before opp_stop_m centre distance, and our share is that cap minus the other robot's own speed at
         us (vel, from _movers): no body rams; a ball between the two (0.54 m) still gets played. The ball player
-        (Coach task attack / challenge, or role attack without a task) may come closer at a walking pace."""
+        (Coach task attack / challenge, or role attack without a task) stops 0.09 aggression m closer, but no role
+        closes in below 2 robot_radius + opp_gap_m and nobody creeps on at the stop line (owner, Dec 1: keeper and
+        attacker tangled at ~1 inch)."""
         c, s = math.cos(pose.yaw), math.sin(pose.yaw)
         vx, vy = c * want.vx - s * want.vy, s * want.vx + c * want.vy
         ox, oy = c * self.out.vx - s * self.out.vy, s * self.out.vx + c * self.out.vy
-        hit, stop, vt = False, p["opp_stop_m"], 0.0
+        hit, stop = False, p["opp_stop_m"]
         task = p.get("coach_task")
-        if task in ("attack", "challenge") or (not task and self.role == "attack"):  # may brush past at a walk
-            a = clamp(p["aggression"], 0.0, 1.0)
-            stop, vt = stop - 0.09 * a, 0.3 * a
+        if task in ("attack", "challenge") or (not task and self.role == "attack"):  # the ball player: a bit closer
+            stop -= 0.09 * clamp(p["aggression"], 0.0, 1.0)
+        stop = max(stop, 2 * self.f.robot_radius + p["opp_gap_m"])  # every role: bodies opp_gap_m apart at least
         for i, o in enumerate(others):
             d = math.hypot(pose.x - o.x, pose.y - o.y)
             nx, ny = unit(pose.x - o.x, pose.y - o.y)  # away from the other robot
             vin = -(vx * nx + vy * ny)
             va = max(0.0, vel[i][0] * nx + vel[i][1] * ny) if vel else 0.0  # the other robot coming at us
             room = d - (max(0.0, -(ox * nx + oy * ny)) + va) * p["act_lag_s"] - stop
-            cap = max(0.0, math.sqrt(vt * vt + 2 * p["opp_brake"] * max(0.0, room)) - va)
+            cap = max(0.0, math.sqrt(2 * p["opp_brake"] * max(0.0, room)) - va)
             if vin > cap:
                 hit, vx, vy = True, vx + (vin - cap) * nx, vy + (vin - cap) * ny
         if not hit:
@@ -949,8 +989,7 @@ class Brain:
                     B[1] + rr * (math.cos(pw) * u[1] + math.sin(pw) * n[1]))
 
         def inside(W, slack):
-            bl, bw = self._box(W[1], p)
-            return abs(W[0]) <= bl + slack and abs(W[1]) <= bw + slack
+            return self._out(W[0], W[1], p) <= slack
 
         if not self.orbit_side or t >= self.side_until:
             if abs(phi) > 0.35:

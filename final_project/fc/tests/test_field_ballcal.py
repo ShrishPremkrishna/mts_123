@@ -26,7 +26,7 @@ def test_camera_field_size_reaches_brain_referee_flow_and_run_log(tmp_path):
         assert (f.length, f.width, app.field_source) == (3.5, 2.8, "camera")
         for b in app.brains.values():                 # brain geometry reads the same object
             assert b.f is f and abs(b.own_x) == 1.75 and b.att_x == -b.own_x
-            assert b._clamp_field((9, 9), merged({})) == pytest.approx((1.75 - 0.28, 1.40 - 0.28))   # fence margin
+            assert b._clamp_field((9, 9), merged({})) == pytest.approx((1.75 - 0.14, 1.40 - 0.14))   # fence margin
         # referee: goal line at the calibrated x, mouth from field.json
         def fix(x, y, t):
             return app._goal_events(World(t=t, ball=Ball(x, y, 0, 0, t)), t)
