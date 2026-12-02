@@ -735,3 +735,5 @@ creep as before (0.21) 1.20. So the goal drop is the spacing rule (the attacker 
 walking the ball through it: longer duels), the geometry costs ~0.15. A side-fence ball now banks 10 deg into the fence
 (was 25); a ball in the goal pocket by a post is out of reach (post margin 0.26). Floor checks: fence touches at 0.14
 (sim body 0.16 > margin), keeper stepping onto its line and out, the attacker stopping short of the keeper.
+Owner, Dec 1 late: default `wall_margin_m` 0.20 (body off the fence; sim fence touches / would-tip 0.6 / 0.3 per game
+at 0.21 vs 3.1 / 2.3 at 0.14 in the table above).

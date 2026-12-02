@@ -36,7 +36,7 @@ constant in TUNE, measured or found in the sim; notes/brain.md has the experimen
   ball_decel        ball rolling deceleration, m/s^2 (measure with `ctl rollcal`)
   act_lag_s         command -> motion delay, s (pose prediction, fence braking)
   fast_yaw_bias_deg the fast gait walks this far off its tag heading, deg (step test; floor: -8 = to the right)
-  wall_margin_m     robot centre keeps this far from every fence segment, m (owner Dec 1: 0.14). Goal mouths and goal
+  wall_margin_m     robot centre keeps this far from every fence segment, m (owner Dec 1: 0.20). Goal mouths and goal
                     interiors are open; posts and nets keep the body goal_clear_m (0.08) away
   wall_brake        deceleration the fence guard allows for, m/s^2 (lower = brakes earlier)
   aggression        Coach, 0..1: how close the ball player may come to the other robot (stop at 0.45 - 0.09a m,
@@ -53,7 +53,7 @@ DEFAULTS = {
     "max_vx": 0.30, "max_vy": 0.15, "max_wz": 1.0,
     "accel_vx": 0.6, "accel_wz": 2.0, "decel_vx": 0.0, "decel_wz": 0.0,
     "ball_decel": 0.149, "act_lag_s": 0.15, "fast_yaw_bias_deg": -8.0,
-    "wall_margin_m": 0.14, "wall_brake": 0.8, "aggression": 0.75, "goto_tol_m": 0.08,
+    "wall_margin_m": 0.20, "wall_brake": 0.8, "aggression": 0.75, "goto_tol_m": 0.08,
 }
 
 TUNE = {

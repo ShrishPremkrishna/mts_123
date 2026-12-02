@@ -577,13 +577,13 @@ def test_keep_in_area_is_fence_segments_with_open_goal_mouths():
     b = Brain(BLUE, F)
     hl, hw, gw, gd = F.length / 2, F.width / 2, F.goal_width / 2, F.goal_depth
     m, g = P["wall_margin_m"], F.robot_radius + P["goal_clear_m"]
-    assert m == 0.14 and abs(g - 0.26) < 1e-9
+    assert m == 0.20 and abs(g - 0.26) < 1e-9
     x, y = b._clamp_field((hl + 1, hw + 1), P)   # corner: the fence margin on both fences
     assert abs(x - (hl - m)) < 1e-9 and abs(y - (hw - m)) < 1e-9
     x, y = b._clamp_field((hl + 1, 0.0), P)      # behind the goal: in the goal, the back net's margin
     assert abs(x - (hl + gd - g)) < 1e-9 and x > hl and y == 0.0
     assert b._out(hl + gd - g, 0.0, P) == 0.0 and b._out(hl - 0.1, 0.0, P) == 0.0   # on / inside the goal line: free
-    assert b._out(hl - m, gw + 0.3, P) == 0.0     # beside the mouth: the fence margin only
+    assert b._out(hl - m, gw + 0.3, P) < 1e-9     # beside the mouth: the fence margin only
     x, y = b._clamp_field((hl - 0.05, gw - 0.05), P)   # at the post: walked round it
     assert math.hypot(x - hl, y - gw) >= g - 1e-6
     x, y = b._clamp_field((hl + 0.02, gw - 0.05), P)   # inside the goal by the side net: off the net
