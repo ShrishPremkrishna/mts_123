@@ -963,7 +963,7 @@ def down_failed(op: dict | None) -> bool:
     return bool(op and op.get("op") == "down" and not op.get("running") and op.get("rc") not in (0, None))
 
 
-DOWN_FAIL_TEXT = "STILL STANDING? down refused: use R3 or support the robot"
+DOWN_FAIL_TEXT = "STILL STANDING? down refused: hold the robot, then E-STOP (Esc)"
 
 
 def rearm_word(reason: str | None) -> str:
@@ -979,11 +979,13 @@ def estop_view(rid: str, e: dict, now: float, has_link: bool, sim: bool, resend_
     elif e.get("confirmed"):
         text, lvl = f"{n} E-STOPPED: legs off, latched{' (sim)' if sim else ''}. Re-arm = Get up", "bad"
     elif not has_link:
-        text, lvl = f"{n} E-STOP: link off, nothing was sent. Use R3", "bad"
+        text, lvl = (f"{n} E-STOP: link off, nothing was sent (it stops by itself in 0.25 s). Legs off: lift and tilt "
+                     "it, or its power switch"), "bad"
     elif now - e["t"] < resend_s:
         text, lvl = f"{n} E-STOP sent: waiting for the robot to confirm", "bad"
     else:
-        text, lvl = f"{n} E-STOP NOT CONFIRMED by the robot: use R3 now", "bad"
+        text, lvl = (f"{n} E-STOP NOT CONFIRMED by the robot: press E-STOP again; else lift and tilt it, or its power "
+                     "switch"), "bad"
     return {"level": lvl, "text": text, "confirmed": bool(e.get("confirmed")), "by": e.get("by"), "wall": e.get("wall")}
 
 
@@ -1010,13 +1012,13 @@ READY_PHASES = ("homed", "standing", "ready")             # stack running: fcctl
 PHASE_FRESH_S = 15.0     # a robot.ready decision needs an fcctl phase at most this old (Pi reboot / battery swap)
 LINK_GRACE_S = 5.0       # a Ready / Get up that ended "ready" must show bridge acks within this, else "no link"
 GETUP_ASK = ("Robot on its belly or feet (not on its side)? Get up stands it up WITHOUT homing, clears the E-stop "
-             "and rejoins play. Area clear, R3 in reach?")
-STAND_ASK = "Is the robot ON THE FLOOR (off the stand)? Ready stands it up and starts the link. Area clear, R3 in reach?"
+             "and rejoins play. Area clear, E-STOP (Esc) in reach?")
+STAND_ASK = "Is the robot ON THE FLOOR (off the stand)? Ready stands it up and starts the link. Area clear, E-STOP (Esc) in reach?"
 HOME_ASK = ("Is the robot ON THE STAND? The stack is off, so this HOMES the legs (they move to their zero pose). "
             "Then it stops, ready to stand.")
 REARM_ASK = ("IMU fault latch: check the IMU (status, i2c-recover / imu-level) first. Re-arm stands it up again and "
-             "clears the E-stop. Area clear, R3 in reach?")
-FELL_ASK = ("Did it fall or go limp? Marks it down: legs off (the bridge does R3) and the match pauses. Then set it on "
+             "clears the E-stop. Area clear, E-STOP (Esc) in reach?")
+FELL_ASK = ("Did it fall or go limp? Marks it down: legs off (the E-STOP drop) and the match pauses. Then set it on "
             "its belly or feet and press Get up.")
 STACK_OFF_ASK = ("Lies down (legs off if they are not already) and STOPS THE STACK. Getting back needs Home ON THE STAND, "
                  "then Ready.")
@@ -1197,7 +1199,7 @@ def health(source: str, active: bool, seen: bool, L: dict | None, has_link: bool
     if estopped:     # the card says why and what to do (robot_state); the light only says it is down
         return {"level": "bad", "text": "down: Get up (G)" if phase != "off" else "down, stack off: Home on the stand"}
     if down_failed(op):
-        return {"level": "bad", "text": "still standing? use R3"}
+        return {"level": "bad", "text": "still standing? hold it, then E-STOP"}
     if imu_bad:
         return {"level": "bad", "text": "IMU bad"}
     if mux_lost:

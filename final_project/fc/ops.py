@@ -406,7 +406,8 @@ def _real_robots(app):
 
 
 def _when_battery(app):
-    """The battery ADC shares the IMU's I2C bus: read it only while nothing drives the robots (idle)."""
+    """The battery ADC shares the IMU's I2C bus: read it only while nothing drives the robots (idle). The app also
+    reads it by itself every BATTERY_POLL_S while idle (App._battery_watch)."""
     r = _real_robots(app)
     if r or app.mode == "idle":
         return r
@@ -418,7 +419,7 @@ def _when_battery(app):
     "starts the link and re-arms an e-stop. Run it again for the next step. Needs a robot.status at most 15 s old; "
     "homing (phase off) also needs home=true.", "robot", safety="confirm",
     ask="Stands it up if homed, starts the link, re-arms an E-stop; with home=true (stack off) it HOMES the legs: "
-        "robot on the stand. Area clear, R3 in reach?",
+        "robot on the stand. Area clear, E-STOP (Esc) in reach?",
     when=_real_robots, robot=P("robot", required=True, choices=_robots), confirm=P("bool", "must be true", required=True, choices=[True]),
     home=P("bool", "true only to HOME the legs from phase off (robot on the stand)", default=False),
     pov=P("bool", "start the robot POV feed (fcctl cam start) once ready; default: on if robots.json has a cam_url"),
@@ -437,7 +438,7 @@ def _ready(app, a):
     "(refuses unless the IMU says upright: set it on its belly or feet), re-arm, stand, link. The stack must be running "
     "(else it needs Ready with homing, on the stand); an IMU-fault latch (imu_*) stays down (check the IMU, then Ready). "
     "A match pauses while a player is down; after Get up, P resumes (the robot rejoins after a short hold). "
-    "E-stop / R3 still win.", "robot",
+    "E-stop still wins.", "robot",
     safety="confirm", ask=GETUP_ASK, when=_real_robots, robot=P("robot", required=True, choices=_robots),
     confirm=P("bool", "must be true", required=True, choices=[True]), seen_t=P("num", SEEN_T_DOC))
 def _getup(app, a):
@@ -457,7 +458,8 @@ def _status(app, a):
 
 
 @op("robot.battery", "Battery", "fcctl battery: the robot's battery now (percent, volts) from the stock "
-    "check_batt_voltage.py. On demand and only while idle: it reads the ADC on the I2C bus the IMU shares.", "robot",
+    "check_batt_voltage.py. Only while idle (the app also reads it every 90 s then): it reads the ADC on the I2C bus "
+    "the IMU shares.", "robot",
     when=_when_battery, robot=P("robot", required=True, choices=_robots))
 def _battery(app, a):
     return _robot(app, "battery", a)
@@ -623,6 +625,21 @@ def _recalibrate(app, a):
 def _when_goals(app):
     why = app.goals_busy()
     return {"reason": why} if why else {}
+
+
+def _when_field(app):
+    why = app.goals_busy("change the field size")
+    return {"reason": why} if why else {}
+
+
+@op("field.size", "Field size", "Camera only, idle only: the field measured between corner-tag centres (m) into "
+    "config/field.json (length, width; every other key and the goal edit kept). Live at once: the fallback size and "
+    "the rectangle the next Fit field puts the corner tags on (eye_fit_measured_field); a calibrated camera keeps its "
+    "fitted size until that Fit field (reply fit_needed).", "camera", safety="params", when=_when_field,
+    length=P("num", "metres between the west and east corner-tag centres", required=True, lo=1.0, hi=10.0),
+    width=P("num", "metres between the south and north corner-tag centres", required=True, lo=0.8, hi=8.0))
+def _field_size(app, a):
+    return app.field_size(float(a["length"]), float(a["width"]))
 
 
 @op("goals.nudge", "Move goal", "Camera only, idle only: move one goal mouth on the fitted field (metres, camera field "

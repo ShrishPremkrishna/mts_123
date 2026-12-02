@@ -79,7 +79,7 @@
   <span class="mute" id="loop" style="color:#9ca3af;font-size:12px"></span>
   <button id="go" title="Free play with the current params (role_mode)">Go</button>
   <button id="stop" title="Space: zero speed to every robot; they stand still, legs stay on">STOP<span class="btnsub">space · stand still</span></button>
-  <button id="estop" title="Esc: legs off on every robot (the gamepad R3 action): a damped drop, latched until Ready re-arms it"><span>E-STOP<span class="btnsub">Esc · legs off, robot drops</span></span></button>
+  <button id="estop" title="Esc: legs off on every robot: a damped drop, latched until Ready re-arms it"><span>E-STOP<span class="btnsub">Esc · legs off, robot drops</span></span></button>
 </header>
 <main>
   <section>
@@ -342,7 +342,7 @@ function renderRobots() {
         <div class="downfail" id="df-${esc(r.id)}" style="display:none"></div>
         <div class="kv" id="kv-${esc(r.id)}"></div>
         <div class="warnline" id="warn-${esc(r.id)}"></div>
-        <div class="row"><button data-estop="${esc(r.id)}" class="estop1" title="legs off for this robot only (R3 action): damped drop, latched until Ready">E-STOP ${esc(r.id)}</button>
+        <div class="row"><button data-estop="${esc(r.id)}" class="estop1" title="legs off for this robot only: damped drop, latched until Ready">E-STOP ${esc(r.id)}</button>
           <span class="mute">stop = stand still · down = lie down (drop) + stack off</span></div>
         <div class="row">
           ${["status", "stop", "down", "bridge_start", "bridge_stop", "stage"].map(op =>
@@ -369,7 +369,7 @@ function renderRobots() {
         const st = stackTxt(S.preset.stack);
         if (!confirm(body.op === "start"
             ? `start ${body.robot} with profile ${body.profile}${st ? " (" + st + ")" : ""}? HOMES THE LEGS: robot on the stand?`
-            : `ready ${body.robot}? Homed: STANDS it up${S.estop[body.robot] ? " and clears the E-STOP" : ""}; stack off: refused (never homes). Area clear, R3 within reach?`)) return;
+            : `ready ${body.robot}? Homed: STANDS it up${S.estop[body.robot] ? " and clears the E-STOP" : ""}; stack off: refused (never homes). Area clear, E-STOP (Esc) within reach?`)) return;
         body.confirm = true;
       }
       if (body.op === "imu_test") {
@@ -410,8 +410,8 @@ function renderRobots() {
     const warns = [];
     if (L && L.tailscale) warns.push(`control packets go over Tailscale (${L.addr}); set "udp_host" (Pi LAN IP) in robots.json or --udp-host ${r.id}=IP`);
     if (L && L.rtt_p95_ms > 120) warns.push(`RTT p95 ${f2(L.rtt_p95_ms, 0)} ms > 120 ms${L.rtt_p95_ms > 250 ? " (fails the ready check over 250)" : ""}`);
-    if (S.imu_bad.includes(r.id)) warns.push("IMU BAD: app sends zero; R3 if the robot misbehaves");
-    if (S.mux_lost.includes(r.id)) warns.push("MUX LOST: app sends zero; walker may keep its last command - R3 if walking; wait ~20 s before restarting the profile");
+    if (S.imu_bad.includes(r.id)) warns.push("IMU BAD: app sends zero; E-STOP (Esc) if the robot misbehaves");
+    if (S.mux_lost.includes(r.id)) warns.push("MUX LOST: app sends zero; walker may keep its last command - E-STOP (Esc) if walking; wait ~20 s before restarting the profile");
     if (L && L.hold) warns.push("bridge holding zero: " + L.hold);
     for (const w of ((S.stack[r.id] || {}).warn || [])) warns.push(w);
     const es = S.estop[r.id], esb = $("es-" + r.id);

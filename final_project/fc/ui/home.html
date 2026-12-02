@@ -38,19 +38,20 @@
   .switching { position:fixed; inset:0; z-index:var(--z-dialog); display:none; place-items:center; background:rgb(5 9 14 / .9); }
   .switching[data-on] { display:grid; }
   .switching .plate { font-size:var(--t-7); padding:.15em .6em 0; animation:breathe 1.6s ease-in-out infinite; }
+  #home > .stopall { position:fixed; top:var(--s-4); right:var(--s-5); z-index:var(--z-hud); }
   @keyframes breathe { 50% { opacity:.55; } }
 </style>
 </head>
 <body>
 <script>
-// Space = STOP, Esc = E-STOP (every robot): inline and first, so they work even if /api/ops or a kit module
-// fails to load. Fixed legacy endpoints (/action stop, /action estop with no robot = all); kit.js bindKeys only
-// adds the feedback toast (FC_SAFETY_KEYS.done). Same block in home.html and play.html.
+// STOP ALL (Space) and E-STOP ALL (Esc, every robot): keys and the two big buttons, inline and first, so they work
+// even if /api/ops or a kit module fails to load. Fixed legacy endpoints (/action stop, /action estop with no robot
+// = all); kit.js bindKeys only adds the feedback toast (FC_SAFETY_KEYS.done). Same block in home.html and play.html.
 "use strict";
 (function () {
   const keys = (window.FC_SAFETY_KEYS = { done: null });
   const send = (k, body) => fetch("/action", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
-    .then((r) => r.json()).catch(() => ({ ok: false, error: "app not reachable: use R3" }))
+    .then((r) => r.json()).catch(() => ({ ok: false, error: "app not reachable: robots stop by themselves in 0.25 s (legs on)" }))
     .then((r) => { if (keys.done) keys.done(k, r); });
   document.addEventListener("keydown", (e) => {
     if (e.code === "Space") {
@@ -63,9 +64,16 @@
     }
   }, true);
   document.addEventListener("keyup", (e) => { if (e.code === "Space") e.preventDefault(); }, true);
+  document.addEventListener("click", (e) => {
+    const b = e.target.closest && e.target.closest("[data-safety]");
+    if (!b) return;
+    b.blur();
+    if (b.dataset.safety === "stop") send("Space", { action: "stop" }); else send("Esc", { action: "estop", robot: null });
+  }, true);
 })();
 </script>
 <div id="home">
+  <div class="stopall"><button type="button" class="bigstop" data-safety="stop" title="Zero speed to every robot now; legs stay on">STOP ALL <span class="key">Space</span></button><button type="button" class="bigstop" data-safety="estop" title="Legs off on every robot (damped drop), latched until Get up">E-STOP ALL <span class="key">Esc</span></button></div>
   <div class="left">
     <div class="word display">PUPPER FC</div>
     <nav class="menu" id="menu" aria-label="Modes"></nav>
@@ -127,8 +135,8 @@ function render(s) {
   $("cv").style.visibility = on ? "visible" : "hidden";
   patch($("chips"), `${it.id}${on}`, () => on ? (it.id === "play" ? [h("span", { class: "chip", "data-live": true }, "LIVE"), h("span", { class: "chip" }, "FIELD CAM")]
     : [h("span", { class: "chip" }, "SIM")]) : []);
-  patch($("slate"), `${it.id}${on}`, () => on ? [] : h("div", { class: "press" }, h("span", { class: "key" }, "Enter"),
-    it.id === "play" ? "START FIELD CAMERA" : it.id === "sim" ? "START SIMULATION" : "OPEN TEST BENCH"));
+  patch($("slate"), `${it.id}${on}`, () => on ? [] : h("button", { class: "press", type: "button", "data-k": "start", onclick: start },
+    it.id === "play" ? "START FIELD CAMERA" : it.id === "sim" ? "START SIMULATION" : "OPEN TEST BENCH", h("span", { class: "key" }, "Enter")));
   $("slate").style.display = on ? "none" : "";
   let cards = [];
   if (it.id === "play") cards = on ? [...s.robots.map((r) => robotCard(s, r, ops)), cameraCard(s, ops)]
@@ -143,10 +151,11 @@ function render(s) {
   patch($("allbar"), keyOf(bar), () => bar);
 }
 
-const prompts = [ops.prompt("ArrowUp"), ops.prompt("Enter"), ops.prompt("G"), h("i", { class: "grow" }), ops.prompt("F"), ops.prompt("L"), ops.prompt("Space"), ops.prompt("Esc")];
-prompts[0].querySelector(".key").textContent = "↑↓";
+// the menu items and the slate are the buttons for ↑↓ / Enter; STOP ALL / E-STOP ALL sit top right
+const prompts = [ops.prompt("G"), h("i", { class: "grow" }), ops.prompt("F"), ops.prompt("L")];
 $("foot").replaceChildren(...prompts);
-ops.bindKeys({ shift: FIELD_SHIFT, opts: { stop: { done: "Stopped" }, estop: { done: "E-stop sent", level: "bad" } } });
+// no match keys here (K, P, W ... live on the Play screen, with their buttons)
+ops.bindKeys({ shift: FIELD_SHIFT, skipGroups: ["match"], opts: { stop: { done: "Stopped" }, estop: { done: "E-stop sent", level: "bad" } } });
 
 store.subscribe((s, online) => {
   if (s && !picked) { picked = true; const i = ITEMS.findIndex((x) => x.source === s.source); if (i >= 0) cur = i; }

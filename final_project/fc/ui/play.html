@@ -27,7 +27,8 @@
   .bug .clock { font-size:var(--t-6); }
   .bug .phase { display:flex; align-items:center; gap:var(--s-1); font-size:var(--t-1); font-weight:700; color:var(--c-ink-2); }
   .bug .phase[data-live]::before { content:""; width:.5em; height:.5em; border-radius:50%; background:var(--c-stop); animation:blink 1.2s infinite; }
-  .rec { justify-self:end; display:flex; align-items:center; gap:var(--s-2); font-weight:700; color:var(--c-red-soft); }
+  .hr { justify-self:end; display:flex; align-items:center; gap:var(--s-4); }
+  .rec { display:flex; align-items:center; gap:var(--s-2); font-weight:700; color:var(--c-red-soft); }
 
   main { display:grid; grid-template-columns:19rem minmax(0, 1fr) 19rem; gap:var(--s-4); padding:var(--s-4) var(--s-5); min-height:0; }
   main[data-solo="blue"] { grid-template-columns:19rem minmax(0, 1fr) 0; } main[data-solo="red"] { grid-template-columns:0 minmax(0, 1fr) 19rem; }
@@ -49,10 +50,6 @@
     font-size:var(--t-3); font-weight:600; color:var(--c-ink-2); }
   .center .count { font-size:calc(var(--t-8) * 1.6); text-shadow:0 .05em .3em #000a; animation:tick 1s ease-out both; }
   @keyframes tick { from { transform:scale(1.35); opacity:.2; } 25% { transform:none; opacity:1; } }
-  .press { display:inline-flex; align-items:center; gap:var(--s-3); font:700 var(--t-5)/1 var(--f-display); letter-spacing:.06em;
-    padding:var(--s-3) var(--s-5); background:var(--c-glass); border-radius:var(--r-panel); animation:breathe 2.4s ease-in-out infinite; }
-  .press .key { font-size:var(--t-3); }
-  @keyframes breathe { 50% { opacity:.55; } }
   .goal { font-size:calc(var(--t-8) * 1.6); color:#fff; padding:.08em .4em 0; animation:slam .7s var(--ease-in) both; }
   @keyframes slam { from { transform:skewX(var(--skew)) scale(2.2); opacity:0; } }
   .final { display:flex; flex-direction:column; align-items:center; gap:var(--s-2); padding:var(--s-5) var(--s-7); background:rgb(8 19 31 / .94);
@@ -94,7 +91,11 @@
   .pausebox .choice .cd { font-weight:600; }
   .pausebox .auto { color:var(--c-ink-3); font-weight:600; }
   .pausebox .auto b { color:var(--c-volt); }
-  .final .x { margin-top:var(--s-2); }
+  .final .x { margin-top:var(--s-2); pointer-events:auto; }
+  .modes .rc .prompt { padding:var(--s-1) var(--s-3); }
+  /* Edit goals on this screen: the FIELD CAM goal controls float over the picture while editing */
+  .gedit { position:absolute; top:var(--s-3); right:var(--s-3); z-index:var(--z-banner); width:min(24rem, 60%); display:none; }
+  .gedit[data-on] { display:block; }
 
   footer.bar { display:flex; align-items:center; gap:var(--s-2); padding:var(--s-2) var(--s-5) var(--s-3); }
   .bar .sep { width:1px; align-self:stretch; margin:var(--s-1) var(--s-2); background:var(--c-stroke); }
@@ -110,14 +111,14 @@
 </head>
 <body>
 <script>
-// Space = STOP, Esc = E-STOP (every robot): inline and first, so they work even if /api/ops or a kit module
-// fails to load. Fixed legacy endpoints (/action stop, /action estop with no robot = all); kit.js bindKeys only
-// adds the feedback toast (FC_SAFETY_KEYS.done). Same block in home.html and play.html.
+// STOP ALL (Space) and E-STOP ALL (Esc, every robot): keys and the two big buttons, inline and first, so they work
+// even if /api/ops or a kit module fails to load. Fixed legacy endpoints (/action stop, /action estop with no robot
+// = all); kit.js bindKeys only adds the feedback toast (FC_SAFETY_KEYS.done). Same block in home.html and play.html.
 "use strict";
 (function () {
   const keys = (window.FC_SAFETY_KEYS = { done: null });
   const send = (k, body) => fetch("/action", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
-    .then((r) => r.json()).catch(() => ({ ok: false, error: "app not reachable: use R3" }))
+    .then((r) => r.json()).catch(() => ({ ok: false, error: "app not reachable: robots stop by themselves in 0.25 s (legs on)" }))
     .then((r) => { if (keys.done) keys.done(k, r); });
   document.addEventListener("keydown", (e) => {
     if (e.code === "Space") {
@@ -130,13 +131,20 @@
     }
   }, true);
   document.addEventListener("keyup", (e) => { if (e.code === "Space") e.preventDefault(); }, true);
+  document.addEventListener("click", (e) => {
+    const b = e.target.closest && e.target.closest("[data-safety]");
+    if (!b) return;
+    b.blur();
+    if (b.dataset.safety === "stop") send("Space", { action: "stop" }); else send("Esc", { action: "estop", robot: null });
+  }, true);
 })();
 </script>
 <div id="app">
   <header>
     <a class="brand" href="/" title="Home"><span class="word display">PUPPER FC</span><span class="src" id="src"></span></a>
     <div class="bug" id="bug"></div>
-    <div class="rec" id="rec"></div>
+    <div class="hr"><div class="rec" id="rec"></div>
+      <div class="stopall"><button type="button" class="bigstop" data-safety="stop" title="Zero speed to every robot now; legs stay on (a match pauses, score kept)">STOP ALL <span class="key">Space</span></button><button type="button" class="bigstop" data-safety="estop" title="Legs off on every robot (damped drop), latched until Get up (a match pauses)">E-STOP ALL <span class="key">Esc</span></button></div></div>
   </header>
   <main id="stage">
     <div class="col" id="col-blue"></div>
@@ -147,6 +155,7 @@
       <div class="banners" id="banners"></div>
       <div class="ticker" id="ticker"></div>
       <div class="modes" id="modes"></div>
+      <div class="gedit" id="gedit"></div>
     </section>
     <div class="col" id="col-red"></div>
   </main>
@@ -156,8 +165,8 @@
 <div class="offline" id="offline"><b>App not reachable</b><span>Robots stop by themselves within 0.25 s. Restart fc/run.sh.</span></div>
 <script type="module">
 import { h, patch, pulse, keyOf, icon, NAME, cap, clock, ask, createStore, createOps, createToast } from "/kit/kit.js";
-import { createPitch, fieldKeys, FIELD_SHIFT } from "/kit/pitch.js";
-import { robotCard, setupAllBar, getUpOp } from "/kit/robots.js";
+import { createPitch, fieldKeys, fieldUi, FIELD_SHIFT } from "/kit/pitch.js";
+import { robotCard, setupAllBar, getUpOp, battery, goalsRow } from "/kit/robots.js";
 import { createRobotFeed, hasFeed } from "/kit/feeds.js";
 const $ = (id) => document.getElementById(id);
 const store = createStore(), toast = createToast();
@@ -224,7 +233,8 @@ function renderModes(s) {
   const nodes = [
     h("div", { class: "rc" }, ready.length === s.active.length ? "ROBOTS READY" : `READY CHECK ${ready.length}/${s.active.length}`,
       s.active.map((rid) => h("span", { class: "pip", "data-team": teamOf(s, rid) }, h("i", { class: "light", "data-level": (s.play.robots[rid] || {}).ready ? "ok" : "off" }), NAME(rid))),
-      ready.length < s.active.length ? h("span", null, h("span", { class: "key" }, "Tab"), " Robots") : null),
+      ready.length < s.active.length ? h("button", { class: "prompt", type: "button", "data-k": "robots", onclick: () => ops.run("drawer.toggle") },
+        "Robots", h("span", { class: "key" }, "Tab")) : null),
     h("div", { class: "row" }, MODES.map((m) => {
       const off = !m.solo && s.active.length < 2, rid = robotOf(m, s), block = off ? null : blockOf(m, s);
       return h("div", { class: "mode", "aria-disabled": String(off) },
@@ -288,7 +298,7 @@ function tileBody(s, r) {
   const pr = s.play.robots[r.id] || {}, w = s.world || { robots: {} }, me = w.robots[r.id], b = w.ball, d = s.debug[r.id] || {};
   const active = s.active.includes(r.id), playing = active && pr.playing, hl = pr.health || { level: "off", text: "" }, es = s.estop[r.id];
   const role = es ? "DOWN" : playing && ROLE[pr.role] ? ROLE[pr.role] : !active ? "OFF" : s.play.flow ? (playing ? "IDLE" : "BENCH") : pr.ready ? "READY" : "NOT READY";
-  const seen = me && me.age < 0.5, bseen = b && b.age < 1;
+  const seen = me && me.age < 0.5, bseen = b && b.age < 1, bat = (pr.setup || {}).state !== "SIM" && pr.setup ? battery(s, r.id) : null;
   return [
     h("div", { class: "tile-head" }, h("span", { class: "tile-name display" }, NAME(r.id)), h("i", { class: "light", "data-level": hl.level, title: hl.text })),
     h("div", null, h("span", { class: "plate role display", "data-fill": es ? "stop" : role === "ATTACK" ? "team" : "outline" }, h("span", null, role))),
@@ -298,7 +308,8 @@ function tileBody(s, r) {
       h("div", { class: "stat", "data-level": bseen ? null : "warn" }, icon("ball"), bseen && me ? `${Math.hypot(b.x - me.x, b.y - me.y).toFixed(2)} m` : "not seen"),
       d.target && me && playing ? h("div", { class: "stat" }, icon("target"), `${Math.hypot(d.target[0] - me.x, d.target[1] - me.y).toFixed(2)} m`) : null,
       typeof d.my_cost === "number" && typeof d.opp_cost === "number" && playing
-        ? h("div", { class: "stat" }, icon("race"), `${Math.max(0, d.my_cost).toFixed(1)} s`, h("small", null, `vs ${Math.max(0, d.opp_cost).toFixed(1)} s`)) : null] : [])];
+        ? h("div", { class: "stat" }, icon("race"), `${Math.max(0, d.my_cost).toFixed(1)} s`, h("small", null, `vs ${Math.max(0, d.opp_cost).toFixed(1)} s`)) : null,
+      bat ? h("div", { class: "stat", "data-level": bat.level, title: bat.text }, icon("batt"), bat.short) : null] : [])];
 }
 function renderTiles(s) {
   for (const team of ["blue", "red"]) {
@@ -353,7 +364,7 @@ function renderCenter(s) {
     node = h("div", { class: "final" }, h("div", { class: "ft display" }, lm.result === "full_time" ? "FULL TIME" : "FINAL"),
       h("div", { class: "fs display num" }, h("b", null, lm.score.blue), " – ", h("b", null, lm.score.red)),
       h("div", { class: "meta num" }, h("span", null, `${clock(lm.clock)} played`), h("span", null, `${lm.touches} touches`)),
-      lm.ended_why ? h("div", { class: "why" }, cap(lm.ended_why)) : null);
+      lm.ended_why ? h("div", { class: "why" }, cap(lm.ended_why)) : null, hideBtn());
   }
   patch(c, keyOf(node), () => node); c.toggleAttribute("data-low", low);
   const bs = s.play.banners.map((x) => h("div", { class: "banner", "data-level": x.level === "warn" ? "warn" : null }, x.text));
@@ -403,24 +414,26 @@ function endCard(s) {
     return h("div", { class: "final" }, h("div", { class: "ft display" }, `GOALIE ${NAME(x.robot)} · ${how}`),
       h("div", { class: "big display num" }, `${sv} SAVE${sv === 1 ? "" : "S"}`),
       h("div", { class: "meta num" }, h("span", null, `${cn} conceded`), h("span", null, `${sh} shot${sh === 1 ? "" : "s"}`),
-        sh ? h("span", null, `${Math.round(100 * sv / sh)}% saved`) : null, played ? h("span", null, played) : null),
-      h("div", { class: "meta x" }, h("span", null, h("span", { class: "key" }, "H"), " hide")));
+        sh ? h("span", null, `${Math.round(100 * sv / sh)}% saved`) : null, played ? h("span", null, played) : null), hideBtn());
   }
   const g = x.goals || 0, nm = x.show === "offense" ? "OFFENSE" : "AUTOPLAY";
   return h("div", { class: "final" }, h("div", { class: "ft display" }, `${nm} ${NAME(x.robot)} · ${how}`),
     h("div", { class: "big display num" }, `${g} GOAL${g === 1 ? "" : "S"}`),
     h("div", { class: "meta num" }, x.time_per_goal_s != null ? h("span", null, `${Math.round(x.time_per_goal_s)} s per goal`) : null,
       x.own_goals ? h("span", null, `${x.own_goals} own goal${x.own_goals === 1 ? "" : "s"}`) : null,
-      x.interventions ? h("span", null, `${x.interventions} ball returns by hand`) : null, played ? h("span", null, played) : null),
-    h("div", { class: "meta x" }, h("span", null, h("span", { class: "key" }, "H"), " hide")));
+      x.interventions ? h("span", null, `${x.interventions} ball returns by hand`) : null, played ? h("span", null, played) : null), hideBtn());
 }
+const hideBtn = () => h("button", { class: "prompt x", type: "button", "data-k": "hide", onclick: () => ops.run("card.hide") }, "Hide", h("span", { class: "key" }, "H"));
 
-// ---- key bar: built once from the registry, refreshed every poll ----
+// ---- control bar: a button per action (its key small on it), built once from the registry, refreshed every poll.
+// STOP ALL / E-STOP ALL are the big pair top right; the match controls here; view switches under More.
 const touchN = h("span", { class: "count num" }, "0");
-const touch = ops.prompt("T", touchN); touch.shiftArgs = { delta: -1 };
-const prompts = [ops.prompt("Space"), ops.prompt("Esc"), h("i", { class: "sep" }), ops.prompt("W"), ops.prompt("K"), ops.prompt("P"), ops.prompt("R"), ops.prompt("E"), touch, ops.prompt("G"),
-  h("i", { class: "grow" }), ops.prompt("F"), ops.prompt("L"), ops.prompt("C"), ops.prompt("1"), ops.prompt("2"), h("i", { class: "sep" }), ops.prompt("Tab")];
-$("bar").replaceChildren(...prompts);
+const large = (el) => { el.dataset.size = "big"; return el; };
+const main = [large(ops.prompt("W")), large(ops.prompt("K")), large(ops.prompt("P")), ops.prompt("E"), ops.prompt("G"), h("i", { class: "sep" }),
+  ops.prompt("R"), ops.prompt("T", touchN), ops.prompt("T", null, { args: { delta: -1 }, label: "−1", cap: "⇧T" }), h("i", { class: "grow" }), ops.prompt("Tab")];
+const view = [ops.prompt("F"), ops.prompt("L"), ops.prompt("C"), ops.prompt("1"), ops.prompt("2")];
+const prompts = [...main, ...view];
+$("bar").replaceChildren(...main, h("details", { class: "morepop" }, h("summary", { class: "prompt" }, "More"), h("div", { class: "pop" }, view)));
 // A (autoplay with the robot carrying the ball back) and V (cycle players) live in the modes strip now
 ops.bindKeys({ shift: { "match.touch": { delta: -1 }, ...FIELD_SHIFT }, opts: { stop: { done: "Stopped" }, estop: { done: "E-stop sent", level: "bad" } } });
 
@@ -428,15 +441,23 @@ ops.bindKeys({ shift: { "match.touch": { delta: -1 }, ...FIELD_SHIFT }, opts: { 
 function renderDrawer(s) {
   const cards = [setupAllBar(s, ops), ...s.robots.map((r) => robotCard(s, r, ops, { jobs: true }))];
   patch($("drawer"), keyOf(cards), () => h("div", { class: "drawer-in" },
-    h("div", { class: "drawer-head" }, h("span", { class: "display" }, "ROBOTS"), h("i", { class: "grow" }), h("a", { class: "btn", href: "/ops", "data-k": "bench" }, "Test bench"), h("span", { class: "key" }, "Tab")),
+    h("div", { class: "drawer-head" }, h("span", { class: "display" }, "ROBOTS"), h("i", { class: "grow" }), h("a", { class: "btn", href: "/ops", "data-k": "bench" }, "Test bench"),
+      h("button", { class: "btn", type: "button", "data-k": "close", onclick: () => ops.run("drawer.toggle") }, "Close", h("span", { class: "key" }, "Tab"))),
     cards));
+}
+
+// Edit goals (L / More > Edit goals) on this screen: the FIELD CAM goal buttons float over the picture
+function renderGoalEdit(s) {
+  const el = $("gedit"), node = fieldUi.editing ? h("div", { class: "card" }, h("div", { class: "card-head" }, h("span", { class: "display" }, "EDIT GOALS")), goalsRow(s, ops)) : null;
+  el.toggleAttribute("data-on", !!node);
+  patch(el, keyOf(node), () => node);
 }
 
 store.subscribe((s, online) => {
   $("offline").toggleAttribute("data-on", !online);
   if (!s) return;
   if (s.mode !== "idle") hideCard = false;
-  renderHeader(s); renderTiles(s); renderCenter(s); renderModes(s); renderDrawer(s);
+  renderHeader(s); renderTiles(s); renderCenter(s); renderModes(s); renderDrawer(s); renderGoalEdit(s);
   for (const p of prompts) if (p.refresh) p.refresh();
   const m = s.play.flow || s.play.last_match; touchN.textContent = m ? m.touches : 0;
 });

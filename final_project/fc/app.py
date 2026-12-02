@@ -254,7 +254,18 @@ def pick_ssh_host(candidates: list[str], probe=ssh_port_open, wait_s: float = SS
     return candidates[0]
 
 
-BATTERY_LOW_PCT = 25   # Ready asks to swap the battery below this (last on-demand reading; never polled)
+BATTERY_LOW_PCT = 25   # Ready asks to swap the battery below this (last reading: on demand or App._battery_watch)
+BATTERY_POLL_S = 90.0  # background fcctl battery per robot at most this often, idle only (App._battery_watch)
+FIELD_SIZE_M = ((1.0, 10.0), (0.8, 8.0))   # field length / width limits (corner-tag centres), as _sync_field
+
+
+def save_field_size(path: Path, length: float, width: float) -> None:
+    """Set "length" / "width" in field.json, keeping every other key (goal mouth, ball, goal_edit) as it was."""
+    data = json.loads(Path(path).read_text())
+    data["length"], data["width"] = round(float(length), 3), round(float(width), 3)
+    tmp = Path(path).with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(data, indent=2) + "\n")
+    os.replace(tmp, path)
 
 
 def battery_warning(b: dict | None, now: float) -> str:
@@ -901,6 +912,7 @@ class App:
         self.ticker = Ticker()
         self.robot_phase: dict[str, str] = {}
         self.battery: dict[str, dict] = {}       # last fcctl battery per robot: {ok, pct, volts, wall_power, error, t}
+        self._batt_t: dict[str, float] = {}      # _battery_watch: last background read per robot (monotonic)
         self._dry_phase: dict[str, str] = {}     # --dry-run-ops: the pretend robots' fcctl phase
         self._op_seq = 0                            # robot op counter (ops[rid].seq)
         self.robot_phase_t: dict[str, float] = {}   # monotonic time each phase was reported (setup needs a fresh one)
@@ -964,6 +976,7 @@ class App:
             self.loop_stats["hz"] = round(1.0 / max(period, 1e-6), 1)
             last = t1
             self._status_watch(t1)
+            self._battery_watch(t1)
             nxt += dt
             if nxt < t1:
                 self.loop_stats["overruns"] += 1
@@ -1074,14 +1087,14 @@ class App:
         for rid in sorted(bad - self.imu_bad):
             imu = lstat[rid].get("imu")
             self.say(f"IMU BAD on {rid}: sending zero ({', '.join((imu or {}).get('reasons') or []) or 'level bad'})"
-                     " - zero speed does not fix a false tilt: R3 if it misbehaves", robot=rid, imu=imu)
+                     " - zero speed does not fix a false tilt: E-STOP (Esc) if it misbehaves", robot=rid, imu=imu)
         for rid in sorted(self.imu_bad - bad):
             self.say(f"IMU on {rid} no longer bad", robot=rid, imu=lstat.get(rid, {}).get("imu"))
         self.imu_bad = bad
         lost = {rid for rid, st in lstat.items() if (st or {}).get("mux_ok") is False}
         for rid in sorted(lost - self.mux_lost):
             self.say(f"MUX LOST on {rid} (bridge hold: {lstat[rid].get('hold')}): sending zero. The walker keeps its"
-                     " last command without the mux - R3 if it is still walking", robot=rid, hold=lstat[rid].get("hold"))
+                     " last command without the mux - E-STOP (Esc) if it is still walking", robot=rid, hold=lstat[rid].get("hold"))
         for rid in sorted(self.mux_lost - lost):
             self.say(f"mux on {rid} ok again", robot=rid)
         self.mux_lost = lost
@@ -1494,13 +1507,46 @@ class App:
         self.field.resize(self.pframe.length, self.fit_size[1])
         self.field.goal_width = float(self.goal_edit.get("goal_width", self.goal_width_json))
 
-    def goals_busy(self) -> str | None:
-        """Why goals cannot be edited now (None = they can). Caller holds the lock."""
+    def goals_busy(self, what: str = "edit goals") -> str | None:
+        """Why goals (or the field size) cannot be changed now (None = they can). Caller holds the lock."""
         if self.eye is None:
             return "camera only: goals follow the field camera"
         if self.mode != "idle" or self.test is not None or self.flow is not None:
-            return f"{(self.test or {}).get('name') or self.mode} is running: edit goals only while idle"
+            return f"{(self.test or {}).get('name') or self.mode} is running: {what} only while idle"
         return None
+
+    def field_size(self, length: float, width: float) -> dict:
+        """op field.size: the field measured between corner-tag centres into field.json (length, width; other keys and
+        goal_edit kept), live without a restart: the fallback size, and the rectangle the next Fit field puts the
+        corner tags on (eye_fit_measured_field). A calibrated camera keeps its fitted size until that Fit field."""
+        (l0, l1), (w0, w1) = FIELD_SIZE_M
+        length, width = round(float(length), 3), round(float(width), 3)
+        if not (l0 <= length <= l1 and w0 <= width <= w1):
+            return {"ok": False, "error": f"field must be {l0:g}-{l1:g} m long and {w0:g}-{w1:g} m wide"}
+        with self.lock:
+            why = self.goals_busy("change the field size")
+            if why:
+                return {"ok": False, "error": why}
+            try:
+                save_field_size(self.field_path, length, width)
+            except (OSError, ValueError) as e:
+                return {"ok": False, "error": f"not saved: {e}"}
+            self.field_json = (length, width)
+            if hasattr(self.eye, "_cfg_size"):   # the eye's copy of field.json's size (eye.py: Fit field's rectangle)
+                self.eye._cfg_size = (length, width)
+                self.eye.field.resize(length, width)
+            self._sync_field()
+            cam = self.field_source == "camera"
+            measured = bool(self.params.get("eye_fit_measured_field", False))
+            fit = cam and measured and (abs(self.fit_size[0] - length) > 0.005 or abs(self.fit_size[1] - width) > 0.005)
+            self.say(f"field size {length:.2f} x {width:.2f} m (corner-tag centres) -> {self.field_path.name}"
+                     + ("; Fit field to use it" if fit else ""))
+            out = {"ok": True, "field_json": [length, width], "field": [round(self.field.length, 3),
+                   round(self.field.width, 3)], "field_source": self.field_source, "fit_needed": fit}
+            if cam and not measured:
+                out["warnings"] = ["the camera fit measures the field itself (eye_fit_measured_field off): this size is "
+                                   "only the fallback"]
+            return out
 
     def goals_nudge(self, goal: str, dx: float = 0.0, dy: float = 0.0, dw: float = 0.0) -> dict:
         with self.lock:
@@ -2803,7 +2849,7 @@ class App:
             if ok:   # down --keep-stack: lying down, stack kept homed (fcctl "stack":"kept"): Ready stands it again
                 self._set_phase(rid, "homed" if state.get("keep_stack") else "off")
             elif down_failed(state):
-                self.say(f"robot {rid}: DOWN REFUSED - still standing? use R3 or support the robot ({prog.get('error')})")
+                self.say(f"robot {rid}: DOWN REFUSED - still standing? hold the robot, then E-STOP (Esc) ({prog.get('error')})")
             return
         if not ok:   # refused / failed / timed out / ssh dropped part-way: where the robot is now is unknown, so ask
             # it (e.g. Get up refused by the tilt gate: still homed and e-stopped, Get up again; not a fault)
@@ -2914,6 +2960,51 @@ class App:
                     self._watch_busy.discard(rid)
             threading.Thread(target=run, daemon=True, name=f"fc-status-{rid}").start()
 
+    def _battery_watch(self, now: float) -> None:
+        """Keep each card's Battery line current without a press: a background fcctl battery every BATTERY_POLL_S per
+        robot, only when a manual Battery is allowed (camera, idle: the ADC shares the IMU's I2C bus, so never while a
+        robot walks) and nothing else is going on: no test / match / warm-up, no op or background status on that robot,
+        and its phase known (it answered a status: no ssh into a robot that is off). Out of the op slot, like
+        _status_watch, so it never blocks a button; a failed read keeps the last good one."""
+        if self.source != "camera" or self.dry_run_ops:
+            return
+        with self.lock:
+            if self.mode != "idle" or self.test is not None or self.flow is not None:
+                return
+            todo = [r for r in self.active if r.host and r.id not in self._watch_busy and self.robot_phase.get(r.id)
+                    and not (self.ops.get(r.id) or {}).get("running")
+                    and now - max(self._batt_t.get(r.id, -math.inf), (self.battery.get(r.id) or {}).get("t", -math.inf))
+                    >= BATTERY_POLL_S]
+            for r in todo:
+                self._batt_t[r.id] = now
+                self._watch_busy.add(r.id)
+        for r in todo:
+            def run(rid=r.id):
+                try:
+                    self._refresh_battery(rid)
+                finally:
+                    self._watch_busy.discard(rid)
+            threading.Thread(target=run, daemon=True, name=f"fc-battery-{r.id}").start()
+
+    def _refresh_battery(self, rid: str) -> None:
+        """fcctl battery into self.battery without touching the op shown on the cards (_battery_watch)."""
+        host = self.cfg[rid].host
+        if not host or not HOST_RE.fullmatch(host) or host.startswith("-"):
+            return
+        cmd = self._ssh_via(rid, ["ssh", *SSH_OPTS, "--", host, "bash ~/fc-v1/robot/fcctl.sh battery"])
+        try:
+            p = subprocess.run(cmd, capture_output=True, text=True, timeout=30, cwd=FINAL_PROJECT)
+            res = {"out": (p.stdout + p.stderr)[-4000:], "rc": p.returncode}
+        except (subprocess.TimeoutExpired, OSError) as e:
+            res = {"out": str(e), "rc": -1}
+        old = self.battery.get(rid)
+        self._take_battery(rid, res)
+        if not self.battery[rid]["ok"]:
+            self._throttled(f"battery-{rid}", f"robot {rid}: background battery read failed: {self.battery[rid]['error']}",
+                            every=600.0)
+            if old and old.get("ok"):
+                self.battery[rid] = old
+
     def _status_truth(self, rid: str, st: dict, t_asked: float, prev: str | None = None,
                       prev_t: float | None = None, own: dict | None = None) -> None:
         """A fcctl status asked at t_asked is robot evidence for the app's e-stop latch (caller does not hold the
@@ -2936,7 +3027,7 @@ class App:
             if e is None:
                 if prev in self.LEGS_UP_PHASES and ph == "homed" and prev_t is not None and prev_t < t_asked:
                     self._latch(rid, "robot", confirmed=True, reason="legs off")
-                    self.say(f"{rid} is DOWN: fcctl status says its legs are off (walker tilt cutoff or R3). Set it on "
+                    self.say(f"{rid} is DOWN: fcctl status says its legs are off (walker tilt cutoff or E-STOP). Set it on "
                              "its belly or feet, then Get up", robot=rid, phase=ph, was=prev)
                 return
             if e["by"] != "robot" or t_asked <= e["t"]:
@@ -2958,8 +3049,8 @@ class App:
             self._rejoin_hold(rid)
 
     def _take_battery(self, rid: str, state: dict) -> None:
-        """fcctl battery's JSON line -> self.battery[rid] (the card's Battery line; read on demand only: the ADC
-        sits on the I2C bus the IMU uses)."""
+        """fcctl battery's JSON line -> self.battery[rid] (the card's Battery line; on demand or _battery_watch, idle
+        only: the ADC sits on the I2C bus the IMU uses)."""
         res = None
         for line in reversed(state["out"].strip().splitlines()):
             try:
@@ -3050,7 +3141,7 @@ class App:
     # ---- state for the UI ----------------------------------------------------------------
     STATE_SCHEMA = 2
     STATIC_KEYS = ("choices", "limits", "tests", "presets", "profiles", "events")   # left out of lite states
-    LITE_PARAMS = ("match_s", "ball_decel", "stale_stop_s", "kickoff_x_frac", "countdown_s")
+    LITE_PARAMS = ("match_s", "ball_decel", "stale_stop_s", "kickoff_x_frac", "countdown_s", "eye_fit_measured_field")
 
     def config(self) -> dict:
         """What changes rarely: everything the lite /state leaves out (GET /api/config)."""
@@ -3074,7 +3165,8 @@ class App:
             out = clean({
                 "t": now, "source": self.source, "mode": self.mode, "test": test, "impl": self.impl_note,
                 "run_dir": self.run.dir.name if self.run else None, "last_summary": self.last_summary,
-                "field": asdict(self.field), "field_source": self.field_source, "robots": [asdict(r) for r in self.all_robots],
+                "field": asdict(self.field), "field_source": self.field_source, "field_json": list(self.field_json),
+                "fit_size": list(self.fit_size), "robots": [asdict(r) for r in self.all_robots],
                 "active": [r.id for r in self.active], "world": world_json(self.world, now),
                 "truth": truth_json(self.sim.truth()) if self.sim else None,
                 "cmds": {k: {"vx": c.vx, "vy": c.vy, "wz": c.wz, "tag": c.tag} for k, c in self.cmds.items()},

@@ -449,3 +449,139 @@ def test_failed_ready_names_the_step_and_reason():
     assert op_failure({**base, "rc": 255, "progress": {}}) == "Ready: not reachable over ssh (power, Wi-Fi)"
     assert op_failure({**base, "rc": 0, "progress": {"ok": True, "phase": "ready"}}) is None
     assert op_failure({**base, "running": True, "rc": None}) is None
+
+
+# ---- Dec 1: the field size typed in the FIELD CAM card (op field.size), the battery read by itself while idle --------
+class _SizeEye:
+    """Just enough eye for field.size: a calibrated camera (fitted size) or not, and the eye's field.json copy."""
+    paused = False
+
+    def __init__(self, field, size):
+        from dataclasses import replace
+        self.size, self.field = size, replace(field)
+        self._cfg_size = (field.length, field.width)
+
+    def calibrated_size(self):
+        return self.size
+
+    def note_cmds(self, now, cmds):
+        pass
+
+    def overlay(self):
+        return None
+
+    def status(self):
+        return {"fps": 30.0, "calibrated": self.size is not None, "message": "ok", "paused": False, "picture_age": 0.0}
+
+
+@pytest.fixture
+def size_app(tmp_path):
+    import shutil
+    from pathlib import Path
+    a = App("sim", runs_root=tmp_path / "runs", presets_dir=tmp_path / "presets")
+    a.field_path = tmp_path / "field.json"            # never the site's config
+    shutil.copy(Path(__file__).parent / "data" / "field.json", a.field_path)
+    data = json.loads(a.field_path.read_text())
+    data["goal_edit"] = {"west_dx": 0.02}
+    a.field_path.write_text(json.dumps(data))
+    a.eye = _SizeEye(a.field, None)
+    a.params["eye_fit_measured_field"] = True
+    yield a
+    a.eye = None
+    a.close()
+
+
+def test_field_size_saves_and_applies_live_without_a_restart(size_app):
+    """Uncalibrated camera: the typed size is the field at once (brains share the one Field); field.json keeps every
+    other key and the goal edit; the eye's copy (the rectangle the next Fit field uses) follows."""
+    app, before = size_app, json.loads(size_app.field_path.read_text())
+    r = ops.call(app, "field.size", {"length": 3.3, "width": 2.9})
+    assert r["ok"] and r["field_json"] == [3.3, 2.9] and not r["fit_needed"]
+    saved = json.loads(app.field_path.read_text())
+    assert (saved["length"], saved["width"]) == (3.3, 2.9)
+    assert {k: v for k, v in saved.items() if k not in ("length", "width")} == \
+        {k: v for k, v in before.items() if k not in ("length", "width")}
+    assert app.field_json == (3.3, 2.9) and app.eye._cfg_size == (3.3, 2.9) and app.eye.field.length == 3.3
+    assert app.field.width == pytest.approx(2.9) and app.brains["blue"].att_x == pytest.approx(app.field.length / 2)
+    s = app.state(lite=True)
+    assert s["field_json"] == [3.3, 2.9] and s["params"]["eye_fit_measured_field"] is True
+
+
+def test_field_size_on_a_calibrated_camera_asks_for_fit_field(size_app):
+    """A fitted camera keeps its size (its pixels map to it) until Fit field puts the tags on the new rectangle."""
+    app = size_app
+    app.eye.size = (3.2, 2.8)
+    app._sync_field()
+    r = ops.call(app, "field.size", {"length": 3.4, "width": 2.9})
+    assert r["ok"] and r["fit_needed"] and r["field_source"] == "camera" and app.field.width == pytest.approx(2.8)
+    assert app.state(lite=True)["fit_size"] == [3.2, 2.8]
+    app.params["eye_fit_measured_field"] = False   # the fit measures the field itself: the size is only the fallback
+    r = ops.call(app, "field.size", {"length": 3.3, "width": 2.9})
+    assert r["ok"] and not r["fit_needed"] and "fallback" in r["warnings"][0]
+
+
+def test_field_size_refusals(size_app, app):
+    """Idle only (never under a match / test), camera only, and inside the field limits; nothing is written."""
+    before = size_app.field_path.read_text()
+    assert ops.call(size_app, "field.size", {"length": 12.0, "width": 2.9})["code"] == "bad_args"
+    assert ops.call(size_app, "field.size", {"length": 3.0, "width": 0.5})["code"] == "bad_args"
+    assert not size_app.field_size(0.5, 2.0)["ok"]
+    size_app.test, size_app.mode = {"name": "goalie", "t0": 0.0}, "goalie"     # a mode runs
+    r = ops.call(size_app, "field.size", {"length": 3.3, "width": 2.9})
+    size_app.test, size_app.mode = None, "idle"
+    assert not r["ok"] and "only while idle" in r["error"]
+    assert size_app.field_path.read_text() == before and size_app.field_json != (3.3, 2.9)
+    r = ops.call(app, "field.size", {"length": 3.3, "width": 2.9})     # sim: no field camera
+    assert not r["ok"] and "camera only" in r["error"]
+
+
+def test_battery_is_read_by_itself_only_while_idle(tmp_path, monkeypatch):
+    """_battery_watch: every BATTERY_POLL_S per robot, only when a manual Battery is allowed (idle) and nothing else
+    runs on it (no op, no background status), its phase known; never under a match / test."""
+    from fc import app as appmod
+    a = App("sim", runs_root=tmp_path / "runs", presets_dir=tmp_path / "presets")
+    try:
+        a.source = "camera"                 # the watch is for real robots (camera source, no dry run)
+        calls = []
+        monkeypatch.setattr(a, "_refresh_battery", lambda rid: calls.append(rid))
+
+        def watch(now):
+            calls.clear()
+            a._battery_watch(now)
+            t0 = time.monotonic()
+            while a._watch_busy and time.monotonic() - t0 < 2:
+                time.sleep(0.01)
+            return sorted(calls)
+
+        now = time.monotonic()
+        assert watch(now) == []                                    # phases unknown: robots maybe off, no ssh
+        a.robot_phase.update(blue="ready", red="homed")
+        a.ops["red"] = {"op": "ready", "running": True}
+        assert watch(now) == ["blue"]                              # red busy with an op
+        assert watch(now + 10) == []                               # blue read 10 s ago
+        a.ops["red"]["running"] = False
+        assert watch(now + 10) == ["red"]
+        assert watch(now + 10 + appmod.BATTERY_POLL_S) == ["blue", "red"]
+        with a.lock:
+            a._begin("play", None)                                 # a match / test runs: never
+        assert watch(now + 3 * appmod.BATTERY_POLL_S) == []
+        with a.lock:
+            a._finish("stopped")
+        assert watch(now + 3 * appmod.BATTERY_POLL_S) == ["blue", "red"]
+        a.dry_run_ops = True                                       # pretend robots: no background reads
+        assert watch(now + 9 * appmod.BATTERY_POLL_S) == []
+    finally:
+        a.close()
+
+
+def test_background_battery_failure_keeps_the_last_good_reading(app, monkeypatch):
+    import subprocess as sp
+    good = {"ok": True, "pct": 64, "volts": 15.6, "wall_power": False, "error": None, "t": 1.0}
+    app.battery["blue"] = dict(good)
+    app.ssh_probe = lambda *a, **k: True
+    monkeypatch.setattr(sp, "run", lambda *a, **k: sp.CompletedProcess(a, 1, '{"ok":false,"error":"I2C busy"}\n', ""))
+    app._refresh_battery("blue")
+    assert app.battery["blue"] == good
+    app.battery.pop("blue")
+    app._refresh_battery("blue")
+    assert not app.battery["blue"]["ok"] and "I2C busy" in app.battery["blue"]["error"]

@@ -71,6 +71,7 @@ const ICONS = `<svg width="0" height="0" style="position:absolute" aria-hidden="
   <symbol id="i-ball" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7l4 3-1.5 5h-5L8 10z"/></symbol>
   <symbol id="i-target" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="2"/><path d="M12 1v4M12 19v4M1 12h4M19 12h4"/></symbol>
   <symbol id="i-race" viewBox="0 0 24 24"><path d="M5 21V4M5 4h11l-2 4 2 4H5"/></symbol>
+  <symbol id="i-batt" viewBox="0 0 24 24"><rect x="2" y="7" width="18" height="10" rx="2"/><path d="M22 11v2"/></symbol>
 </defs></svg>`;
 document.body.insertAdjacentHTML("afterbegin", ICONS);
 
@@ -178,25 +179,28 @@ export async function createOps(store, toast) {
       if (r.warnings) toast(r.warnings.join("; "), "bad");
       return r;
     },
-    // keyboard: capture phase, so Space and Esc win over every focused control and any open dialog.
-    // extra: {shift: {op: args}, opts: {op: run opts}}
+    // keyboard: capture phase, so Space and Esc win over every focused control and any open dialog. Every key is a
+    // shortcut for a button on the same page (tests/test_ui_buttons.py checks it).
+    // extra: {shift: {op: args}, opts: {op: run opts}, skipGroups: [server op groups this page binds no key for]}
     // A page whose inline safety block (FC_SAFETY_KEYS) ran first owns Space/Esc (fixed endpoints, no manifest needed); here they
     // only get their feedback toast.
     bindKeys(extra = {}) {
       if (window.FC_SAFETY_KEYS) window.FC_SAFETY_KEYS.done = (k, r) => {
         const o = extra.opts && extra.opts[k === "Space" ? "stop" : "estop"];
-        if (!r || !r.ok) toast((r && r.error) || "app not reachable: use R3", "bad");
+        if (!r || !r.ok) toast((r && r.error) || "app not reachable: robots stop by themselves in 0.25 s", "bad");
         else if (o && o.done) toast(o.done, o.level);
       };
       const name = (e) => e.code === "Space" ? "Space" : e.key === "Escape" ? "Esc" : e.key === "Tab" ? "Tab"
         : e.key === "Enter" ? "Enter" : e.key.startsWith("Arrow") ? e.key : e.key.length === 1 ? e.key.toUpperCase() : null;
+      const skip = new Set(extra.skipGroups || []);
       document.addEventListener("keydown", (e) => {
         const k = name(e); if (!k) return;
         const safety = k === "Space" || k === "Esc";
         if (safety && window.FC_SAFETY_KEYS) return;                       // already sent by the inline safety block
         if (!safety && e.target && e.target.tagName === "INPUT") return;   // typing in a field (ball radius): its keys
         if (!safety && (e.metaKey || e.ctrlKey || e.altKey || e.repeat || dlg.open)) return;   // a dialog owns its keys
-        const op = api.forKey(k);
+        let op = api.forKey(k);
+        if (op && ops.has(op) && skip.has(ops.get(op).group)) op = null;
         // Enter confirms only inside a dialog (above): with no Enter op on this screen it must not re-press whatever
         // button kept the focus after a click (a second Home / Ready / Lie down)
         if (!op) { if (k === "Enter") e.preventDefault(); return; }
@@ -206,18 +210,18 @@ export async function createOps(store, toast) {
       }, true);
       document.addEventListener("keyup", (e) => { if (e.code === "Space") e.preventDefault(); }, true);
     },
-    // a prompt (key + label) bound to a key: label, enabled state and tone come from the registry every refresh
-    prompt(key, extra) {
-      const lbl = h("span", { class: "lbl" }), el = h("button", { class: "prompt", type: "button",
-        onclick: (e) => { e.currentTarget.blur(); const op = api.forKey(key); if (op) api.run(op, e.shiftKey && el.shiftArgs ? el.shiftArgs : {}); } },
-        h("span", { class: "key" }, key), lbl, extra || null);
+    // a button for the op a key runs: label, enabled state and why-not come from the registry every refresh; the key
+    // shows small on it (it stays a shortcut). opt: {args: fixed args, label: fixed label, cap: key cap text}
+    prompt(key, extra, opt = {}) {
+      const lbl = h("span", { class: "lbl" }), el = h("button", { class: "prompt", type: "button", "data-key": key,
+        onclick: (e) => { e.currentTarget.blur(); const op = api.forKey(key); if (op) api.run(op, opt.args || {}); } },
+        lbl, extra || null, h("span", { class: "key" }, opt.cap || key));
       el.refresh = () => {
         const op = api.forKey(key), o = op && api.get(op), a = op ? api.avail(op) : { enabled: false };
         if (!o) return;
-        const text = a.label || o.label; if (lbl.textContent !== text) lbl.textContent = text;
+        const text = opt.label || a.label || o.label; if (lbl.textContent !== text) lbl.textContent = text;
         el.setAttribute("aria-disabled", String(!a.enabled));
         if (a.state) el.dataset.state = a.state; else delete el.dataset.state;
-        if (o.safety === "stop") el.dataset.tone = key === "Esc" ? "estop" : "stop";
         el.title = a.enabled ? o.doc || "" : a.reason || "";
       };
       return el;

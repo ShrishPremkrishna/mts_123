@@ -237,5 +237,48 @@ for (const [state, primary] of [["UNKNOWN", "check"], ["OFF", "home"], ["HOMED",
   const more = all(el, (n) => n.nodeName === "DETAILS");
   assert.equal(more.length, su.more.length ? 1 : 0, state);
   if (more.length) assert.equal(more[0].hasAttribute("open"), false, "More starts collapsed");
+  assert.equal(all(el, (n) => n.getAttribute("data-k") === "battery").length, 1, `${state}: the battery line is always there`);
 }
+
+// ---- Dec 1: battery always shown (pulse below 50 %, red below 25 % or the swap warning; unknown / old: "–", no pulse),
+// Edit goals by buttons, the field size typed on the FIELD CAM card ----
+const { battery, goalsRow, cameraCard } = await import(pathToFileURL(KIT + "robots.js").href);
+const { fieldUi } = await import(pathToFileURL(KIT + "pitch.js").href);
+const bs = (b, warn) => ({ t: 1000, battery: b ? { blue: { ok: true, volts: 15.8, wall_power: false, error: null, t: 980, ...b } } : {},
+  play: { robots: { blue: { setup: { battery_warn: warn || null } } } } });
+assert.deepEqual([battery(bs(null), "blue").short, battery(bs(null), "blue").level], ["–", null]);
+assert.equal(battery(bs({ pct: 64 }), "blue").level, null);
+assert.match(battery(bs({ pct: 64 }), "blue").text, /^Battery 64 % · 15\.8 V · 20 s ago$/);
+assert.equal(battery(bs({ pct: 45 }), "blue").level, "low", "below 50 %: pulse");
+assert.equal(battery(bs({ pct: 20 }), "blue").level, "bad", "below 25 %: red");
+assert.equal(battery(bs({ pct: 30 }, "Battery low"), "blue").level, "bad", "the server's swap warning: red");
+const old = battery(bs({ pct: 45, t: 100 }), "blue");
+assert.deepEqual([old.short, old.level], ["–", null], "an old reading: no number, no pulse");
+assert.match(old.text, /last 45 % 15 min ago/);
+assert.equal(battery(bs({ ok: false, error: "I2C busy" }), "blue").level, null);
+assert.equal(battery(bs({ pct: 0, wall_power: true }), "blue").level, null);
+
+const ran = [];
+const gops = { run: (name, args) => { ran.push([name, args]); return Promise.resolve({ ok: true }); }, toast() {} };
+const gs = { goals: { edit: {}, saved: true, words: "fitted", editable: true } };
+fieldUi.editing = true;
+const ge = goalsRow(gs, gops);
+for (const k of ["goals.left", "goals.up", "goals.down", "goals.right", "goals.narrower", "goals.wider", "goals-save", "goals-reset", "goals-done"])
+  assert.ok(ge.find(k), `Edit goals has a ${k} button`);
+ge.find("goals.left").click();
+ge.find("goals.up").__on.click.call(ge.find("goals.up"), { shiftKey: true });
+ge.find("goals-done").click();
+assert.deepEqual(ran, [["goals.left", {}], ["goals.up", { big: true }], ["goals.edit", undefined]]);
+fieldUi.editing = false;
+
+const cs = { eye: { calibrated: true, fps: 30, message: "calibrated: field 3.20 x 2.80 m", cal: { size_check: { tags_say: [3.21, 2.84], off_pct: 1.2, ok: false } } },
+  avail: { "eye.recalibrate": { enabled: true }, "field.size": { enabled: true } }, goals: gs.goals, field_json: [3.25, 2.87], fit_size: [3.2, 2.8],
+  field_source: "camera", params: { eye_fit_measured_field: true } };
+const cc = cameraCard(cs, gops);
+assert.equal(cc.find("field-length").getAttribute("value"), "3.25");
+assert.equal(cc.find("field-width").getAttribute("value"), "2.87");
+assert.ok(cc.find("field-save"));
+assert.equal(cc.find("fit").getAttribute("data-tone"), "go", "a saved size the camera does not use yet: Fit field is the next step");
+assert.match(cc.textContent, /Tags say 3\.21 × 2\.84 m \(1\.2 % off\)/);
+assert.equal(cameraCard({ ...cs, fit_size: [3.25, 2.87] }, gops).find("fit").getAttribute("data-tone"), null);
 console.log("ok");

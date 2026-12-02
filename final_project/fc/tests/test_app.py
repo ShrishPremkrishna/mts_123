@@ -731,8 +731,8 @@ def test_ready_streams_progress_and_down_never_refused(live_ops, monkeypatch):
     # a refused down (still standing) is loud on the light and the Play screen banners
     assert down_state["rc"] == 1 and "use R3" in down_state["progress"]["error"]
     ps = app.play_state(time.monotonic())
-    assert ps["robots"]["blue"]["health"] == {"level": "bad", "text": "still standing? use R3"}
-    assert any(b.get("kind") == "down" and "use R3 or support the robot" in b["text"] for b in ps["banners"])
+    assert ps["robots"]["blue"]["health"] == {"level": "bad", "text": "still standing? hold it, then E-STOP"}
+    assert any(b.get("kind") == "down" and "hold the robot, then E-STOP" in b["text"] for b in ps["banners"])
     assert wait(lambda: any(c[-1].endswith("fcctl.sh status") for c in calls), 2)   # stack options refreshed after ready
 
 

@@ -15,7 +15,8 @@
 // while idle or editing, faint during a match / test, hidden with F (fieldUi.show). Edit goals (L, fieldKeys): the
 // arrows move the selected goal the way they point on the picture, +/- the mouth width, X the other goal, Enter saves.
 
-export const fieldUi = { show: true, editing: false, sel: "west", axes: null, pick: null };   // pick(u, v): next camera click
+// pick(u, v): next camera click; big: the goal edit's 5 cm step (Shift with a key does the same once)
+export const fieldUi = { show: true, editing: false, sel: "west", big: false, axes: null, pick: null };
 // Shift+arrow = the big step: merge into bindKeys({ shift })
 export const FIELD_SHIFT = Object.fromEntries(["left", "right", "up", "down"].map((d) => [`goals.${d}`, { big: true }]));
 
@@ -36,14 +37,14 @@ function fieldDir(dir) {
 export function fieldKeys(ops) {
   const G = (s) => (s && s.goals) || {};
   const editing = () => fieldUi.editing ? {} : { reason: "Edit goals first (L)" };
-  const step = (s, a) => { const st = G(s).step || [0.01, 0.05]; return a && a.big ? st[1] : st[0]; };
+  const step = (s, a) => { const st = G(s).step || [0.01, 0.05]; return (a && a.big) || fieldUi.big ? st[1] : st[0]; };
   const move = (dir) => (s, a) => { const [fx, fy] = fieldDir(dir), k = step(s, a);
     return ops.run("goals.nudge", { goal: fieldUi.sel, dx: fx * k, dy: fy * k }); };
   const width = (k) => (s) => ops.run("goals.nudge", { goal: fieldUi.sel, dw: k * step(s) });
   const toggle = (s) => {
     if (fieldUi.editing) {
       fieldUi.editing = false;
-      if (!G(s).saved) ops.toast("Goal edit is live but NOT saved: L, then Enter saves it (Reset goes back to the fit)", "bad");
+      if (!G(s).saved) ops.toast("Goal edit is live but NOT saved: Edit goals, then Save (Reset goes back to the fit)", "bad");
       return;
     }
     if (!G(s).editable) { ops.toast(G(s).reason || "Edit goals: camera only, idle only", "bad"); return; }
@@ -266,7 +267,7 @@ export function createPitch(cv, opts) {
     const team = sel === "west" ? "BLUE" : "RED", wd = (e.goal_width != null ? e.goal_width : G.default_width || 0).toFixed(2);
     const lines = [[`EDIT GOALS · ${team} GOAL (${sel})`, VOLT],
       [`line ${cm(e[sel + "_dx"])} · mouth ${cm(e[sel + "_dy"])} · width ${wd} m · ${G.saved ? "saved" : "NOT SAVED"}`, G.saved ? CHALK : "#ffb020"],
-      ["←→↑↓ move (Shift ×5) · +/− width · X other goal · Enter save · L done", "#a9b8c9"]];
+      ["Buttons on the FIELD CAM panel · keys: ←→↑↓ move (Shift ×5) · +/− width · X other goal · Enter save · L done", "#a9b8c9"]];
     const x0 = (M.img ? M.img[0] : 0) + fs * .8, y0 = (M.img ? M.img[1] : 0) + fs * 3, lh = fs * 1.4;   // below the chips
     cx.save(); cx.font = `700 ${fs}px ${DISPLAY}`; cx.textBaseline = "middle";
     const w = Math.max(...lines.map(([t]) => cx.measureText(t).width)) + fs * 1.4;

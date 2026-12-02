@@ -6,6 +6,7 @@
 // Get up / Re-arm, or none), the rest under a collapsed More, and the E-stop always.
 // Every button has a data-k naming its action: kit.morph never hands a button's node to another action.
 // setupAllBar(): Home all (robots in OFF) / Ready all (robots in HOMED) above the cards. getUpOp(): the G key.
+// battery(): the Battery line (cards, Play tiles). cameraCard() / goalsRow(): FIELD CAM (Fit field, field size, goals).
 import { h, NAME, cap, ask } from "/kit/kit.js";
 import { fieldUi } from "/kit/pitch.js";
 
@@ -37,7 +38,7 @@ async function freshStatus(ops, rid) {
 }
 const isFresh = (pr) => pr.phase_age != null && pr.phase_age <= FRESH_OK_S;
 // the operator's Yes: the server state time (s.t, server clock) of the screen they confirmed on and each robot's latch
-// then. robot.ready / getup send it as seen_t: the server refuses the op if a latch landed after it (E-STOP / R3 while
+// then. robot.ready / getup send it as seen_t: the server refuses the op if a latch landed after it (an E-STOP while
 // the fresh status ran), and its success never clears such a latch. Here: the same check, for a clear toast.
 const latchKey = (s, rid) => { const e = (s.estop || {})[rid]; return e ? `${e.by}@${e.wall}` : ""; };
 const yesPoint = (ops, rids) => { const s = ops.store.get(); return { t: s.t, latch: Object.fromEntries(rids.map((q) => [q, latchKey(s, q)])) }; };
@@ -120,7 +121,7 @@ export async function setupAll(ops, robots, which) {
     const names = go.map((r) => NAME(r.id)).join(" + "), are = go.length > 1 ? "Are" : "Is";
     const lines = which === "home"
       ? [`${are} ${names} ON THE STAND?`, "The stack is off, so this HOMES the legs (they move to their zero pose).", "Then each stops, ready to stand."]
-      : [`${are} ${names} ON THE FLOOR (off the stand)?`, "Each stands up and starts its link.", "Area clear, R3 in reach?"];
+      : [`${are} ${names} ON THE FLOOR (off the stand)?`, "Each stands up and starts its link.", "Area clear, E-STOP (Esc) in reach?"];
     if (!await ask({ title: `${word} ${names}`, lines: [...lines, ...skip.map(why)], yes: `${word} ${names}`,
                      team: go.length === 1 ? go[0].team : null })) return;
     yes = yesPoint(ops, go.map((r) => r.id));
@@ -157,7 +158,7 @@ export function setupAllBar(s, ops) {
 }
 
 // G (Home and Play screens): Get up (or Re-arm) the robot that is down, first one if both. Nobody down: "Which robot
-// fell?" marks it fallen (estop fell=true: the bridge does R3 and latches, so the next Get up really cycles the
+// fell?" marks it fallen (estop fell=true: the bridge drops the legs and latches, so the next Get up really cycles the
 // walker) - for a fall the robot did not report (the walker's own fall stop keeps its controller "active", so fcctl
 // still says ready). Sim: clears the emulated latch. A latched robot that is not DOWN (its Get up running: BUSY; stack
 // off: OFF) or any robot BUSY: G says so and stops; it never opens "Which robot fell?" (Enter there would drop the
@@ -185,7 +186,7 @@ export function getUpOp(ops) {
       const up = s.active.filter((q) => s.source === "sim" || stateOf(s, q) === "READY");
       if (!up.length) { ops.toast("No robot is down, and none is standing (READY) to mark fallen", "bad"); return; }
       const team = (q) => (s.robots.find((x) => x.id === q) || {}).team;
-      const pick = await ask({ title: "Which robot fell?", lines: ["Marks it down: legs off (the bridge does R3); a match pauses.",
+      const pick = await ask({ title: "Which robot fell?", lines: ["Marks it down: legs off (the E-STOP drop); a match pauses.",
         "Then set it on its belly or feet and press G (Get up)."], choices: up.map((q) => ({ label: `${NAME(q)} fell`, value: q, team: team(q) })), focus: "no" });
       if (!pick) return;
       return ops.run("estop", { robot: pick, fell: true }, { confirmed: true, done: `${NAME(pick)} marked fallen: set it on its belly or feet, then G`, level: "bad" });
@@ -201,14 +202,21 @@ function autoCheck(s, r, ops) {
   setTimeout(() => ops.run("robot.status", { robot: r.id }), 0);
 }
 
-// "Battery 78 % · 16.1 V · 2 min ago" from the robot's last fcctl battery (on demand: it reads the shared I2C bus)
-function batteryText(s, rid) {
-  const b = (s.battery || {})[rid];
-  if (!b) return null;
-  const ago = s.t - b.t;
-  const when = ago < 90 ? `${Math.round(ago)} s ago` : `${Math.round(ago / 60)} min ago`;
-  return b.ok ? `Battery ${b.pct != null ? b.pct + " % · " : ""}${b.volts != null ? b.volts.toFixed(1) + " V" : "?"} · ${when}`
-    : `Battery: ${b.error || "no reading"} (${when})`;
+// The Battery line, always shown: the last fcctl battery (the app reads it every 90 s while idle; More > Battery reads
+// it now) with its age. Below 50 % it pulses ("low"); below 25 % or with the server's swap warning it is red ("bad").
+// No reading, a failed one, or one older than BATT_OLD_S: "–" and the age, never a pulse (an old number may be wrong).
+const BATT_FLASH_PCT = 50, BATT_LOW_PCT = 25, BATT_OLD_S = 600;
+const ago = (sec) => sec < 90 ? `${Math.max(0, Math.round(sec))} s ago` : `${Math.round(sec / 60)} min ago`;
+export function battery(s, rid) {
+  const b = (s.battery || {})[rid], warn = (((s.play || {}).robots || {})[rid] || {}).setup;
+  if (!b) return { text: "Battery – · not read yet", short: "–", level: null };
+  const age = s.t - b.t, pct = b.pct;
+  if (!b.ok) return { text: `Battery – · ${b.error || "no reading"} (${ago(age)})`, short: "–", level: null };
+  if (b.wall_power) return { text: `Battery: wall power · ${ago(age)}`, short: "wall", level: null };
+  if (age > BATT_OLD_S) return { text: `Battery – · last ${pct != null ? pct + " %" : "?"} ${ago(age)}`, short: "–", level: null };
+  const level = (warn && warn.battery_warn) || (pct != null && pct < BATT_LOW_PCT) ? "bad" : pct != null && pct < BATT_FLASH_PCT ? "low" : null;
+  return { text: `Battery ${pct != null ? pct + " % · " : ""}${b.volts != null ? b.volts.toFixed(1) + " V" : "?"} · ${ago(age)}`
+    + (level === "bad" ? " · LOW: swap before playing" : ""), short: pct != null ? `${pct} %` : "?", level };
 }
 
 const LEVEL = { READY: "ok", DOWN: "bad", ERROR: "bad" };
@@ -218,7 +226,7 @@ export function robotCard(s, r, ops, opt = {}) {
   const elapsed = su.state === "BUSY" && op && op.running && op.t0 != null ? Math.max(0, Math.round(s.t - op.t0)) : null;
   const prog = elapsed != null && op.op === "ready" ? Math.min(100, elapsed / 0.3) : null;   // ~30 s Home / Ready
   if (real) autoCheck(s, r, ops);
-  const p = su.primary, bat = real ? batteryText(s, r.id) : null;
+  const p = su.primary, bat = real ? battery(s, r.id) : null;
   const more = (su.more || []).map((m) => {
     const av = s.avail[m.op] || {}, off = av.enabled === false;
     return h("button", { class: "btn", type: "button", "data-k": m.k, "aria-disabled": String(off), title: off ? av.reason : m.ask || m.label,
@@ -230,6 +238,7 @@ export function robotCard(s, r, ops, opt = {}) {
   return h("div", { class: "card", "data-team": r.team },
     h("div", { class: "card-head" }, h("span", { class: "display" }, NAME(r.id)), r.host ? h("span", { class: "chip" }, r.host) : null,
       h("i", { class: "light", "data-level": hl.level, title: hl.text })),
+    bat ? h("div", { class: "batt num", "data-k": "battery", "data-level": bat.level }, bat.text) : null,
     real && su.say ? h("div", { class: "say display", "data-level": LEVEL[su.state] || null }, su.say) : null,
     h("div", { class: "st" }, elapsed != null ? `${su.label} ${elapsed} s` : cap(hl.text)),
     real && su.fail && su.state !== "BUSY" ? h("div", { class: "why", "data-level": "bad" }, su.fail) : null,
@@ -245,8 +254,7 @@ export function robotCard(s, r, ops, opt = {}) {
       h("summary", { class: "btn" }, "More"), h("div", { class: "acts" }, more)) : null,
     h("div", { class: "acts" },
       s.estop[r.id] && !real ? h("button", { class: "btn", type: "button", "data-k": "clear", "data-tone": "go", onclick: () => ops.run("estop.clear", { robot: r.id }) }, "Clear e-stop") : null,
-      h("button", { class: "btn", type: "button", "data-k": "estop", "data-tone": "stop", onclick: () => ops.run("estop", { robot: r.id }, { done: `E-stop sent to ${NAME(r.id)}`, level: "bad" }) }, `E-stop ${NAME(r.id)}`)),
-    bat ? h("div", { class: "why", "data-level": /Battery: /.test(bat) || su.battery_warn ? "bad" : null }, su.battery_warn ? `${bat} · LOW: swap before playing` : bat) : null);
+      h("button", { class: "btn", type: "button", "data-k": "estop", "data-tone": "stop", onclick: () => ops.run("estop", { robot: r.id }, { done: `E-stop sent to ${NAME(r.id)}`, level: "bad" }) }, `E-stop ${NAME(r.id)}`)));
 }
 
 // the field camera as a card: found, calibrated, frame rate; Fit field re-fits it from the four corner tags
@@ -261,37 +269,73 @@ export function cameraCard(s, ops) {
   };
   const res = fit && !fit.busy ? (fit.ok ? `Fitted: ${fit.field[0].toFixed(2)} x ${fit.field[1].toFixed(2)} m`
     : `Fit failed: ${fit.error || "?"}. Old calibration kept`) : null;
+  // field.json's size differs from the camera's fitted one (a new size was saved): Fit field puts the tags on it
+  const fj = s.field_json, fs = s.fit_size, refit = !!(fj && fs && s.field_source === "camera" && s.params && s.params.eye_fit_measured_field
+    && (Math.abs(fj[0] - fs[0]) > 0.005 || Math.abs(fj[1] - fs[1]) > 0.005));
   return h("div", { class: "card" },
     h("div", { class: "card-head" }, h("span", { class: "display" }, "FIELD CAM"), h("i", { class: "light", "data-level": ok ? (e.paused ? "bad" : "ok") : e ? "warn" : "off" })),
     h("div", { class: "steps" }, h("i", { "data-done": e || null }), h("i", { "data-done": ok || null }), h("i", { "data-done": ok && e.fps >= 15 || null })),
     h("div", { class: "st" }, !e ? "Starts with Play" : e.paused ? "Picture frozen: check the phone" : ok ? `${field ? field[0] + ", " : ""}${Math.round(e.fps)} fps` : e.message),
-    av && e ? h("div", { class: "why" }, "Fit field: field empty, 4 corner tags visible") : null,
+    av && e && fj ? fieldSizeRow(s, ops) : null,
+    av && e ? h("div", { class: "why", "data-level": refit ? "bad" : null }, refit ? "New field size saved: Fit field to use it (field empty, 4 corner tags visible)"
+      : "Fit field: field empty, 4 corner tags visible") : null,
     res ? h("div", { class: "why", "data-level": fit.ok ? "ok" : "bad" }, res) : null,
     av && e ? goalsRow(s, ops) : null,
-    av && e ? h("div", { class: "acts" }, h("button", { class: "btn", type: "button", "data-k": "fit", "aria-disabled": String(!av.enabled || !!(fit && fit.busy) || fieldUi.editing),
+    av && e ? h("div", { class: "acts" }, h("button", { class: "btn", type: "button", "data-k": "fit", "data-tone": refit ? "go" : null,
+      "aria-disabled": String(!av.enabled || !!(fit && fit.busy) || fieldUi.editing),
       title: av.enabled ? "Re-fits lens, field size and camera pose from the corner tags (up to ~8 s)" : av.reason, onclick: run },
       fit && fit.busy ? "Fitting…" : "Fit field"),
-      h("button", { class: "btn", type: "button", "data-k": "goals", "aria-pressed": String(fieldUi.editing), "aria-disabled": String(!fieldUi.editing && !(s.goals || {}).editable),
-        title: fieldUi.editing ? "Leave Edit goals (L)" : (s.goals || {}).editable ? "Move each goal mouth on the camera view with the arrow keys (L)" : (s.goals || {}).reason,
-        onclick: () => ops.run("goals.edit") }, fieldUi.editing ? "Done" : "Edit goals", h("span", { class: "key" }, "L"))) : null,
+      fieldUi.editing ? null : h("button", { class: "btn", type: "button", "data-k": "goals", "aria-disabled": String(!(s.goals || {}).editable),
+        title: (s.goals || {}).editable ? "Move each goal mouth on the camera view" : (s.goals || {}).reason,
+        onclick: () => ops.run("goals.edit") }, "Edit goals", h("span", { class: "key" }, "L"))) : null,
     av && e && s.ball ? ballRow(s, ops) : null);
 }
 
-// Goals line under Fit field: what the goals are now (fitted / edited, saved or not); while editing: which goal, the
-// keys, West / East, Save and Reset (goals.* ops, idle only). The goal edit moves where brains, keeper and referee
-// put each goal (app.goals_state, goals.py).
-function goalsRow(s, ops) {
+// Field size (op field.size, idle only): measured between corner-tag centres, saved to field.json and live at once
+// (Fit field then puts the tags on it). The eye's own check, when it has one: what the fitted tags say.
+function fieldSizeRow(s, ops) {
+  const av = s.avail["field.size"] || {}, off = av.enabled === false, [L, W] = s.field_json;
+  const sc = s.eye && s.eye.cal && s.eye.cal.size_check;
+  const inp = (k, v, lo, hi) => h("input", { class: "num-in num", type: "number", "data-k": `field-${k}`, min: lo, max: hi, step: "0.01",
+    value: v.toFixed(2), disabled: off || null, title: off ? av.reason : `${k} between corner-tag centres, m (${lo}-${hi})`,
+    onkeydown: (e) => { if (e.key === "Enter") { e.preventDefault(); save(e.currentTarget); } } });
+  const save = async (el) => {
+    const row = el.closest(".fieldsize"), num = (k) => parseFloat(row.querySelector(`[data-k="field-${k}"]`).value);
+    const length = num("length"), width = num("width");
+    if (!(length >= 1 && length <= 10 && width >= 0.8 && width <= 8)) { ops.toast("Field size: length 1-10 m, width 0.8-8 m", "bad"); return; }
+    const r = await ops.run("field.size", { length, width });
+    if (r && r.ok) ops.toast(`Field ${length.toFixed(2)} × ${width.toFixed(2)} m saved` + (r.fit_needed ? ": now Fit field" : ""), r.fit_needed ? "bad" : null);
+  };
+  return h("div", null,
+    h("div", { class: "fieldsize" }, "Field (tag centres):", inp("length", L, 1, 10), "×", inp("width", W, 0.8, 8), "m",
+      h("button", { class: "btn", type: "button", "data-k": "field-save", "aria-disabled": String(off), title: off ? av.reason : "Save to field.json; then Fit field",
+        onclick: (e) => save(e.currentTarget) }, "Save")),
+    sc && sc.tags_say ? h("div", { class: "why", "data-level": sc.ok ? null : "bad" },
+      `Tags say ${sc.tags_say[0].toFixed(2)} × ${sc.tags_say[1].toFixed(2)} m (${(+sc.off_pct).toFixed(1)} % off)${sc.ok ? "" : ": measure again, or Fit field"}`) : null);
+}
+
+// Goals line under Fit field: what the goals are now (fitted / edited, saved or not); while editing (Home camera card,
+// the Play pitch panel): which goal, arrow and width buttons (the keys are shortcuts), Save, Reset, Done (goals.* ops,
+// idle only). The goal edit moves where brains, keeper and referee put each goal (app.goals_state, goals.py).
+const MOVES = [["goals.left", "←", "ArrowLeft"], ["goals.up", "↑", "ArrowUp"], ["goals.down", "↓", "ArrowDown"], ["goals.right", "→", "ArrowRight"],
+  ["goals.narrower", "− width", "-"], ["goals.wider", "+ width", "+"]];
+export function goalsRow(s, ops) {
   const g = s.goals || {};
   if (!fieldUi.editing) return h("div", { class: "why", "data-level": g.edit && Object.keys(g.edit).length ? (g.saved ? "ok" : "bad") : null },
     g.edit && Object.keys(g.edit).length ? `Goals edited${g.saved ? "" : ", NOT saved"}: ${g.words}` : "Goals: centred on the fitted ends");
   return h("div", { class: "goaledit" },
     h("div", { class: "why", "data-level": g.saved ? null : "bad" }, `${g.words || "fitted"}${g.saved ? " (saved)" : " (not saved)"}`),
-    h("div", { class: "why" }, "Arrows move the goal (Shift ×5), +/− width, X other goal"),
     h("div", { class: "acts" },
-      h("div", { class: "seg" }, ["west", "east"].map((k) => h("button", { type: "button", "data-k": `goal-${k}`, "aria-pressed": String(fieldUi.sel === k),
-        "data-team": k === "west" ? "blue" : "red", onclick: () => { fieldUi.sel = k; } }, k === "west" ? "West (blue)" : "East (red)"))),
-      h("button", { class: "btn", type: "button", "data-k": "goals-save", "data-tone": "go", onclick: () => ops.run("goals.enter") }, "Save", h("span", { class: "key" }, "Enter")),
-      h("button", { class: "btn", type: "button", "data-k": "goals-reset", onclick: () => ops.run("goals.reset", {}, { done: "Goals back to the fit" }) }, "Reset")));
+      h("div", { class: "seg", title: "Which goal the buttons move (X)" }, ["west", "east"].map((k) => h("button", { type: "button", "data-k": `goal-${k}`,
+        "aria-pressed": String(fieldUi.sel === k), "data-team": k === "west" ? "blue" : "red", onclick: () => { fieldUi.sel = k; } }, k === "west" ? "West (blue)" : "East (red)"))),
+      h("div", { class: "seg", title: "Step per press (Shift with a key: 5 cm)" }, [false, true].map((big) => h("button", { type: "button", "data-k": `step-${big}`,
+        "aria-pressed": String(!!fieldUi.big === big), onclick: () => { fieldUi.big = big; } }, big ? "5 cm" : "1 cm")))),
+    h("div", { class: "dpad" }, MOVES.map(([op, label, key]) => h("button", { class: "btn", type: "button", "data-k": op, "data-key": key,
+      title: `${label} (key ${key})`, onclick: (e) => ops.run(op, e.shiftKey ? { big: true } : {}) }, label))),
+    h("div", { class: "acts" },
+      h("button", { class: "btn", type: "button", "data-k": "goals-save", "data-key": "Enter", "data-tone": "go", onclick: () => ops.run("goals.enter") }, "Save", h("span", { class: "key" }, "Enter")),
+      h("button", { class: "btn", type: "button", "data-k": "goals-reset", onclick: () => ops.run("goals.reset", {}, { done: "Goals back to the fit" }) }, "Reset"),
+      h("button", { class: "btn", type: "button", "data-k": "goals-done", "data-key": "L", onclick: () => ops.run("goals.edit") }, "Done", h("span", { class: "key" }, "L"))));
 }
 
 // Ball line under the goals (ball.* ops, idle only; app.ball_state): which saved ball is in use (purple / orange), Pick
@@ -326,7 +370,7 @@ function ballRow(s, ops) {
         title: off ? b.busy : `Sample the ${b.profile} ball's colour: click this, then click the ball in the camera view`, onclick: pick },
         picking ? "Cancel pick" : "Pick colour"),
       h("label", { class: "ballr", title: off ? b.busy : "Ball radius in cm (Set applies it live and saves it)" }, "r",
-        h("input", { type: "number", "data-k": `ball-r-${b.profile}`, min: "3", max: "20", step: "0.1", value: cm, disabled: off || null,
+        h("input", { class: "num-in", type: "number", "data-k": `ball-r-${b.profile}`, min: "3", max: "20", step: "0.1", value: cm, disabled: off || null,
           onkeydown: (e) => { if (e.key === "Enter") { e.preventDefault(); setR(e.currentTarget); } } }), "cm"),
       h("button", { class: "btn", type: "button", "data-k": "ball-r-set", "aria-disabled": String(off),
         onclick: (e) => setR(e.currentTarget.parentNode.querySelector("input")) }, "Set")));

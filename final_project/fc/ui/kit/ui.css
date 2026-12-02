@@ -23,20 +23,44 @@ button { font:inherit; color:inherit; background:none; border:0; padding:0; curs
   font:700 var(--t-1)/1 var(--f-text); color:var(--c-ink); background:linear-gradient(var(--c-raise), var(--c-bg-2));
   box-shadow:inset 0 0 0 1px var(--c-stroke-2), 0 .12em 0 rgb(0 0 0 / .6); }
 
-/* prompt: a key plus what it does. The only button shape on the play screen. */
+/* prompt: a button for what a key does; the key shows small on it (a shortcut, never the only way) */
 .prompt { display:inline-flex; align-items:center; gap:var(--s-2); padding:var(--s-2) var(--s-3); border-radius:var(--r-panel);
-  font-weight:600; color:var(--c-ink-2); transition:background var(--d-fast), color var(--d-fast); white-space:nowrap; }
-.prompt:hover { background:rgb(243 246 239 / .06); color:var(--c-ink); }
-.prompt:active .key { transform:translateY(.1em); box-shadow:inset 0 0 0 1px var(--c-stroke-2); }
-.prompt[data-state="on"] { color:var(--c-ink); }
-.prompt[data-state="on"] .key { background:var(--c-volt); color:var(--c-bg); box-shadow:0 .12em 0 #8a6d00; }
+  font-weight:700; color:var(--c-ink); background:var(--c-raise); box-shadow:inset 0 0 0 1px var(--c-stroke-2);
+  transition:background var(--d-fast), box-shadow var(--d-fast); white-space:nowrap; }
+.prompt:hover { box-shadow:inset 0 0 0 1px var(--c-ink-2); }
+.prompt .key { font-size:calc(var(--t-1) * .85); opacity:.75; }
+.prompt:active { transform:translateY(.1em); }
+.prompt[data-size="big"] { padding:var(--s-3) var(--s-5); font:700 var(--t-4)/1 var(--f-display); letter-spacing:.04em; }
+.prompt[data-state="on"] { background:var(--c-volt); color:var(--c-bg); }
 .prompt[aria-disabled="true"] { opacity:.35; }
-.prompt[data-tone="stop"] { color:#fff; background:var(--c-stop); opacity:1; }
-.prompt[data-tone="stop"] .key { background:#fff; color:var(--c-stop); box-shadow:0 .12em 0 #7a1d17; }
-.prompt[data-tone="estop"] { color:#fff; opacity:1; padding-left:calc(var(--s-3) + .55em);
+.prompt .count { font:700 var(--t-4)/1 var(--f-display); padding-top:.12em; }
+
+/* morepop: a bar's rare buttons behind More, opening upward */
+.morepop { position:relative; }
+.morepop > summary { list-style:none; cursor:pointer; } .morepop > summary::-webkit-details-marker { display:none; }
+.morepop > .pop { position:absolute; right:0; bottom:calc(100% + var(--s-2)); z-index:var(--z-banner); display:flex; flex-direction:column;
+  align-items:stretch; gap:var(--s-2); padding:var(--s-3); border-radius:var(--r-panel); background:rgb(8 19 31 / .96);
+  box-shadow:var(--shadow), inset 0 0 0 1px var(--c-stroke); }
+
+/* STOP ALL / E-STOP ALL: always on screen, plain HTML wired by the page's inline safety block (they work even if
+   the kit fails to load) */
+.stopall { display:flex; gap:var(--s-2); }
+.bigstop { display:inline-flex; align-items:center; gap:var(--s-3); padding:var(--s-3) var(--s-5); border-radius:var(--r-panel);
+  font:700 var(--t-4)/1 var(--f-display); letter-spacing:.06em; color:#fff; white-space:nowrap; box-shadow:var(--shadow); }
+.bigstop .key { font-size:var(--t-1); background:#fff; }
+.bigstop[data-safety="stop"] { background:var(--c-stop); } .bigstop[data-safety="stop"] .key { color:var(--c-stop); box-shadow:0 .12em 0 #7a1d17; }
+.bigstop[data-safety="estop"] { padding-left:calc(var(--s-5) + .55em);
   background:repeating-linear-gradient(-45deg, var(--c-volt) 0 .45em, #111 .45em .9em) left/.55em 100% no-repeat, #b8140c; }
-.prompt[data-tone="estop"] .key { background:#fff; color:#b8140c; box-shadow:0 .12em 0 #5c0d08; }
-.prompt .count { font:700 var(--t-4)/1 var(--f-display); color:var(--c-ink); padding-top:.12em; }
+.bigstop[data-safety="estop"] .key { color:#b8140c; box-shadow:0 .12em 0 #5c0d08; }
+.bigstop:active { transform:translateY(.1em); }
+
+/* battery: always shown; below 50 % it pulses gently, below 25 % (or the server's swap warning) it is red */
+.batt { color:var(--c-ink-2); font-size:var(--t-1); font-weight:700; }
+.batt[data-level="low"], .stat[data-level="low"] { color:var(--c-warn); animation:flash 1.6s ease-in-out infinite; }
+.batt[data-level="bad"], .stat[data-level="bad"] { color:var(--c-red-soft); animation:flash 1.6s ease-in-out infinite; }
+.stat[data-level="low"] svg { stroke:var(--c-warn); } .stat[data-level="bad"] svg { stroke:var(--c-red-soft); }
+@keyframes flash { 50% { opacity:.45; } }
+@media (prefers-reduced-motion: reduce) { .batt, .stat { animation:none !important; } }
 
 /* light: one status dot. Level comes from data-level. */
 .light { display:inline-block; width:.7em; height:.7em; border-radius:50%; flex:none; background:var(--level, var(--c-off)); }
@@ -144,10 +168,15 @@ button { font:inherit; color:inherit; background:none; border:0; padding:0; curs
 .card details.more > .acts { margin-top:var(--s-2); }
 .card .btn.big { padding:var(--s-3) var(--s-4); font-size:var(--t-3); }
 .card .ballr { display:inline-flex; align-items:center; gap:var(--s-1); color:var(--c-ink-2); font-weight:600; }
-.card .ballr input { width:4.5em; padding:var(--s-1) var(--s-2); border-radius:var(--r-key); background:var(--c-bg); color:var(--c-ink);
-  border:0; box-shadow:inset 0 0 0 1px var(--c-stroke); font:inherit; }
 .card .why { color:var(--c-ink-3); font-size:var(--t-1); font-weight:600; }
 .card .why[data-level="bad"] { color:var(--c-red-soft); } .card .why[data-level="ok"] { color:var(--c-ok); }
+/* number fields on a card (ball radius, field size) */
+.card .num-in { width:4.8em; padding:var(--s-1) var(--s-2); border-radius:var(--r-key); background:var(--c-bg); color:var(--c-ink);
+  border:0; box-shadow:inset 0 0 0 1px var(--c-stroke); font:inherit; }
+.card .fieldsize { display:flex; align-items:center; gap:var(--s-2); flex-wrap:wrap; color:var(--c-ink-2); font-weight:600; }
+/* Edit goals: on-screen arrows and width */
+.dpad { display:flex; gap:var(--s-1); flex-wrap:wrap; }
+.dpad .btn { min-width:2.6em; padding:var(--s-2) var(--s-3); }
 
 /* dialog: one question, two answers. Cancel is focused; Esc never closes it (Esc is E-stop). */
 .dialog { border:0; padding:var(--s-6); max-width:32rem; border-radius:var(--r-panel); background:var(--c-raise); color:var(--c-ink);
