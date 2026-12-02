@@ -1735,7 +1735,7 @@ class Eye:
         # homography of four small squares: that layout is not a rectangle (Dec 1: long sides 3.28 vs 3.20 m) and
         # fits every lens angle 85-110 deg about equally, so the sweep picked 93 deg / 2.8 m camera for a 103 deg
         # lens 2.46 m up. With the corner tags' centres put on field.json's rectangle (at their heights) the lens
-        # angle has a sharp minimum; only the tags' yaws still come from the survey.
+        # angle has a sharp minimum; the tags' yaws come from the centres' homography onto that rectangle.
         roles = cfg["tags"]["corner_ids"]
         inset = cfg["tags"]["corner_inset"]
         L0, W0 = self._cfg_size
@@ -1744,14 +1744,20 @@ class Eye:
 
         def fit_measured():
             from fieldcam.camera_model import CameraModel, solve_camera_pose
-            from fieldcam.tagmeasure import tag_corners
-            if not yaws:
-                r = fit()
-                if r is None:
-                    return None
-                yaws.update({i: p[2] for i, p in r[1].items()})
+            from fieldcam.tagmeasure import _fit_square, tag_corners
             hx, hy = L0 / 2 - inset[0], W0 / 2 - inset[1]
             at = {"west_south": (-hx, -hy), "east_south": (hx, -hy), "east_north": (hx, hy), "west_north": (-hx, hy)}
+            if not yaws:   # each tag's yaw: its corners through the homography that puts the 4 centres on the
+                # rectangle (spans the field: steady), not the free survey (diverged on 1 px noise: 3/40 fits
+                # failed, 2 accepted at 9 / 32 px). Lens-free when dist = 0, so done once.
+                flat = {i: cv2.undistortPoints(np.asarray(floor[roles[k]], np.float64).reshape(-1, 1, 2), sp.K,
+                                               sp.dist, P=sp.K).reshape(4, 2) for k in at for i in [roles[k]]}
+                Hp, _ = cv2.findHomography(np.array([_quad_center(flat[roles[k]]) for k in at]),
+                                           np.array([at[k] for k in at], np.float64))
+                if Hp is None:
+                    return None
+                yaws.update({i: _fit_square(cv2.perspectiveTransform(c.reshape(-1, 1, 2), Hp).reshape(4, 2), size)[1]
+                             for i, c in flat.items()})
             poses = {int(roles[k]): (x, y, yaws[roles[k]]) for k, (x, y) in at.items()}
             ids = list(poses)
             px = np.vstack([np.asarray(floor[i], float) for i in ids])

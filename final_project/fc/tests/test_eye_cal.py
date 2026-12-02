@@ -411,3 +411,16 @@ def test_size_advice_wording():
     assert eye_mod.size_advice(eye_mod.size_check((3.25, 2.87), (3.10, 2.75), 0.4, 2.4, 3.0)) == ""
     bad_err = eye_mod.size_check((3.25, 2.87), (3.24, 2.86), 0.02, 6.0, 1.5)
     assert bad_err["ok"] and not bad_err["err_ok"] and "fit err 6.0 px vs 1.5 px" in eye_mod.size_advice(bad_err)
+
+
+def test_measured_fit_is_steady_on_noisy_frames(tmp_path):
+    """The tags' yaws come from the four centres put on the rectangle, not the free survey (on the Dec 1 camera
+    at 1 px corner noise the survey failed 3 of 40 fits and passed 2 at 9 / 32 px)."""
+    e, cam, _ = _dec1_setup(tmp_path, {"eye_cal_max_px": 6.0, "eye_fit_measured_field": True})
+    clean = _observe_raised(cam, _tag_poses(e.field), dict.fromkeys(range(4), 0.311), size=e.perc.cfg["tags"]["floor_size"])
+    for seed in range(8):
+        rng = np.random.default_rng(100 + seed)
+        cal, why = e._full_fit(np.zeros((H, W, 3), np.uint8),
+                               {i: c + rng.normal(0.0, 1.0, c.shape).astype(np.float32) for i, c in clean.items()})
+        assert cal is not None, (seed, why)
+        assert cal.err < 2.5 and abs(cal.hfov - 103.0) <= 3.0, (seed, cal.err, cal.hfov)
