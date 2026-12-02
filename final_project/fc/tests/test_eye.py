@@ -414,6 +414,59 @@ def test_heading_between_tags_from_measured_yaw_rate():
     assert tr.last["src"] == "cmd"
 
 
+def _flapping_headings(tau, seed=0, gyro=True, frames=900):
+    """Tag decoded on a random ~65 % of 30 Hz frames in short runs (as on the Dec 2 floor: 4.4 switches/s), tag
+    yaw noise 2 deg + 1 % outliers of 15 deg, true heading weaving +-40 deg at 0.3 Hz; blob frames carry the
+    heading. Returns (reported - true heading per frame in deg, |reported step - true step| at blob -> tag)."""
+    from fc.eye import RobotTrack
+    rng = random.Random(seed)
+    theta = lambda t: math.radians(40) * math.sin(2 * math.pi * 0.3 * t)      # noqa: E731 - true heading
+    p = {"eye_turn_lag_s": 0.0, "eye_yaw_fuse_tau_s": tau, "eye_travel_tau_gyro_s": 0.0, "eye_travel_tau_s": 0.0}
+    samples = [(k / 100, theta(k / 100) + 0.005 * k / 100, 0.0) for k in range(-50, frames * 4)]   # bias 0.3 deg/s
+    cmds = [(k / 30, 0.1, 0.0, (theta((k + 1) / 30) - theta(k / 30)) * 30 / 0.95) for k in range(-15, frames + 5)]
+    tr, tag, errs, steps, prev = RobotTrack(), True, [], [], None
+    for k in range(frames):
+        t = k / 30
+        if k and rng.random() < (0.30 if tag else 0.55):      # tag runs ~3 frames, blob runs ~2
+            tag = not tag
+        if tag or tr.yaw is None:
+            meas = theta(t) + math.radians(rng.gauss(0, 2.0) + (15 * rng.choice((-1, 1)) if rng.random() < 0.01 else 0))
+            yaw, src = tr.on_tag(t, meas, (0.0, 0.0), cmds, p, samples if gyro else None), "tag"
+        else:
+            yaw, src = tr.carry_yaw(t, cmds, p, samples if gyro else None), "blob"
+        errs.append(math.degrees(wrap(yaw - theta(t))))
+        if prev is not None and prev[1] == "blob" and src == "tag":
+            steps.append(abs(math.degrees(wrap(yaw - prev[0] - (theta(t) - theta(t - 1 / 30))))))
+        prev = (yaw, src)
+    return errs, steps
+
+
+def test_fused_heading_does_not_step_when_the_source_flaps():
+    """Synthetic (device-free): the old rule (tau 0) reset the heading to each noisy tag yaw, so a blob stretch
+    carried one noisy sample and blob -> tag stepped; fused, the step and the heading error both shrink."""
+    def p90(v):
+        return sorted(abs(x) for x in v)[int(0.9 * len(v))]
+    for gyro in (True, False):
+        e_old, s_old = _flapping_headings(0.0, gyro=gyro)
+        e_new, s_new = _flapping_headings(0.15, gyro=gyro)
+        assert len(s_old) > 60                                # it really flaps (~4 switches a second)
+        assert p90(s_new) < 0.5 * p90(s_old) and max(s_new) < 0.5 * max(s_old), (gyro, p90(s_old), p90(s_new))
+        assert p90(e_new) < 0.75 * p90(e_old), (gyro, p90(e_old), p90(e_new))
+        assert abs(sum(e_new) / len(e_new)) < 1.0             # no lag / bias on a weaving heading
+
+
+def test_fused_heading_falls_back_to_the_raw_tag():
+    from fc.eye import RobotTrack
+    p = {"eye_yaw_fuse_tau_s": 0.15, "eye_turn_lag_s": 0.0}
+    tr = RobotTrack()
+    assert tr.on_tag(0.0, 0.3, (0.0, 0.0), [], p) == 0.3      # first fix
+    assert tr.on_tag(0.033, 0.5, (0.0, 0.0), [], p) == 0.5    # no yaw rate, no commands (unlinked robot)
+    assert tr.on_tag(9.0, 0.1, (0.0, 0.0), [(8.9 + i / 30, 0, 0, 0) for i in range(5)], p) == 0.1   # long gap
+    cmds = [(9.0 + i / 30, 0.0, 0.0, 0.0) for i in range(5)]
+    assert 0.1 < tr.on_tag(9.033, 0.5, (0.0, 0.0), cmds, p) < 0.3          # fused: moved part way
+    assert tr.on_tag(9.066, 0.5, (0.0, 0.0), cmds, {**p, "eye_yaw_fuse_tau_s": 0}) == 0.5   # 0 = old
+
+
 class _FlatCam:
     """Straight-down camera: 2 mm per pixel at any height, field origin at pixel (480, 270)."""
     def pixel_to_plane(self, uv, z):

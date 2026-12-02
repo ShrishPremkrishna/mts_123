@@ -105,7 +105,8 @@ VIEW_MIN_S = 0.05        # /view.jpg re-encoded at most this often (shared by ev
 # Measured yaw rate (Nov 25): when the bridge's acks carry the IMU yaw integral (drive_bridge.YawRate ->
 # Link.gyro), the heading change between tags is taken from it instead of the commands (the fast gait turns
 # 13-23 deg off the command per tag gap). Used only when samples bracket the interval to within eye_gyro_fresh_s;
-# the travel direction is then a weak prior (eye_travel_tau_gyro_s). A decoded tag still resets the heading.
+# the travel direction is then a weak prior (eye_travel_tau_gyro_s). A decoded tag corrects the heading
+# (YAW_FUSE_TAU_S).
 ROBOT_COLORS_PATH = CONFIG / "robot_colors.json"
 BLOB_MAX_S = 3.0          # blob-only tracking this long after the last decoded tag
 BLOB_GATE_M = 0.08        # blob centre within this of the predicted spot...
@@ -123,6 +124,15 @@ GYRO_FRESH_S = 0.1        # measured yaw used only if a sample lies within this 
 GYRO_GAP_S = 0.3          # ...and no gap between ack samples longer than this around an end
 TRAVEL_TAU_GYRO_S = 5.0   # travel-direction pull while the measured yaw carries the heading (weak prior)
 YAW_CONF_GYRO_TAU_S = 8.0  # confidence decay while the measured yaw carries the heading
+# Fused heading at decoded tags (Dec 2). A decoded tag used to reset the heading to its own single-frame yaw, which
+# is noisy (run 20261202T072926Z: tag yaw 2nd difference p90 5 deg vs 1.4 deg for the gyro-carried blob heading).
+# The tag decodes on ~65 % of frames in short runs (4.4 source switches a second), and each blob stretch carried
+# the last raw tag yaw, so tag -> blob was smooth (0.5 deg) but blob -> tag jumped (p90 8-9 deg, max 28 deg).
+# Position did not step (2nd difference at switches 0.4-0.65 cm, the same as within a source). Now a tag moves the
+# heading carried by the yaw rate toward its own by 1 - exp(-dt / eye_yaw_fuse_tau_s), dt = time since the previous
+# tag (a longer carry trusts the tag more); tag frames report that heading too, so a source switch does not step.
+# 0 = old (raw tag yaw). Without yaw rate or commands for the interval (an unlinked robot) the raw tag yaw is used.
+YAW_FUSE_TAU_S = 0.15
 
 # Per-robot tag mount (Nov 28). These knobs describe one robot's tag (how high, how far ahead of the body centre,
 # how it is turned), so fc/config/robots/<id>.json overrides them for that robot; params.json holds the default for
@@ -528,15 +538,37 @@ class RobotTrack:
             return b
         return math.radians(float(p.get("fast_yaw_bias_deg", 0.0))) if cls == "fast" else 0.0
 
-    def on_tag(self, t: float, yaw: float, ctr: tuple, cmds, p: dict) -> None:
+    def on_tag(self, t: float, yaw: float, ctr: tuple, cmds, p: dict, gyro=None) -> float:
+        """Decoded tag with heading `yaw`; returns the heading to report (see YAW_FUSE_TAU_S): the previous
+        heading rolled on by the measured (else commanded) turn since, moved toward `yaw` by
+        1 - exp(-(time since the previous tag) / eye_yaw_fuse_tau_s). The raw tag heading when fusing is off
+        (0), there is no recent heading, or neither yaw rate nor commands cover the interval."""
         self.fixes.append((t, ctr[0], ctr[1]))
         wk = self.walking(t, cmds, p)
         if wk is not None:   # learn how the gait walks off its tag heading (per speed class)
             s, cls = wrap(wk[0] - yaw), wk[1]
             old = self.travel_bias.get(cls)
             self.travel_bias[cls] = s if old is None else wrap(old + 0.15 * wrap(s - old))
-        self.t_tag, self.yaw, self.t_yaw, self.conf = t, yaw, t, 1.0
+        fused, tau = yaw, float(p.get("eye_yaw_fuse_tau_s", YAW_FUSE_TAU_S))
+        if (tau > 0 and self.yaw is not None and self.t_tag is not None
+                and 0.0 < t - self.t_tag <= float(p.get("eye_blob_max_s", BLOB_MAX_S))):
+            turn = self._turn(t, cmds, p, gyro)
+            if turn is not None:
+                pred = wrap(self.yaw + turn)
+                fused = wrap(pred + (1 - math.exp(-(t - self.t_tag) / tau)) * wrap(yaw - pred))
+        self.t_tag, self.yaw, self.t_yaw, self.conf = t, fused, t, 1.0
         self.n["tag"] += 1
+        return fused
+
+    def _turn(self, t: float, cmds, p: dict, gyro=None) -> float | None:
+        """Heading change since t_yaw: measured (gyro) when the samples cover it, else gain x commanded turn
+        when the commands cover it, else None."""
+        g = gyro_turn(gyro, self.t_yaw, t, p) if gyro and float(p.get("eye_gyro", 1)) else None
+        if g is not None:
+            return g
+        lag = float(p.get("eye_turn_lag_s", TURN_LAG_S))
+        c = integrate_cmds(cmds, self.t_yaw - lag, t - lag)
+        return float(p.get("eye_turn_gain", TURN_GAIN)) * c["turn"] if c["known"] else None
 
     def carry_yaw(self, t: float, cmds, p: dict, gyro=None) -> float:
         """Heading at t without a decoded tag: + the measured turn since the last update when the bridge's
@@ -2145,9 +2177,12 @@ class Eye:
             mount = self.mount(rid)
             if tag is not None:
                 x, y, yaw = self.tag_pose(cam.pixel_to_plane(tag, mount["tag_height"]), mount)
+                if tr is not None:   # the fused heading (YAW_FUSE_TAU_S); the body centre follows it
+                    fy = self._track_tag(rid, tr, frame, tag, yaw, t_cap, mount, blob_on)
+                    ox = mount["tag_offset_x"]
+                    x, y = x + ox * (math.cos(yaw) - math.cos(fy)), y + ox * (math.sin(yaw) - math.sin(fy))
+                    yaw = fy
                 self._last[rid] = RobotObs(rid, Pose(x, y, yaw), t_cap)
-                if tr is not None:
-                    self._track_tag(rid, tr, frame, tag, yaw, t_cap, mount, blob_on)
             elif tr is not None and blob_on:
                 obs = self._track_blob(rid, rc["tag_id"], tr, frame, t_cap, mount)
                 if obs is not None:
@@ -2214,14 +2249,14 @@ class Eye:
         m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k)))
         return find_board(m, pred, exp_area, gate_px, (x0, y0))
 
-    def _track_tag(self, rid, tr: RobotTrack, frame, tag, yaw, t, mount, blob_on) -> None:
-        """Decoded tag: reset the heading; learn where the board centre sits relative to the tag and how
-        big it looks, so blob-only fixes land where the tag would have."""
+    def _track_tag(self, rid, tr: RobotTrack, frame, tag, yaw, t, mount, blob_on) -> float:
+        """Decoded tag: update the heading (returns the fused one, RobotTrack.on_tag); learn where the board
+        centre sits relative to the tag and how big it looks, so blob-only fixes land where the tag would have."""
         h = mount["tag_height"]
         cam = self.perc.cam
         c = tag.mean(axis=0)
         ctr = cam.pixel_to_plane([c], h)[0]
-        tr.on_tag(t, yaw, (float(ctr[0]), float(ctr[1])), self._cmd_list(rid), self.params)
+        yaw = tr.on_tag(t, yaw, (float(ctr[0]), float(ctr[1])), self._cmd_list(rid), self.params, self._gyro(rid))
         colors = self.robot_colors.get(rid)
         b = None
         if blob_on and colors:
@@ -2238,6 +2273,7 @@ class Eye:
                     tr.n_off += 1
                     tr.area_k = min(2.0, max(0.5, tr.area_k + 0.1 * (b[2] / exp - tr.area_k)))
         tr.note_px(*((b[0], b[1]) if b is not None else (float(c[0]), float(c[1]))), t)
+        return yaw
 
     def _track_blob(self, rid, tid, tr: RobotTrack, frame, t, mount) -> RobotObs | None:
         """No decoded tag: the board near where the robot was -> position (heading carried)."""
