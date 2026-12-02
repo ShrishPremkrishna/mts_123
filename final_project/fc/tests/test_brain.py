@@ -918,6 +918,24 @@ def test_fence_ball_footprint_push_is_shallow_and_the_guard_lets_a_parallel_body
     assert abs(b._clamp_field((0.5, hw + 0.3), q)[1] - (hw - q["wall_margin_m"])) < 1e-9
 
 
+def test_own_end_fence_ball_is_pushed_away_from_our_mouth():
+    """Device-free (review Dec 2): blue (attacks +x), ball on its own end fence beside the mouth at (-1.536, 0.9) was
+    pushed (-0.42, -0.91): along the end fence toward its own mouth. Never toward our own goal line, except along our
+    end fence away from the mouth."""
+    q = {**P, "wall_along_deg": 15.0}
+    hl, gw = FLOOR.length / 2, FLOOR.goal_width / 2
+    for cfg, sx in ((BLUE, -1.0), (RED, 1.0)):
+        b = Brain(cfg, FLOOR)
+        for y in (0.75, 0.9, -0.9, 1.2):
+            B = (sx * 1.536, y)
+            u = b._dr_dir(B, q)
+            assert u[1] * y > 0, (cfg.id, B, u)                         # away from the mouth, toward the side fence
+            if u[0] * sx > 0:                                           # any backward share: off the mouth
+                assert abs(B[1] + u[1] / u[0] * (sx * hl - B[0])) > gw + FLOOR.ball_radius
+        for B in ((0.0, 0.0), (sx * 0.8, 0.4), (sx * 0.3, -1.3)):      # open field / side fence: never backward
+            assert b._dr_dir(B, q)[0] * sx <= 1e-9
+
+
 ROOM = {**P, "wall_room_s": 1.5}
 
 

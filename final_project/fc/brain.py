@@ -1100,7 +1100,9 @@ class Brain:
         behind it. Side fence: along it toward the attack goal, wall_along_deg inward (the walker pushes at 0.1-0.4
         m/s, too slow for a bank to come off the fence); wall_along_deg 0: the old bank, at the goal mirrored through
         the fence. Two fences: into the corner (with wall_along_deg on the attacker does not press it, _corner_hold).
-        _feasible_dir then steepens it as needed (a ball touching the fence is pushed ~22 deg into it: it slides)."""
+        Our own end fence beside the mouth: along it away from the mouth (device-free: blue, ball (-1.536, 0.9) was
+        pushed (-0.42, -0.91), toward its own mouth). _feasible_dir then steepens it as needed (a ball touching the
+        fence is pushed ~20 deg into it: it slides)."""
         near = self._wall_near(B, p)
         if not near:
             return None
@@ -1112,7 +1114,10 @@ class Brain:
                 return math.copysign(math.cos(a), aim[0] - B[0]), -math.copysign(math.sin(a), B[1])
             yw = math.copysign(self.f.width / 2, B[1])
             return unit(aim[0] - B[0], 2 * yw - aim[1] - B[1])
-        return None  # end fence beside a goal: the goal is in that fence, aim straight (it slides along into the mouth)
+        if B[0] * self.own_x > 0:   # our own end fence: along it away from our mouth, toward the side fence and the
+            a = math.radians(p["wall_along_deg"] or 15.0)   # field (never toward our goal line)
+            return math.copysign(math.sin(a), self.att_x), math.copysign(math.cos(a), B[1])
+        return None  # the attacked end fence: the goal is in that fence, aim straight (it slides along into the mouth)
 
     def _corner_ball(self, B, bv, p: dict) -> bool:
         """wall_along_deg on: a slow ball (< corner_vmax) within wall_ball_m of two fences: not pressed."""
@@ -1369,15 +1374,21 @@ class Brain:
         """Smallest rotation of the push direction whose stage point behind the ball is reachable: a robot standing
         there heading along the push clears every fence by its footprint (_reach; the ball itself >= ball_radius off
         the fence, _ball_in). A ball touching a side fence is pushed ~20 deg into it and slides along it, instead
-        of an unreachable shot line (the 0.18 m circle forced 40-45 deg: pinned, run 20261202T105229Z)."""
+        of an unreachable shot line (the 0.18 m circle forced 40-45 deg: pinned, run 20261202T105229Z). Never a
+        push toward our own goal line, except along our own end fence away from the mouth (its ray meets our goal
+        line outside the mouth, moving away from the centre line); the best of the others when none is reachable."""
         f = self.f
         B = self._ball_in(B)
         d = f.ball_radius + f.robot_radius + 0.03
         best, best_out = u0, 1e9
+        att, ox = math.copysign(1.0, self.att_x), self.own_x
         for k in range(0, 73):
             rot = math.radians(5 * ((k + 1) // 2) * (1 if k % 2 else -1))
             c, s = math.cos(rot), math.sin(rot)
             u = (c * u0[0] - s * u0[1], s * u0[0] + c * u0[1])
+            if u[0] * att < -1e-9 and (u[1] * B[1] <= 0.0 or abs(B[1] + u[1] / u[0] * (ox - B[0]))
+                                       < f.goal_width / 2 + f.ball_radius + 0.1):
+                continue   # toward our own goal line: only along our end fence, away from the mouth
             sx, sy = B[0] - u[0] * d, B[1] - u[1] * d
             out = self._out(sx, sy, p, u)
             if out <= 0.0:
