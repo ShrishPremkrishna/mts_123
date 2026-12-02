@@ -94,6 +94,9 @@ Settled Dec 1 (see "Decided Dec 1" above). Still open:
 1. **Walk through the UI controls** (Home: Home/Ready/Home all/Ready all, Fit field, Edit goals (L, arrows, Enter), Battery;
    Play: modes strip, Space/Esc/G/P/E, F field lines, paused-match prompt) until every action is second nature; note
    anything confusing so it gets fixed or cut.
+2. **Simplify the robot-card actions** (Dec 1 floor): Home / Ready / Get up / Lie down (stay homed) / Lie down + stack off
+   are too many and not intuitive. Goal: one obvious next action per state (on stand → Home; on floor → Ready; fallen →
+   Get up), the rest tucked away; walk it with Shrish before changing.
 
 ### (d) Explorations
 
