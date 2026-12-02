@@ -30,7 +30,7 @@ def run(brain, w_fn, n, params=P, dt=1 / 30):
 
 
 def test_settings_are_few_and_everything_else_is_fixed_tuning():
-    assert len(DEFAULTS) <= 23 and not set(DEFAULTS) & set(TUNE)
+    assert len(DEFAULTS) <= 24 and not set(DEFAULTS) & set(TUNE)
     assert merged({"max_vx": 0.9})["max_vx"] == 0.9 and merged({})["dribble_close"] == 0.55
 
 
@@ -421,6 +421,19 @@ def test_shape_gives_up_sideways_speed_while_turning():
     d = {**P, "max_vy": 0.3, "max_wz": 2.0}   # TUNE default
     c = shape(Cmd(0.0, 0.3, 0.65), Cmd(0.0, 0.3, 0.65), 1 / 30, d)
     assert abs(c.vy) <= 0.3 * max(0.0, 1 - 0.65 / TUNE["vy_wz_full"]) + 1e-9 and abs(c.vy) < 0.2
+
+
+def test_shape_gives_up_sideways_speed_at_speed():
+    """vy_vx_max on: no vy at |vx| >= vy_vx_max (the fast gait), full vy below 0.8 of it, linear between; the bigger of
+    the shaped vx and its target counts, so a speed-up drops vy first. Off (0) = vy kept at any vx."""
+    q = {**P, "max_vx": 0.8, "max_vy": 0.3, "accel_vx": 1.2, "accel_vy": 0.5, "vy_vx_max": 0.5}
+    dt = 1 / 30
+    assert shape(Cmd(0.79, -0.28, 0.0), Cmd(0.79, -0.28, 0.0), dt, q).vy == 0.0        # the Dec 2 tilt moment
+    assert shape(Cmd(0.79, -0.28, 0.0), Cmd(0.79, -0.28, 0.0), dt, {**q, "vy_vx_max": 0.0}).vy == -0.28   # off
+    assert shape(Cmd(0.3, -0.28, 0.0), Cmd(0.3, -0.28, 0.0), dt, q).vy == -0.28        # slow: untouched
+    assert abs(shape(Cmd(0.45, 0.2, 0.0), Cmd(0.45, 0.2, 0.0), dt, q).vy - 0.15) < 1e-9   # half way: half max_vy
+    assert shape(Cmd(0.8, 0.2, 0.0), Cmd(0.3, 0.2, 0.0), dt, q).vy == 0.0              # speeding up: vy goes first
+    assert merged({})["vy_vx_max"] == 0.0                                               # off in DEFAULTS
 
 
 def test_keeper_entering_guard_off_heading_turns_before_strafing():

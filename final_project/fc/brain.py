@@ -53,6 +53,8 @@ constant in TUNE, measured or found in the sim; notes/brain.md has the experimen
   spin_deg          dribble speed law, deg (0 = off: v_des 0 beyond 75 deg off the nose): one continuous law for
                     route / chase / carry, v_des <= max_vx cos^2(alpha) but >= arc_vx (an arc, not a stop) while the
                     carrot is within spin_deg of the nose; turn on the spot above it until back under spin_out_deg
+  vy_vx_max         no sideways at speed, m/s (0 = off): shape cuts vy to 0 at |vx| >= vy_vx_max (the fast gait),
+                    full vy below 0.8 of it, linear between (Dec 2: the 26 deg tilt came at vx 0.79, vy -0.28)
 """
 from __future__ import annotations
 
@@ -84,6 +86,8 @@ DEFAULTS = {
     # dribble speed law (_attack_dribble), deg, 0 = off (the old cliff: v_des 0 beyond 75 deg off the nose): turn on
     # the spot only beyond spin_deg; below it v_des <= max_vx cos^2(alpha), never under arc_vx
     "spin_deg": 0.0,
+    # no sideways at speed (shape), m/s, 0 = off: vy 0 at |vx| >= vy_vx_max, tapering in from 0.8 of it
+    "vy_vx_max": 0.0,
 }
 
 TUNE = {
@@ -212,7 +216,8 @@ def shape(cmd: Cmd, prev: Cmd, dt: float, params: dict) -> Cmd:
     second; vx and wz toward zero at decel_vx / decel_wz if set). Centripetal cap |vx wz| <= max_alat: the vx target
     shrinks to max_alat / |wz| (the bigger of the wanted and the shaped wz) and ramps there; wz is held to max_alat / |vx|
     meanwhile, so a turn at speed slows first and a speed change never jumps. Sideways speed shrinks while turning: |vy|
-    <= max_vy * (1 - |wz| / vy_wz_full) (the shaped wz; vy gives way at once). |wz| < wz_min (the robot's heading-hold
+    <= max_vy * (1 - |wz| / vy_wz_full) (the shaped wz; vy gives way at once), and at speed (vy_vx_max on): none at
+    |vx| >= vy_vx_max (the bigger of the shaped vx and its target, so a speed-up drops vy first), full below 0.8 of it. |wz| < wz_min (the robot's heading-hold
     deadband) goes out as 0 or +-wz_min (toward a turn wanted >= wz_min / 2 that way). Every reversal passes zero at
     the decel rate, and so does every stop: an all-zero command ramps like any other (Nov 30: speed steps tip the robot). An
     emergency stop never comes here: the app sends it as is and resets the ramp memory (App._decide). The caller keeps
@@ -229,6 +234,7 @@ def shape(cmd: Cmd, prev: Cmd, dt: float, params: dict) -> Cmd:
     w = max(abs(wz_t), abs(wz))
     if ac > 0 and abs(vx) * w > ac:  # turning: slow down for it first
         vx = math.copysign(ac / w, vx)
+    vx_t = vx
     ax = q("accel_vx") * dt
     if q("decel_vx") > 0 and prev.vx * (vx - prev.vx) < 0:
         ax = q("decel_vx") * dt  # slowing down: the walker stops in ~0.4 s, so braking may be quicker
@@ -240,6 +246,8 @@ def shape(cmd: Cmd, prev: Cmd, dt: float, params: dict) -> Cmd:
     if abs(wz) < hh:  # +-wz_min toward a turn wanted >= wz_min / 2 that way; 0 otherwise (a ramp to 0 never sticks)
         wz = math.copysign(hh, wz) if wz * wz_t > 0 and abs(wz_t) >= hh / 2 else 0.0
     vym = q("max_vy") * clamp(1.0 - abs(wz) / max(1e-6, q("vy_wz_full")), 0.0, 1.0)  # turning: less sideways
+    if q("vy_vx_max") > 0:  # fast: no sideways (Dec 2 run 20261202T072926Z: the 26.4 deg tilt at vx 0.79, vy -0.28)
+        vym *= clamp(5.0 * (1.0 - max(abs(vx), abs(vx_t)) / q("vy_vx_max")), 0.0, 1.0)
     vy = clamp(cmd.vy, -q("max_vy"), q("max_vy"))
     vy = clamp(prev.vy + clamp(vy - prev.vy, -ay, ay), -vym, vym)
     return Cmd(vx, vy, wz, cmd.tag)
