@@ -1114,6 +1114,13 @@ class App:
         for r in self.active:
             st = lstat.get(r.id) or {}
             if st.get("zeroed"):
+                was = self.prev.get(r.id)
+                if st.get("connected") and was is not None and (abs(was.vx) > 0.02 or abs(was.vy) > 0.02 or abs(was.wz) > 0.05):
+                    # an ack-only gap (or a bridge hold) while it walked: visible, once per 10 s per robot
+                    age = st.get("ack_age")
+                    self._throttled(f"zeroed:{r.id}", f"{r.id.upper()}: " + (f"bridge hold {st['hold']}" if st.get("hold")
+                                    else f"no acks {age:.1f} s" if age is not None else "no acks")
+                                    + ": ramp restarted from zero", every=10.0)
                 self._restart_from_zero(r.id, "robot_zero", forget=False)
             up = bool(st.get("connected"))
             if not up and r.id not in self.link_lost:
@@ -1154,6 +1161,14 @@ class App:
             else:
                 b.sent(Cmd.stop(tag))   # (also marks the last command as not executed, for its pose prediction)
 
+    def _hard_stop(self, tag: str, rids: list[str] | None = None) -> None:
+        """EMERGENCY zero (_decide): a zero burst now and the ramp memory of these robots (default every active one)
+        at zero, so nothing coasts down a ramp and what follows ramps up from standstill. Caller holds the lock."""
+        if self.link:
+            self.link.stop_all()
+        for rid in rids if rids is not None else [r.id for r in self.active]:
+            self._restart_from_zero(rid, tag, forget=False)
+
     def _latch(self, rid: str, by: str, confirmed: bool, reason: str = "", t: float | None = None) -> None:
         """E-stop latch for one robot. Caller holds the lock (or is the loop)."""
         if rid in self.estops:
@@ -1162,8 +1177,11 @@ class App:
                             "confirmed": confirmed, "reason": reason}
         self.say(f"E-STOP {rid} ({by}{': ' + reason if reason else ''}): zero commands until Get up / Ready re-arms it",
                  robot=rid, estop=self.estops[rid])
-        if self.flow is not None and rid in self.flow.cfg:   # a player down pauses the match: Get up, then P
-            self._pause_match(f"{rid.upper()} DOWN")
+        # A player down (fall, Mark fallen, robot latch, E-STOP) pauses the match: Get up, then P. It is an emergency:
+        # every robot stops HARD, not ramped. The paused flow's zero bypasses the brain's guards, and a fallen robot
+        # whose tag is lost > opp_keep_s is no obstacle any more, so a ramped coast (~0.27 m) could walk into it.
+        if self.flow is not None and rid in self.flow.cfg and self._pause_match(f"{rid.upper()} DOWN"):
+            self._hard_stop("down")
 
     def _tilt_throttle(self, rid: str, lstat: dict, now: float) -> TiltThrottle:
         """The robot's tilt throttle, updated with its newest ack (sim: no acks, never active)."""
@@ -1274,7 +1292,9 @@ class App:
         - EMERGENCY, zero at once ("hard"): the robot is halted (E-STOP, IMU bad, mux lost, rejoining) or out of
           reach (no link, link-back hold). The operator's STOP (Space) and E-STOP press also reset the ramp memory
           (App.stop / App.estop), and so does a link drop or a bridge that zeroed on its own (_link_watch), so what
-          follows starts from zero. The tilt throttle (zero translation at once) is the one other instant cut.
+          follows starts from zero. The same burst + reset (App._hard_stop) for every robot when a player DOWN pauses
+          a match (App._latch), for a mode switch that ends a run, and for a step / deadman robot past the field
+          edge. The tilt throttle (zero translation at once) is the one other instant cut.
         - ORDINARY, everything else (full time / test end -> idle, countdown, goal, restart, pause (P), benched,
           warm-up / autoplay holds, camera stale, brain error, teleop release, brain stops): an "app" zero that
           brain.shape ramps down at decel_vx / decel_wz like any speed change (Nov 30: speed steps tipped robots)."""
@@ -1830,9 +1850,11 @@ class App:
             if me is not None and (not t["obs"] or me.t > t["obs"][-1][0]):
                 t["obs"].append((me.t, me.pose.x, me.pose.y, me.pose.yaw))
                 f = self.field
-                if t.get("phase") in ("cmd", "drive") and (abs(me.pose.x) > f.length / 2 + 0.05
-                                                         or abs(me.pose.y) > f.width / 2 + 0.05):
-                    t.setdefault("abort", "edge")
+                if t.get("phase") in ("cmd", "drive") and "abort" not in t and (
+                        abs(me.pose.x) > f.length / 2 + 0.05 or abs(me.pose.y) > f.width / 2 + 0.05):
+                    # past the field edge, open loop, no guards: an emergency, not the ramped end of a run
+                    t["abort"] = "edge"
+                    self._hard_stop("edge", [t["robot"]])
             if name == "step":
                 over = el > STEP_PRE_S + t["secs"] + self.params["step_settle_s"]
                 if t.get("abort") or over:
@@ -2163,8 +2185,8 @@ class App:
             return {"ok": True, "phase": f.phase} if ok else {"ok": False, "error": f"not waiting (phase {f.phase})"}
         if a == "pause":              # strict: pausing twice is refused (resume is its own action)
             if f.pause(now, "Paused by the operator (P)"):
-                if self.link:
-                    self.link.stop_all()      # zero now; the next tick holds it (hard stop per robot)
+                # an ordinary stop: the paused zero ramps down (_decide). (Was a zero burst with the ramp memory kept:
+                # 0.8 -> 0 -> 0.76 -> ramp down, a speed step each way.) Space is the instant stop.
                 return {"ok": True, "phase": f.phase}
             return {"ok": False, "error": f"cannot pause in phase {f.phase}"}
         if a == "resume":
@@ -2335,8 +2357,7 @@ class App:
                     self._play_action("end", {})      # final score kept (last_match)
                 else:
                     self._finish("replaced")
-                if self.link:
-                    self.link.stop_all()
+                self._hard_stop("replaced")   # hard, with the ramp memory at zero: the new mode ramps up from standstill
             if mode == "goalie":
                 res = self._start_test({"test": "goalie", "robot": want[0],
                                         **({"seconds": seconds} if seconds is not None else {})})

@@ -855,8 +855,14 @@ def test_opp_guard_runs_without_a_coach_task_and_sees_closing_speed():
     m._movers(World(0.0, None, {"red": RobotObs("red", Pose(0.0, 0.0, 0.0), 0.0)}), 0.0, P)
     poses, vels = m._movers(World(0.1, None, {"red": RobotObs("red", Pose(0.05, 0.0, 0.0), 0.1)}), 0.1, P)
     assert 0.1 < vels[0][0] < 0.5 and abs(poses[0].x - 0.05) < 1e-9
-    poses, _ = m._movers(World(2.5, None, {"red": RobotObs("red", Pose(0.05, 0.0, 0.0), 0.1)}), 2.5, P)
+    poses, vels = m._movers(World(0.5, None, {"red": RobotObs("red", Pose(0.05, 0.0, 0.0), 0.1)}), 0.5, P)
+    assert vels[0][0] > 0.1                             # fix 0.4 s old: still moving as last seen
+    poses, vels = m._movers(World(2.5, None, {"red": RobotObs("red", Pose(0.05, 0.0, 0.0), 0.1)}), 2.5, P)
     assert len(poses) == 1 and poses[0].x > 0.05      # lost for 2.4 s (> pose_stale_s): still guarded
+    assert vels == [(0.0, 0.0)]                         # ...as a standing obstacle: a lost robot stops itself
+    b = Brain(BLUE, WF)                                 # so it no longer brakes us far away for a phantom closing speed
+    far = b._opp_guard(Pose(-0.7, 0.0, 0.0), Cmd(0.5, 0.0, 0.0), poses, P, vels)
+    assert far.vx == 0.5 > b._opp_guard(Pose(-0.7, 0.0, 0.0), Cmd(0.5, 0.0, 0.0), poses, P, [(-0.4, 0.0)]).vx + 0.1
     assert m._movers(World(5.0, None, {"red": RobotObs("red", Pose(0.05, 0.0, 0.0), 0.1)}), 5.0, P)[0] == []
 
 

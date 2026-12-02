@@ -787,8 +787,65 @@ def test_short_link_gap_ramps_from_zero_like_the_robot(tmp_path):
         assert abs(after[0].vx) <= 0.15 and abs(after[0].wz) <= 0.4, after[:3]    # from zero, not the old speed
         assert app.mode == "push_ball" and app.brains["blue"].role == role and "blue" not in app.link_lost
         assert not any("NO LINK" in e["msg"] for e in app.events)
+        said = [e["msg"] for e in app.events if "ramp restarted from zero" in e["msg"]]
+        assert said == ["BLUE: no acks 0.5 s: ramp restarted from zero"]       # visible, once (throttled, moving only)
     finally:
         app.close()
+
+
+class _CountLink(_AckLink):
+    def __init__(self):
+        super().__init__()
+        self.stops = 0
+
+    def stop_all(self, burst=3):
+        self.stops += 1
+
+
+def _zero(c):
+    return (c.vx, c.vy, c.wz) == (0, 0, 0)
+
+
+def test_a_player_down_stops_every_robot_hard_but_p_ramps(idle):
+    """A fall / Mark fallen / robot latch / E-STOP pausing a match is an emergency: zero burst and every robot's ramp
+    memory at zero (the paused zero bypasses the guards; a fallen robot lost > opp_keep_s is no obstacle). The
+    operator's P is an ordinary stop: no burst, the ramp memory kept, so the paused zero ramps down."""
+    app = idle
+    link = app.link = _CountLink()
+    app.link_status = link.status
+    with app.lock:
+        assert app._play_action("play_here", {})["ok"]
+        app.flow._set("play", time.monotonic())
+        app.prev["red"] = fcapp.Cmd(0.5, 0.0, 0.3)
+        assert app._play_action("pause", {})["ok"]
+        assert link.stops == 0 and app.prev["red"].vx == 0.5                     # P: ramped
+        assert app._play_action("resume", {})["ok"]
+        app.flow._set("play", time.monotonic())
+        app._latch("blue", "robot", confirmed=True, reason="fallen")
+        assert app.flow.phase == "paused" and link.stops == 1
+        assert _zero(app.prev["red"]) and _zero(app.prev["blue"])                 # nothing coasts
+    app.tick(1 / 30)
+    assert _zero(app.cmds["red"])
+
+
+def test_mode_switch_and_edge_abort_are_hard_stops(idle):
+    app = idle
+    link = app.link = _CountLink()
+    app.link_status = link.status
+    with app.lock:
+        assert app._play_action("play_here", {})["ok"]
+        app.prev["blue"] = fcapp.Cmd(0.6, 0.0, 0.0)
+        r = app.start_mode("goalie", "blue", None, True)
+        assert r["ok"] and r["ended"] and link.stops == 1 and _zero(app.prev["blue"])   # new mode ramps from zero
+        app._finish("done")
+        assert app._start_test({"test": "step", "robot": "blue", "vx": 0.2, "seconds": 1.5})["ok"]
+        app.test["phase"] = "cmd"
+        app.prev["blue"] = fcapp.Cmd(0.2, 0.0, 0.0)
+        now = time.monotonic()
+        past = RobotObs("blue", Pose(app.field.length / 2 + 0.2, 0.0, 0.0), now)
+        app._check_test(World(now, None, {"blue": past}), now)
+        assert link.stops == 2 and _zero(app.prev["blue"]) and app.test is None   # past the edge: hard, run over
+        assert app.last_summary["result"] == "edge"
 
 
 def test_ordinary_stops_ramp_down_and_the_operator_stop_is_instant(tmp_path):
