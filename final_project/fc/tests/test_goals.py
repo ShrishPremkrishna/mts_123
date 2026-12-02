@@ -212,6 +212,35 @@ def test_camera_app_loads_the_saved_edit(monkeypatch, tmp_path):
         app.close()
 
 
+def test_camera_fits_the_raw_field_json_rectangle_not_the_edited_goals(monkeypatch, tmp_path):
+    """eye_fit_measured_field puts the corner tags on field.json's rectangle: a saved goal edit (play frame)
+    must not change the size the Eye is given."""
+    import fc.eye
+    raw = load_field(TEST_FIELD)
+    real = G.load_edit
+    p = tmp_path / "field.json"
+    shutil.copy(TEST_FIELD, p)
+    G.save_edit(p, {"west_dx": -0.05, "east_dx": 0.04, "goal_width": 1.3})
+    monkeypatch.setattr(G, "load_edit", lambda path: real(p))
+    seen = []
+
+    class Eye(FakeEye):
+        def __init__(self, field, *a, **k):
+            super().__init__()
+            seen.append((field.length, field.width, field.goal_width))
+
+        def start(self):
+            return self
+    monkeypatch.setattr(fc.eye, "Eye", Eye)
+    app = App("camera", no_link=True, runs_root=tmp_path / "runs", presets_dir=tmp_path / "presets")
+    try:
+        assert app.field.length == pytest.approx(raw.length + 0.09) and app.field.goal_width == 1.3   # play frame
+        assert seen == [(raw.length, raw.width, raw.goal_width)]                                    # camera: raw
+    finally:
+        app.eye = None
+        app.close()
+
+
 def test_frame_overlay_draws_on_the_jpeg(cam_app):
     np = pytest.importorskip("numpy")
     cv2 = pytest.importorskip("cv2")

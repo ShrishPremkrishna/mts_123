@@ -837,7 +837,11 @@ class App:
             self.sim.reset("kickoff")
         else:
             from .eye import Eye  # needs OpenCV (.venv-fc)
-            self.eye = Eye(self.field, self.all_robots, self.params, source=video or camera)
+            # The camera sees the raw field.json rectangle (corner-tag centres: eye_fit_measured_field), never the
+            # goal-edited play Field, whose length moves with a saved west_dx / east_dx.
+            cam_field = replace(self.field, length=self.field_json[0], width=self.field_json[1],
+                                goal_width=self.goal_width_json)
+            self.eye = Eye(cam_field, self.all_robots, self.params, source=video or camera)
             self.eye.start()
             self.link = None if no_link else Link(self.active, self.params, udp_hosts=self.udp_hosts)
             if self.link is not None:
