@@ -956,9 +956,11 @@ class LiveSource:
             if frozen > CAM_FROZEN_S:
                 return f"picture frozen for {frozen:.1f} s"
             return ""
-        if int(self._hi[_HI_SEQ]) > self._seq_spawn and now - float(self._hf[_HF_CHANGED]) > CAM_FROZEN_S:
-            return f"picture frozen for {now - float(self._hf[_HF_CHANGED]):.1f} s"   # frames, never a moving one
         if now - self._t_spawn > CAM_OPEN_S:
+            if int(self._hi[_HI_SEQ]) > self._seq_spawn:   # frames, never a moving one: a start that stays frozen.
+                # Same budget as a start with no frames: a Continuity reopen can deliver identical warm-up pictures
+                # for seconds, and killing it at CAM_FROZEN_S restarts the slow reopen over and over (timeout audit).
+                return f"picture frozen since opening ({now - self._t_spawn:.0f} s)"
             if self._permission():
                 return PERMISSION_MSG
             return f"no frame {CAM_OPEN_S:.0f} s after opening{f' ({self._why})' if self._why else ''}"

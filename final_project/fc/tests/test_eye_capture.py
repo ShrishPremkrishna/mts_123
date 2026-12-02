@@ -127,6 +127,27 @@ def test_waits_for_a_camera_that_is_not_there_yet(tmp_path):
         src.close()
 
 
+def test_a_start_with_frozen_warmup_frames_is_not_killed_early(tmp_path):
+    """Timeout audit, Dec 2: a fresh capture that delivers frames but no moving picture yet (a Continuity reopen's
+    identical warm-up pictures) got CAM_FROZEN_S (1 s) before a kill, which restarts the slow reopen again. It gets
+    CAM_OPEN_S like a start with no frames, and streams in the same child once the picture moves."""
+    import threading
+    ctl = Ctl(tmp_path / "cam.json", size=[320, 180])
+    ctl.set("freeze")
+    out = {}
+    th = threading.Thread(target=lambda: out.update(src=LiveSource(ctl.source, 320, 180, wait=15, say=lambda m: None)))
+    th.start()
+    time.sleep(3.0)                                  # three times CAM_FROZEN_S of identical frames
+    assert "src" not in out
+    ctl.set("ok")
+    th.join(10)
+    src = out["src"]
+    try:
+        assert src.state == "ok" and src.respawns == 1, (src.respawns, src.message)   # the first child, never killed
+    finally:
+        src.close()
+
+
 def test_reconnect_keeps_the_pinned_size_and_device(tmp_path):
     ctl = Ctl(tmp_path / "cam.json", size=[320, 180])
     src = LiveSource(ctl.source, 320, 180, wait=10, say=lambda m: None)
