@@ -165,22 +165,6 @@ def test_defend_does_not_clear_a_crossing_ball_or_one_on_the_goal_line():
     assert not phase((-L + 0.05, 0.5)).startswith("clear_")             # on the line by the post (Nov 29): guard
 
 
-def test_ball_stuck_in_a_corner_waits_for_the_referee_then_plays_it():
-    q = {**P, **TASK, "role_mode": "attack", "max_vx": 0.8}
-    L, W = WF.length / 2, WF.width / 2
-    B = (L - 0.1, W - 0.1)                       # pinned in the attacked corner
-    me = (L - 0.3, W - 0.3, math.pi / 4)         # at it (surface gap 0.01 m): every touch pushes it deeper
-    b = Brain(BLUE, WF)
-    phases = [b.decide(world(i / 30, me, B), q)[1] for i in range(75)]   # (the test pose never moves: unstick later)
-    assert all(d["phase"] != "wall_wait" for d in phases[:55]) and phases[-1]["phase"] == "wall_wait"
-    tx, ty = phases[-1]["target"]
-    assert math.hypot(tx - B[0], ty - B[1]) > 0.55 and abs(tx) <= L - q["wall_margin_m"] + 1e-6  # room for the push-off
-    _, d = b.decide(world(2.6, me, (B[0] - 0.35, B[1] - 0.35)), q)   # pushed off: play it at once
-    assert d["phase"] != "wall_wait"
-    b = Brain(BLUE, WF)                           # far from it: no giving up
-    assert all(b.decide(world(i / 30, (0.0, 0.0, 0.0), B), q)[1]["phase"] != "wall_wait" for i in range(90))
-
-
 def test_opponent_repulsion_steers_away():
     b = Brain(BLUE, F)
     rx, ry = b._repel(Pose(0, 0, 0), [Pose(0.3, 0.0, 0.0)], P)
@@ -477,15 +461,6 @@ def test_dribble_commits_to_a_turn_direction_before_reversing():
     assert b.dr_sg == -1.0  # ... at most dribble_commit_s
 
 
-def test_dribble_shoots_when_centred_and_in_range():
-    b = Brain(BLUE, F)
-    cmd, d = b.decide(world(0.0, (0.6, TUNE["dribble_side_m"], 0.0), (0.9, 0.0)), DR3)
-    assert d["phase"] == "dr_shot" and b.pushing
-    b = Brain(BLUE, F)  # far from goal: no shot
-    _, d = b.decide(world(0.0, (-0.9, 0.0, 0.0), (-0.6, 0.0)), DR3)
-    assert d["phase"] != "dr_shot"
-
-
 def test_solo_reach_attacks_a_shot_it_can_meet_first():
     q = {**DR3, "role_mode": "auto"}
     w = mworld(0.0, (-0.8, 0.0, 0.0), (0.3, 0.0), (-0.8, 0.0))  # between the ball and our goal, facing it
@@ -691,24 +666,6 @@ def test_gk_track_follows_a_shot_to_its_crossing_point():
     assert T < 0.8 and abs(d["target"][1] - y) < 0.02  # about to arrive: aligned with the crossing
 
 
-def test_long_shot_releases_the_ball_then_half_turns():
-    q = {**P, "max_vx": 0.75, "accel_vx": 1.2}
-    b = Brain(BLUE, WF)
-    c = WF.ball_radius + WF.robot_radius
-    bx = WF.length / 2 - 0.8
-    b.out = Cmd(0.7, 0.0, 0.0)
-    b.dr_line = True
-    cmd, d = b.decide(world(0.0, (bx - c + 0.01, 0.1, 0.0), (bx, 0.1)), q)
-    assert d["phase"] == "dr_follow" and d.get("shot") == 1 and cmd.vx > 0.5
-    phases, wz = [], []
-    for i in range(1, 40):
-        cmd, d = b.decide(world(i / 30, (bx - c + 0.02 * i, 0.1, 0.0), (bx + 0.05 * i, 0.1)), q)
-        phases.append(d["phase"])
-        wz.append(cmd.wz)
-    assert phases[:20].count("dr_follow") == 20  # drives through, then turns (toward the field centre: right)
-    assert abs(wz[2]) < 0.3 and min(wz[10:20]) < -0.5
-
-
 def test_post_wall_stops_sliding_into_the_end_fence_beside_the_post():
     b = Brain(BLUE, WF)
     pw = {**P, "max_vx": 0.75, "max_vy": 0.3}
@@ -781,7 +738,7 @@ def test_opp_guard_brakes_before_the_other_robot():
     assert far.vx == 0.6 and near.vx < 0.15 and abs(side.vy - 0.3) < 1e-9  # passing sideways is not braked
     # owner, Dec 1: bodies opp_gap_m (6 cm) apart in every role, no creeping on at the stop line
     floor = 2 * WF.robot_radius + TUNE["opp_gap_m"]
-    for task in ("attack", "challenge", "goalie", "jockey"):
+    for task in ("attack", "goalie", "jockey"):
         for role in ("attack", "defend"):
             b.role = role
             g = b._opp_guard(Pose(0.0, 0.0, 0.0), want, [Pose(floor, 0.0, 0.0)], {**q, "coach_task": task, "aggression": 1.0})

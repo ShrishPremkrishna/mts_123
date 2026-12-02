@@ -8,14 +8,14 @@ The system, from the top:
      mode stops once that blind walk reaches blind_max_m (1 m) since the last fix.
   2. Where is the ball? The last sighting led by its velocity; a constant-deceleration rolling model predicts it.
   3. Who does what (role)? With two robots tracked the Coach (bottom of this file) assigns a task to each robot
-     (attack / challenge = play the ball; jockey / goalie / recover = shadow goal-side). Alone (vs a human) the robot
+     (attack = play the ball; jockey / goalie / recover = shadow goal-side). Alone (vs a human) the robot
      defends while the ball threatens its goal and attacks otherwise (_solo_role, _hard_role under pressure).
   4. Vs a human only (no Coach task): the ball model also spots foreign touches and then smooths and commits to the
      ball ("contested"), the role rules commit harder under pressure, the keeper slides along a wide mouth, and the
      robot keeps going through short tag dropouts (own tag or ball hidden under the human).
   5. Attack = dribble (_attack_dribble): meet the ball where it will be (fixed point of "ball after our ETA"), steer by
-     pure pursuit bounded by lateral acceleration, line up behind it, hit it dead-centre and hard (closing 0.55 m/s)
-     and keep driving through; a lined-up hard touch near the goal is a long shot (then a half turn away).
+     pure pursuit bounded by lateral acceleration, line up behind it with the ball beside the nose (dribble_side_m),
+     hit it firmly (closing 0.55 m/s) and keep driving through.
      Defend = keeper (_defend): shuffle in the middle of the mouth, shift toward a threatening ball; walk back, block
      or clear a slow ball in front of goal.
   6. Safety on every command: fences (targets kept wall_margin_m off the fence segments; goal mouths are open, posts
@@ -40,7 +40,7 @@ constant in TUNE, measured or found in the sim; notes/brain.md has the experimen
                     interiors are open; posts and nets keep the body goal_clear_m (0.08) away
   wall_brake        deceleration the fence guard allows for, m/s^2 (lower = brakes earlier)
   aggression        Coach, 0..1: how close the ball player may come to the other robot (stop at 0.45 - 0.09a m,
-                    never under 2 robot_radius + opp_gap_m = 0.42 m) and how soon the shadow dashes for an opening
+                    never under 2 robot_radius + opp_gap_m = 0.42 m)
 """
 from __future__ import annotations
 
@@ -100,8 +100,7 @@ TUNE = {
     "dribble_margin": 0.65, "dribble_horizon_s": 3.0, "dribble_gait_gain": 0.88, "dribble_onset_s": 0.4,
     "dribble_cone_deg": 30, "dribble_near_m": 0.15, "dribble_line_m": 0.9, "dribble_line_lat": 0.3,
     "dribble_line_deg": 70, "dribble_line_look": 0.8, "dribble_db_deg": 7, "dribble_k_vy": 3.0, "dribble_k_head": 2.0,
-    "dribble_commit_s": 0.3, "dribble_commit_wz": 0.8, "dribble_shot_m": 1.0, "dribble_shot_close": 1.0,
-    "dribble_shot_deg": 15, "shot_follow_s": 1.8, "shot_through_s": 0.25, "shot_min_m": 0.4,
+    "dribble_commit_s": 0.3, "dribble_commit_wz": 0.8,
     # the robot walks a line this far beside the ball line, so the ball sits beside the nose (in front of a front
     # leg) instead of riding under the chest (Dec 1 floor: a ball 8-20 cm off the nose line moved ~2x faster and
     # stalled half as often as a centred one); the ball sits on the field-centre side of the robot
@@ -114,7 +113,7 @@ TUNE = {
     "guard_line_m": 0.2,
     "occl_pose_s": 1.5, "occl_slow_s": 0.3, "occl_speed": 0.6, "occl_gain": 0.9, "occl_ball_s": 2.0,
     # Coach (1v1)
-    "poss_in_m": 0.12, "poss_out_m": 0.35, "poss_dwell_s": 0.3, "chal_hold_s": 1.0, "chal_cool_s": 1.5,
+    "poss_in_m": 0.12, "poss_out_m": 0.35, "poss_dwell_s": 0.3,
     "first_hyst_s": 0.4, "first_hold_s": 1.5, "jockey_m": 0.75, "jockey_sway_m": 0.10, "jockey_sway_s": 2.5,
     # any other robot: no rams (stop distance m, braking assumed m/s^2, a lost robot stays an obstacle this long s)
     "opp_stop_m": 0.45, "opp_brake": 0.8, "opp_keep_s": 4.0,
@@ -123,7 +122,6 @@ TUNE = {
     # fences: a goal's posts and nets keep the robot body goal_clear_m away (owner, Dec 1: a few inches, so the keeper
     # does not snag on them); push-away speed inside a margin; banking a ball this close to a fence
     "goal_clear_m": 0.08, "wall_rep_v": 0.2, "wall_ball_m": 0.32,
-    "wall_giveup_s": 2.0,   # 1v1: stuck fence/corner ball, wait for the referee's push-off after this (_wall_wait)
 }
 
 
@@ -282,10 +280,7 @@ class Brain:
         self.deflects = 0         # dribble: ball deflections seen since reset (sim_eval)
         self.dr_line = False      # dribble: line mode (heading on the push direction, lateral error by vy)
         self.dr_side = 0.0        # dribble: latched side of the ball line we walk on (+1 = +n), _dr_side
-        self.dr_shot = False      # dribble: committed shot
         self.dr_sg, self.dr_flip_t = 0.0, None  # turn commitment: committed direction, start of a pending reversal
-        self.dr_shot_t = -1e9     # dribble: time of the last long shot
-        self.dr_follow: tuple | None = None  # long shot released: (since, turn sign, heading at release)
         self.bs: list | None = None  # contest: smoothed ball (x, y, vx, vy) at observation time bs_tobs
         self.bs_tobs = -1e9
         self.bs_hist: list = []      # contest: recent raw observations (t, x, y, vx, vy)
@@ -302,7 +297,6 @@ class Brain:
         self.guard_yaw = 0.0         # wide-mouth goalie: the sideways heading chosen (+-pi/2)
         self.clear_sw_t = -1e9       # wide-mouth goalie: last clear <-> guard switch
         self.jk: tuple | None = None  # coach: low-passed shadow point J (x, y, t)
-        self.ws: tuple | None = None  # wall ball: (since, x, y) we have been at it without it moving
         self.ot: dict = {}           # other robots: id -> (t, x, y, vx, vy) last fix and low-passed velocity
         self._wk, self._wl = None, []  # fence / net segments (_walls) and the field + margins they were built for
 
@@ -370,7 +364,7 @@ class Brain:
         self.hold_goal = role == "defend" and self.b_state == "occluded"
         if role == "attack":
             self.returning = self.clearing = False
-            want, dbg = self._wall_wait(pose, B, others, p, t) or self._attack_dribble(pose, B, bv, others, p, t, dt)
+            want, dbg = self._attack_dribble(pose, B, bv, others, p, t, dt)
         else:
             Bd, bvd = self.b_raw or (B, bv)
             want, dbg = self._defend(pose, Bd, bvd, others, p, t)
@@ -687,8 +681,8 @@ class Brain:
             self.role = mode
             return mode, {}
         task = p.get("coach_task")
-        if task:  # the Coach decided for both robots: attack / challenge play the ball, the rest shadow
-            want = "attack" if task in ("attack", "challenge") else "defend"
+        if task:  # the Coach decided for both robots: attack plays the ball, the rest shadow
+            want = "attack" if task == "attack" else "defend"
             if want != self.role:
                 self.role, self.role_t = want, t
             return self.role, {"task": task, "intent": p.get("coach_why", ""), "adv": p.get("coach_adv"),
@@ -818,39 +812,12 @@ class Brain:
             return unit(aim[0] - B[0], 2 * yw - aim[1] - B[1])
         return None  # end fence beside a goal: the goal is in that fence, aim straight (it slides along into the mouth)
 
-    def _wall_wait(self, pose: Pose, B, others, p: dict, t: float):
-        """1v1: a fence/corner ball we have been at (surface gap < 0.2 m) for wall_giveup_s without it moving 0.1 m
-        cannot be freed inside the fence margin (Fences, notes). Wait 3 s at the stage point behind where the
-        referee's ~3 s push-off (0.35 m off the fence) puts it, then play on. Alone vs a human: never."""
-        f = self.f
-        side, end = f.width / 2 - abs(B[1]) < 0.25, f.length / 2 - abs(B[0]) < 0.25 and abs(B[1]) > f.goal_width / 2
-        c = f.ball_radius + f.robot_radius
-        ws, g = self.ws, p["wall_giveup_s"]
-        wall, far = (side or end) and not self.solo, math.hypot(pose.x - B[0], pose.y - B[1]) - c > 0.2
-        waiting = ws is not None and ws[0] + g <= t < ws[0] + g + 3.0
-        if not wall or ws is None or math.hypot(B[0] - ws[1], B[1] - ws[2]) > 0.1 or t >= ws[0] + g + 3.0 or \
-                (far and not waiting):
-            self.ws = (t, B[0], B[1]) if wall and not far else None
-            return None
-        if not waiting:
-            return None
-        Q = (B[0] - math.copysign(0.35, B[0]) * end, B[1] - math.copysign(0.35, B[1]) * side)
-        u = unit(self.att_x - Q[0], -Q[1])
-        S = self._clamp_field((Q[0] - u[0] * (c + 0.25), Q[1] - u[1] * (c + 0.25)), p)
-        if math.hypot(S[0] - pose.x, S[1] - pose.y) < 0.15:  # there: face the ball
-            cmd = Cmd(0.0, 0.0, p["k_turn"] * wrap(math.atan2(B[1] - pose.y, B[0] - pose.x) - pose.yaw), "wall_wait")
-        else:
-            cmd = self._goto(pose, S, p, min(p["max_vx"], p["gait_lo"]), others, slow_r=0.3, allow_back=True,
-                             tag="wall_wait", back_blend=p["return_back_vx"])
-        self.pushing = False
-        return cmd, {"phase": "wall_wait", "target": [round(S[0], 3), round(S[1], 3)]}
-
     # ------------------------------------------------------------------ other robots
     def _opp_guard(self, pose: Pose, want: Cmd, others, p: dict, vel=None) -> Cmd:
         """Any other robot (Coach task or not): the closing speed is capped at what brakes at opp_brake (after
         act_lag_s) before opp_stop_m centre distance, and our share is that cap minus the other robot's own speed at
         us (vel, from _movers): no body rams; a ball between the two (0.54 m) still gets played. The ball player
-        (Coach task attack / challenge, or role attack without a task) stops 0.09 aggression m closer, but no role
+        (Coach task attack, or role attack without a task) stops 0.09 aggression m closer, but no role
         closes in below 2 robot_radius + opp_gap_m and nobody creeps on at the stop line (owner, Dec 1: keeper and
         attacker tangled at ~1 inch)."""
         c, s = math.cos(pose.yaw), math.sin(pose.yaw)
@@ -858,7 +825,7 @@ class Brain:
         ox, oy = c * self.out.vx - s * self.out.vy, s * self.out.vx + c * self.out.vy
         hit, stop = False, p["opp_stop_m"]
         task = p.get("coach_task")
-        if task in ("attack", "challenge") or (not task and self.role == "attack"):  # the ball player: a bit closer
+        if task == "attack" or (not task and self.role == "attack"):  # the ball player: a bit closer
             stop -= 0.09 * clamp(p["aggression"], 0.0, 1.0)
         stop = max(stop, 2 * self.f.robot_radius + p["opp_gap_m"])  # every role: bodies opp_gap_m apart at least
         for i, o in enumerate(others):
@@ -1083,22 +1050,12 @@ class Brain:
           dribble_line_deg): heading on the push direction with a dribble_db_deg deadband, lateral error by vy.
         - speed: closing speed dribble_close at the touch (hit hard and straight), dribble_margin one step out,
           braking-limited beyond; jerk-limited; off centre at the ball it keeps pace without closing in.
-        - shot: lined up and centred within dribble_shot_m of the goal -> closing dribble_shot_close. Long shot: a
-          hard aligned touch at fast-gait speed that goes in is released, then a half turn (shot_follow_s)."""
+"""
         f = self.f
         c = f.ball_radius + f.robot_radius
         clear = c + p["clear_margin"]
         fresh = t - self.dr_t > 0.5
         self.dr_t = t
-        if self.dr_follow is not None:  # long shot hit: drive through it, then a half turn, then play on
-            t0, sg, y0 = self.dr_follow
-            if fresh or t >= t0 + p["shot_follow_s"] or abs(wrap(pose.yaw - y0)) > 0.9 * math.pi:
-                self.dr_follow = None
-            else:
-                self.pushing = False
-                v = min(p["max_vx"], p["gait_hi"])
-                wz = sg * p["max_wz"] if t >= t0 + p["shot_through_s"] else 0.0
-                return Cmd(v, 0.0, wz, "dr_follow"), {"phase": "dr_follow", "target": None}
         # ball velocity: light low-pass; a big change of direction/speed is a deflection -> snap and re-solve
         sp = math.hypot(bv[0], bv[1])
         deflect = False
@@ -1190,39 +1147,15 @@ class Brain:
                             and abs(herr) < math.radians(p["dribble_line_deg"]) * (1 + 0.4 * k_in))
         else:
             self.dr_line = False
-        # shot: in range of the goal, lined up and centred -> commit: full speed through the ball
-        sm = p["dribble_shot_m"]
-        if self.dr_line and gap < 0.3:
-            gx = self.att_x
-            ray = (gx - B[0]) / math.cos(pose.yaw) if math.cos(pose.yaw) * (gx - B[0]) > 0 else math.inf
-            y_hit = B[1] + math.sin(pose.yaw) * ray if ray < math.inf else math.inf
-            mouth = f.goal_width / 2 - f.ball_radius
-            k_in = 1.0 if self.dr_shot else 0.0
-            self.dr_shot = (abs(gx - B[0]) < sm * (1 + 0.3 * k_in) and abs(y_hit) < mouth * (1 + 0.3 * k_in)
-                            and abs(herr) < math.radians(p["dribble_shot_deg"]) * (1 + k_in)
-                            and abs(le) < 0.04 * (1 + 0.5 * k_in))  # dead centre: an off-centre hard hit flies wide
-        elif not (self.dr_shot and gap < 0.4 and self.dr_line):
-            self.dr_shot = False
-        if (self.dr_line and gap < 0.03 and v_now >= p["gait_hi"]
-                and p["shot_min_m"] < abs(self.att_x - B[0]) < sm and t - self.dr_shot_t > 3.0
-                and self._goes_in(pose, B)
-                and all(seg_dist(B, (self.att_x, B[1] + math.tan(pose.yaw) * (self.att_x - B[0])), (o.x, o.y))
-                        > f.robot_radius + f.ball_radius + 0.1 for o in others)):  # (lane open: not into a keeper)
-            # long shot: one hard touch at speed that goes in -> let the ball go (no dribbling it into the goal)
-            lx, ly = -math.sin(pose.yaw), math.cos(pose.yaw)
-            sg = 1.0 if lx * -pose.x + ly * -pose.y >= 0 else -1.0  # the half turn goes toward the field centre
-            self.dr_follow, self.dr_shot, self.pushing, self.dr_shot_t = (t, sg, pose.yaw), False, False, t
-            return Cmd(v_now, 0.0, 0.0, "dr_follow"), {"phase": "dr_follow", "target": None, "shot": 1}
         if self.dr_line:
-            phase = "dr_shot" if self.dr_shot else phase
             v_des = vmax
             if bear > 0.5:
                 vb = bvf[0] * math.cos(pose.yaw) + bvf[1] * math.sin(pose.yaw)
                 g = max(0.0, gap)
-                close = p["dribble_shot_close"] if self.dr_shot else p["dribble_close"]
+                close = p["dribble_close"]
                 rel = close + (max(close, p["dribble_margin"]) - close) * min(1.0, g / 0.15)
                 rel += math.sqrt(2 * 0.5 * max(0.1, p["decel_vx"] or p["accel_vx"]) * max(0.0, g - 0.15))
-                if gap < 0.25 and abs(le) > 0.06 and not self.dr_shot:  # off-centre at the ball: keep pace, slide
+                if gap < 0.25 and abs(le) > 0.06:  # off-centre at the ball: keep pace, slide
                     wall = min(f.length / 2 - abs(B[0]), f.width / 2 - abs(B[1])) < c + 0.05  # (a wall ball may
                     rel = max(0.15 if wall else 0.0, rel * clamp(1.0 - (abs(le) - 0.06) / 0.08, 0.0, 1.0))  # not let us)
                 v_des = min(v_des, max(0.0, vb) + rel)
@@ -1257,7 +1190,7 @@ class Brain:
                        -p["max_vy"], p["max_vy"])
         elif self.behind and gap < 0.3 and abs(le) < 0.2:  # slide the last centimetres with the lateral axis
             vy = clamp(-p["k_vy"] * le, -p["max_vy"], p["max_vy"])
-        self.pushing = phase in ("dr_carry", "dr_shot")
+        self.pushing = phase == "dr_carry"
         dbg = {"phase": phase, "target": [round(carrot[0], 3), round(carrot[1], 3)], "lat": round(le, 3),
                "intercept": [round(P[0], 3), round(P[1], 3)], "kappa": round(kap, 2), "v_des": round(v_des, 2)}
         if deflect:
@@ -1281,18 +1214,6 @@ class Brain:
                 self.dr_side = sg
                 break
         return self.dr_side * bias
-
-    def _goes_in(self, pose: Pose, B) -> bool:
-        """A hit now sends the ball into the attacked mouth: the ray from the ball along the contact line (robot
-        centre -> ball) and along our heading both cross the goal line inside it (less a ball radius)."""
-        f = self.f
-        gx, hw = self.att_x, f.goal_width / 2 - 2 * f.ball_radius
-        for ux, uy in (unit(B[0] - pose.x, B[1] - pose.y), (math.cos(pose.yaw), math.sin(pose.yaw))):
-            if ux * (gx - B[0]) <= 0:
-                return False
-            if abs(B[1] + uy * (gx - B[0]) / ux) > hw:
-                return False
-        return True
 
     def _turn_commit(self, wz: float, spin: bool, t: float, p: dict) -> float:
         """Minimum turn commitment: a turn the other way waits dribble_commit_s unless it is big
@@ -1560,8 +1481,7 @@ class Coach:
       receding > 0.7 m/s.
     - The owner, or "first" on a loose ball (lower ETA, with hysteresis), attacks (coach_aim_y: the side of the mouth
       away from the other robot). The other shadows: J = jockey_m goal-side of the ball on the ball -> own goal line,
-      clamped to the guard line (= goalie); > 0.35 m from J = recover. It dashes (challenge) when its ETA beats the
-      opponent's by 0.8 - 0.6 aggression s for 0.2 s with the ball clear of the opponent and itself goal-side.
+      clamped to the guard line (= goalie); > 0.35 m from J = recover.
     Uses the brains' own ETA (_dr_eta at their last command) and shadow point."""
 
     def __init__(self, brains: dict, field: Field):
@@ -1574,9 +1494,6 @@ class Coach:
         self.lose_t = None         # since when the owner meets a lose condition
         self.touch: dict = {}      # id -> last touch
         self.first, self.first_t = None, -1e9
-        self.open: dict = {}       # id -> since when an opening holds
-        self.chal: dict = {}       # id -> challenge start
-        self.cool: dict = {}       # id -> no dash before
         self.task: dict = {}       # id -> last task
         self.aim: dict = {}        # id -> aim y in the attacked mouth
 
@@ -1639,7 +1556,7 @@ class Coach:
         ids = [k for k in self.b if k in world.robots and t - world.robots[k].t < p["other_stale_s"]]  # (a dropout
         # does not end the coaching: the stale brain stops on its own, the other keeps its task)
         if len(ids) != 2 or ball is None or t - ball.t > p["ball_stale_s"]:
-            self.poss, self.chal = "loose", {}
+            self.poss = "loose"
             return {}
         poses = {k: world.robots[k].pose for k in ids}
         B, bv = (ball.x, ball.y), (ball.vx, ball.vy)
@@ -1656,40 +1573,21 @@ class Coach:
             j = o if self.first == a else a
             if eta[j][0] < eta[self.first][0] - p["first_hyst_s"] and t - self.first_t >= p["first_hold_s"]:
                 self.first, self.first_t = j, t
-        c = self.f.ball_radius + self.f.robot_radius
-        g = {k: math.hypot(poses[k].x - B[0], poses[k].y - B[1]) - c for k in ids}
         out = {}
         for k in ids:
             j, br, q = (o if k == a else a), self.b[k], poses[k]
             adv = eta[j][0] - eta[k][0]
             task, why = "attack", "on the ball" if poss == k else "first to the loose ball"
             if poss != k and self.first != k:
-                s = 1.0 if br.own_x > 0 else -1.0
-                goal_side = s * q.x > s * B[0]
-                P = eta[k][1]
-                ok = (adv >= 0.8 - 0.6 * clamp(p["aggression"], 0.0, 1.0) and g[j] > 0.20 and goal_side
-                      and br._out(P[0], P[1], p) <= 0.0)
-                self.open[k] = (t if self.open.get(k) is None else self.open[k]) if ok else None
-                t0 = self.chal.get(k)
-                if t0 is not None and (t - t0 > 2.5 or (t - t0 >= p["chal_hold_s"] and g[j] < 0.10 and g[k] > 0.40)):
-                    self.chal.pop(k)
-                    self.cool[k], t0 = t + p["chal_cool_s"], None
-                if t0 is None and ok and t - self.open[k] >= 0.2 and t >= self.cool.get(k, -1e9):
-                    self.chal[k] = t0 = t
-                if t0 is not None:
-                    task, why = "challenge", f"opening: gets there {adv:.1f} s first"
+                J, on_line = br._shadow(B, p)
+                if on_line:
+                    task, why = "goalie", "in shooting range: on the line"
+                elif math.hypot(q.x - J[0], q.y - J[1]) > (0.15 if self.task.get(k) == "recover" else 0.35):
+                    task, why = "recover", "beaten: back goal-side"
                 else:
-                    J, on_line = br._shadow(B, p)
-                    if on_line:
-                        task, why = "goalie", "in shooting range: on the line"
-                    elif math.hypot(q.x - J[0], q.y - J[1]) > (0.15 if self.task.get(k) == "recover" else 0.35):
-                        task, why = "recover", "beaten: back goal-side"
-                    else:
-                        task, why = "jockey", "goal-side, waiting for an opening"
-            else:
-                self.chal.pop(k, None)
+                    task, why = "jockey", "goal-side, waiting for an opening"
             self.task[k] = task
             out[k] = {"coach_task": task, "coach_why": why, "coach_adv": round(adv, 2), "coach_poss": poss}
-            if task in ("attack", "challenge"):
+            if task == "attack":
                 out[k]["coach_aim_y"] = self._aim_y(k, br, poses[j], B)
         return out
