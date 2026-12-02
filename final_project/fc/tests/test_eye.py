@@ -448,3 +448,25 @@ def test_world_json_marks_blob_fixes_and_ctl_has_robotcal():
     lines = fmt_robotcal({"robot": "blue", "colors": BLUE_HSV, "source": "x", "candidates": 2,
                           "fixes": {"tag": 3, "blob": 9, "miss": 0, "old": 0, "yaw_conf": 0.5, "off_cm": [0, 0]}})
     assert any("want exactly 1" in ln for ln in lines)
+
+
+@needs_cv2
+def test_view_jpeg_shared_between_viewers(monkeypatch):
+    """Two camera views polling /view.jpg share one encode per VIEW_MIN_S; a new frame after that is re-encoded."""
+    import numpy as np
+    import fc.eye as E
+    eye = Eye(load_field(), [BLUE], {}, source="synthetic")
+    calls, clock = [], [100.0]
+    real = eye.cv2.imencode
+    monkeypatch.setattr(E.time, "monotonic", lambda: clock[0])
+    eye.cv2 = type("CV", (), {"__getattr__": lambda s, k: getattr(E._fieldcam()[0], k),
+                              "imencode": staticmethod(lambda *a: calls.append(1) or real(*a))})()
+    frame = np.zeros((1080, 1920, 3), np.uint8)
+    eye._frame, eye._frame_n = frame, 1
+    a = eye.view_jpeg()
+    eye._frame_n = 2                       # next frame, 20 ms later: the other viewer gets the shared picture
+    clock[0] += 0.02
+    assert eye.view_jpeg() is a and len(calls) == 1
+    clock[0] += E.VIEW_MIN_S               # older than VIEW_MIN_S: re-encoded
+    assert eye.view_jpeg() is not a and len(calls) == 2
+    assert eye.view_jpeg() is eye.view_jpeg() and len(calls) == 2   # same frame: cached

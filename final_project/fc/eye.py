@@ -86,6 +86,7 @@ DEEP_AFTER_S = 3.0       # a robot unseen this long gets the slow 2x whole-frame
 DEEP_PERIOD_S = 3.0      # ...at most this often (background)
 BALL_GLOBAL_EVERY = 15   # frames between whole-field ball checks while tracking it
 JPEG_WANTED_S = 3.0      # draw /frame.jpg only while it was fetched this recently
+VIEW_MIN_S = 0.05        # /view.jpg re-encoded at most this often (shared by every open camera view)
 
 # Robot board blob (Nov 25). In the fast gait the robot tag decoded in ~6% of frames (motion blur), so the
 # brain ran on a 1 s old pose and stale-stopped. The tag sits on a board wrapped in coloured tape, and a
@@ -1270,7 +1271,7 @@ class Eye:
         self.src_size = (width, height)
         self._src_reconnects = 0                      # live camera reconnects seen (see _after_reconnect)
         self._frame, self._frame_n = None, 0          # latest raw frame (recorder, Play view)
-        self._view: tuple | None = None              # (frame_n, width, jpeg) cache for view_jpeg
+        self._view: tuple | None = None              # (frame_n, width, jpeg, t) cache for view_jpeg
         self._overlay: tuple | None = None           # (cam id, tag height, homographies) cache
         # robot board blobs (see BLOB_* above): colours per robot (none on the synthetic renderer, which
         # draws no board), per-robot tracks, commands sent (app thread -> note_cmds) for the heading
@@ -2295,12 +2296,13 @@ class Eye:
 
     def view_jpeg(self, width: int = 1280, quality: int = 75) -> bytes | None:
         """Clean (unannotated) downscaled JPEG of the latest frame for the Play screen; encoded on
-        the caller's thread, once per frame."""
+        the caller's thread, once per frame and at most every VIEW_MIN_S (several open Home/Play tabs
+        each poll at 15 Hz: they share one encode instead of one each)."""
         frame, n = self.frame()
         if frame is None:
             return None
-        v = self._view
-        if v and v[0] == n and v[1] == width:
+        v, now = self._view, time.monotonic()
+        if v and v[1] == width and (v[0] == n or now - v[3] < VIEW_MIN_S):
             return v[2]
         cv2 = self.cv2
         scale = width / frame.shape[1]
@@ -2308,7 +2310,7 @@ class Eye:
         ok, buf = cv2.imencode(".jpg", out, [cv2.IMWRITE_JPEG_QUALITY, quality])
         if not ok:
             return None
-        self._view = (n, width, buf.tobytes())
+        self._view = (n, width, buf.tobytes(), now)
         return self._view[2]
 
     def overlay(self) -> dict | None:
