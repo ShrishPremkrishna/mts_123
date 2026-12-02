@@ -767,10 +767,10 @@ def _moving(app, v=0.2):
     return app.cmds["blue"].vx
 
 
-def test_short_link_gap_ramps_from_zero_like_the_robot(tmp_path):
-    """The bridge zeroes after its 0.25 s ttl, "no link" only after 1 s: a 0.5 s ack gap used to step the walker
-    0 -> full speed on the next packet. While the link reports the robot zeroed, the ramp memory follows it to zero
-    (no brain reset, no link-back hold), so the commands after the gap ramp up from standstill."""
+def test_short_ack_gap_keeps_the_ramp(tmp_path):
+    """An ack-only gap (Wi-Fi stall, link still up) does not restart the ramp: Dec 1 night the Mac's Wi-Fi stalled
+    ~0.4 s every 0.53 s and restarting on each gap held every command to one accel step (run 20261202T060045Z: carry
+    0.60 -> 0.26 m/s). The commands keep their speed through the gap; the stall is said once (throttled)."""
     app = App("sim", runs_root=tmp_path / "runs", presets_dir=tmp_path / "presets")
     link = app.link = _AckLink()
     app.link_status = link.status
@@ -778,17 +778,18 @@ def test_short_link_gap_ramps_from_zero_like_the_robot(tmp_path):
         with app.lock:
             assert app._start_test({"test": "push_ball", "robot": "blue"})["ok"]
         _moving(app)
+        before = _drive(app, 0.1)[-1]
         role = app.brains["blue"].role
         link.gap = True
-        gap = _drive(app, 0.5)   # every command one ramp step from zero (the brain's dt, ~0.03-0.06 s here)
-        assert all(abs(c.vx) <= 0.1 and abs(c.wz) <= 0.3 for c in gap), gap[:3]
+        gap = _drive(app, 0.5)
+        assert max(abs(c.vx) for c in gap) >= 0.8 * abs(before.vx) > 0.1, (before, gap[:3])   # not collapsed to zero
         link.gap = False
-        after = _drive(app, 0.1)
-        assert abs(after[0].vx) <= 0.15 and abs(after[0].wz) <= 0.4, after[:3]    # from zero, not the old speed
+        _drive(app, 0.1)
         assert app.mode == "push_ball" and app.brains["blue"].role == role and "blue" not in app.link_lost
         assert not any("NO LINK" in e["msg"] for e in app.events)
-        said = [e["msg"] for e in app.events if "ramp restarted from zero" in e["msg"]]
-        assert said == ["BLUE: no acks 0.5 s: ramp restarted from zero"]       # visible, once (throttled, moving only)
+        said = [e["msg"] for e in app.events if "Wi-Fi stall" in e["msg"]]
+        assert said == ["BLUE: no acks 0.5 s (Wi-Fi stall)"]       # visible, once (throttled, moving only)
+        assert not any("ramp restarted" in e["msg"] for e in app.events)
     finally:
         app.close()
 

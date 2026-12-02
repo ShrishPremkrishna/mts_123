@@ -1115,13 +1115,18 @@ class App:
             st = lstat.get(r.id) or {}
             if st.get("zeroed"):
                 was = self.prev.get(r.id)
+                hold = st.get("hold")
                 if st.get("connected") and was is not None and (abs(was.vx) > 0.02 or abs(was.vy) > 0.02 or abs(was.wz) > 0.05):
                     # an ack-only gap (or a bridge hold) while it walked: visible, once per 10 s per robot
                     age = st.get("ack_age")
-                    self._throttled(f"zeroed:{r.id}", f"{r.id.upper()}: " + (f"bridge hold {st['hold']}" if st.get("hold")
-                                    else f"no acks {age:.1f} s" if age is not None else "no acks")
-                                    + ": ramp restarted from zero", every=10.0)
-                self._restart_from_zero(r.id, "robot_zero", forget=False)
+                    self._throttled(f"zeroed:{r.id}", f"{r.id.upper()}: " + (f"bridge hold {hold}: ramp restarted from zero"
+                                    if hold else f"no acks {age:.1f} s (Wi-Fi stall)" if age is not None
+                                    else "no acks (Wi-Fi stall)"), every=10.0)
+                # Only a bridge hold (it refuses motion until released) restarts the ramp. An ack-only gap does not:
+                # Dec 1 night the Mac's Wi-Fi stalled ~0.4 s every 0.53 s, and restarting on each gap held every
+                # command to one accel step (carry 0.60 -> 0.26 m/s, kickoff 0.35 -> 0.13; run 20261202T060045Z).
+                if hold:
+                    self._restart_from_zero(r.id, "robot_zero", forget=False)
             up = bool(st.get("connected"))
             if not up and r.id not in self.link_lost:
                 self.link_lost.add(r.id)
