@@ -27,7 +27,7 @@ evening run in California is named after the next day). Run folders stay on the 
 |---|---|
 | Two robots in one match: Coach, anti-ram, goals counted, full time | **robot** Nov 30, Dec 2 (full time at 90–300 s) |
 | Homing, stand, gentle lie-down, link E-STOP, dead-man, goto, Get up on the stand | **robot** Nov 24 – Dec 2 |
-| Operator UI: robot cards Home / Ready, Get up, Lie down; Play modes strip (Pupper vs Pupper); Fit field | **robot**. Goalie / Offense / Human vs Pupper tiles never run on the floor |
+| Operator UI (the Dec 2 two-screen version): robot cards Home / Ready, Get up, Lie down; Pupper vs Pupper; Fit field | **robot**. Replaced by the one screen below (not floor-tested) |
 | `play` shaping (Dec 2): max_vx 0.8, accel 0.6 / decel 1.0, max_alat 0.6, gait commitment, fast-gait gate, sideways cap in the fast gait, one dribble speed law | **robot** Dec 2 (last three matches: no falls, max tilt 9.7–18.4°) |
 | Striker aims away from the keeper (`aim_open_m`), keeper reacts 0.35 s late (`gk_lag_s`), keeper sweeps a dead ball at its mouth (`gk_sweep_v`) | **robot** Dec 2 `105229Z` (on; one match) |
 | Signed UDP link, 50 Hz bridge, 0.25 s dead-man, fallen cutoff 45°, E-STOP latched until Get up / Ready | **robot** + **device-free** |
@@ -38,8 +38,9 @@ evening run in California is named after the next day). Run folders stay on the 
 
 ## Since the Dec 2 floor session: NOT floor-tested
 
-All of it is on fc-v1, the robot side is staged on both robots (`sha_check` MATCH), and the app's checkout is at bb3f67d.
-The app picks it up on its next start.
+How to check each on the floor and where to look when one fails: [RUNBOOK "Untested on the floor"](RUNBOOK.md#untested-on-the-floor-built-dec-2-night-check-on-first-use).
+All of it is on fc-v1; the robot side is staged on both robots (`sha_check` MATCH; no robot file changed since). The app
+picks it up on its next start.
 
 | Change | Verified by |
 |---|---|
@@ -52,6 +53,8 @@ The app picks it up on its next start.
 | **Timeouts**: the Pi always times out before the laptop (ready / getup 300 s, down 150 s); IMU first-sample wait +8 s; bridge R3 retries only once the service is found, ack says `legs_off` | **device-free** |
 | **No hand commands**: `fc/run.sh camera` resolves each robot's address itself (venue `auto`); ssh accepts a robot's key at a new address (a changed key still fails); the app's ssh never rides a shared connection (`ssh -O exit` no longer needed) | **device-free** + a live lookup of both robots Dec 2 |
 | **Camera reconnect**: a reopening phone that shows frozen warm-up frames gets 15 s, not 1 s | **device-free** |
+| **One operator screen** (`/`): top bar with STOP ALL / E-STOP ALL; field; game column Start / Pause-Resume / Restart / End, Who plays, match length; robot strip (state, battery always, link, tilt, seen, last error, every action visible, It fell → Get-up steps) and Camera card. No Home screen, drawer, More, modes strip, robot-camera tiles; no match keys (Space / Esc only). Every press shows Sending / Sent at once (was: nothing until the next poll) | **device-free** + **sim**: the whole flow clicked through at 1440×900 and 1280×800 (Start, Pause, Restart, It fell, Get up, Resume, End); UI tests. Real ssh timing and battery display not seen |
+| **Match controls**: one match at a time (K / Start, tests, free play, preset load refused mid-match; Restart asks); Reset refused while paused; a playing robot's link drop or no robot seen 3 s pauses the match (`114551Z` ran to full time with both links lost); a goal during a pause from play counts | **device-free** (tests) + **sim** |
 
 ## Robot 2 (`red`, tag 11)
 

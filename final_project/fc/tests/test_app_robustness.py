@@ -653,11 +653,11 @@ def test_kickoff_refusal_names_the_halt_and_the_way_out(idle):
     with app.lock:
         app.estop("red")
         why = ops.call(app, "match.kickoff")["error"]
-        assert why == "red is e-stopped (Get up / Ready re-arms it), or start a mode without it"
+        assert why == "red is e-stopped (Get up / Ready re-arms it), or play without it (Who plays)"
         assert ops.availability(app)["show.warmup"]["reason"] == why
         assert app._play_action("play_here", {})["error"] == why
         app.estop("blue")
-        assert ops.availability(app)["match.kickoff"]["reason"].endswith("or start a mode without them")
+        assert ops.availability(app)["match.kickoff"]["reason"].endswith("or play without them (Who plays)")
         app.estops.clear()
         app.imu_bad = {"red"}
         assert ops.availability(app)["match.kickoff"]["reason"].startswith("red has a bad IMU")

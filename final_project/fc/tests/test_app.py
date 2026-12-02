@@ -638,10 +638,10 @@ def test_step_edge_abort_reports(server):
 # ---- Play screen, match flow, ready/down ops, feeds (2026-11-23) --------------------------
 def test_play_and_ops_pages(server):
     app, base = server
-    code, html = get(base, "/")
-    assert code == 200 and b"Pupper FC" in html and b"SIMULATION" in html            # home: pick a mode
-    code, html = get(base, "/play")
-    assert code == 200 and b"Pupper FC" in html and b"kickoff" in html.lower()
+    code, html = get(base, "/")                              # one operator screen (Dec 2): "/" is Play
+    assert code == 200 and b"Pupper FC" in html and b"match.play_here" in html and b"match.pause" in html
+    for old in ("/play", "/home"):                           # old links land on the same screen
+        assert get(base, old) == (200, html)
     code, html = get(base, "/ops")
     assert code == 200 and b"Pupper FC v1" in html
     for page in ("/", "/play"):                              # Space/Esc bound inline to fixed endpoints, no manifest needed

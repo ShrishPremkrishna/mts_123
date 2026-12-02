@@ -76,16 +76,47 @@ const ICONS = `<svg width="0" height="0" style="position:absolute" aria-hidden="
 document.body.insertAdjacentHTML("afterbegin", ICONS);
 
 // ---- store: one poller, many subscribers ----
+// poke(): poll now (after an op, so its effect shows without waiting for the next tick; a poll in flight is followed
+// by one more at once). stats: the last 50 polls' fetch and render times in ms (window.__fcStore.stats, for QA).
 export function createStore(url = "/state?lite=1", hz = 10) {
-  const subs = new Set(); let state = null, at = 0, online = true;
+  const subs = new Set(), stats = [];
+  let state = null, at = 0, online = true, timer = 0, inflight = false, again = false;
   const tick = async () => {
+    clearTimeout(timer);
+    if (inflight) { again = true; return; }
+    inflight = true;
+    const t0 = performance.now();
     try { state = await (await fetch(url, { cache: "no-store" })).json(); at = performance.now(); online = true; }
     catch { online = false; }
+    const t1 = performance.now();
     for (const f of subs) { try { f(state, online); } catch (e) { console.error("render", e); } }   // a render bug must not look like a dead app
-    setTimeout(tick, online ? 1000 / hz : 300);
+    stats.push({ fetch: t1 - t0, render: performance.now() - t1 }); if (stats.length > 50) stats.shift();
+    inflight = false;
+    timer = setTimeout(tick, again ? 0 : online ? 1000 / hz : 300); again = false;
   };
   tick();
-  return { subscribe: (f) => (subs.add(f), () => subs.delete(f)), get: () => state, at: () => at, online: () => online };
+  const api = { subscribe: (f) => (subs.add(f), () => subs.delete(f)), get: () => state, at: () => at, online: () => online,
+                poke: () => { tick(); }, stats };
+  if (typeof window !== "undefined") window.__fcStore = api;
+  return api;
+}
+
+// ---- press feedback: a control says what happened to the press at once (owner Dec 2: "things feel slow") ----
+// press(k, fn): the control named k shows "Sending…" the moment it is pressed, then "Sent" / "Not sent" from the
+// reply of fn() (an op's {ok}) for a few seconds; a cancelled question or no reply clears it. pressOf(k) is what the
+// render shows; setRepaint(f) is the page's render, called at once on every change (no wait for the next poll).
+const presses = new Map();
+let repaint = () => {};
+export const setRepaint = (f) => { repaint = f; };
+export const pressOf = (k) => { const p = presses.get(k); return p && (p.until == null || performance.now() < p.until) ? p : null; };
+export async function press(k, fn, sent = "Sent") {
+  presses.set(k, { text: "Sending…", level: "wait" }); repaint();
+  let r;
+  try { r = await fn(); } catch (e) { r = { ok: false, error: String(e) }; }
+  if (!r || r.cancelled) presses.delete(k);
+  else presses.set(k, { text: r.ok ? sent : "Not sent", level: r.ok ? "ok" : "bad", until: performance.now() + 2500 });
+  repaint(); setTimeout(() => repaint(), 2600);
+  return r;
 }
 
 export function post(path, body) {
@@ -177,7 +208,11 @@ export async function createOps(store, toast) {
     forKey(key) { const names = byKey.get(key) || []; return names.find((n) => api.avail(n).enabled) || names[0]; },
     async run(name, args = {}, opts = {}) {
       const lo = local.get(name);
-      if (lo) return lo.run(store.get(), args);
+      if (lo) {                 // a screen-local op runs only while available (an arrow key moved a goal while not
+        const a = api.avail(name);   // editing: Dec 2 check), and says why not otherwise
+        if (!a.enabled) { toast(a.reason || `${lo.label} is not available now`, "bad"); return { ok: false }; }
+        return lo.run(store.get(), args);
+      }
       const o = ops.get(name), a = api.avail(name);
       if (!o) return;
       if (!a.enabled) { toast(a.reason || `${o.label} is not available now`, "bad"); return { ok: false }; }
@@ -188,6 +223,7 @@ export async function createOps(store, toast) {
         args = { ...args, confirm: true };
       }
       const r = await post("/api/op", { op: name, args: { ...(a.args || {}), ...args } });
+      if (store.poke) store.poke();                         // show its effect now, not at the next poll
       if (!r.ok) toast(r.error || "refused", "bad");
       else if (opts.done) toast(typeof opts.done === "function" ? opts.done(r) : opts.done, opts.level);
       if (r.warnings) toast(r.warnings.join("; "), "bad");

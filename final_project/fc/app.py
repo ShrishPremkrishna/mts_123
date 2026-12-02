@@ -1287,7 +1287,7 @@ class App:
         the lock. (Was "red halted by the bridge" for every case, also for an operator e-stop.)"""
         why = "; ".join(f"{rid} {self.HALT_WORDS.get(self.halted(rid) or '', self.halted(rid) or 'is halted')}"
                         for rid in ids)
-        return f"{why}, or start a mode without {'it' if len(ids) == 1 else 'them'}"
+        return f"{why}, or play without {'it' if len(ids) == 1 else 'them'} (Who plays)"
 
     def robot_card(self, rid: str, now: float | None = None) -> dict:
         """play.robot_state for one robot from what the app knows (the pretend robot of --dry-run-ops without a link
@@ -3573,9 +3573,7 @@ def make_handler(app: App):
 
         def do_GET(self):  # noqa: N802
             path = self.path.split("?")[0]
-            if path in ("/", "/home"):
-                return self._send(200, (UI / "home.html").read_bytes(), "text/html; charset=utf-8")
-            if path == "/play":
+            if path in ("/", "/play", "/home"):     # the operator screen (one screen, Dec 2); /play, /home: old links
                 return self._send(200, (UI / "play.html").read_bytes(), "text/html; charset=utf-8")
             if path in ("/ops", "/index.html"):
                 return self._send(200, (UI / "index.html").read_bytes(), "text/html; charset=utf-8")

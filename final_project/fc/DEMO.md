@@ -53,6 +53,7 @@ retiring `/ops`, jersey plate, kick, self-righting.
 ## Open threads to Dec 3
 
 The one authoritative list. Close an item by deleting it here (and updating STATUS when a capability changes).
+Untested changes to check on first use, with troubleshooting: [RUNBOOK "Untested on the floor"](RUNBOOK.md#untested-on-the-floor-built-dec-2-night-check-on-first-use).
 
 ### (a) Physical tests (Shrish operates; how: [RUNBOOK](RUNBOOK.md))
 
@@ -61,10 +62,9 @@ The one authoritative list. Close an item by deleting it here (and updating STAT
 | 0 | **Red's own DualSense** (safety prerequisite for two-robot play): pair it on red (RUNBOOK "Red, still to do") | R3 drops red, not blue |
 | 1 | **Stability**: Pupper vs Pupper at `play` 0.8, fresh batteries, 10 min total | 0 falls; `tilt20_frac` (tilt > 20°) under 0.5 % of moving time; `vx_rev_per_min` and `vx_rev_useless` recorded (Dec 1 baseline 84/min) |
 | 2 | **Setup drill**: cold power-on → **Home all** → **Ready all**, timed | Both READY in ≤ 8 min, twice; Home all / Ready all times noted |
-| 3 | **Get up** after a real fall (on its belly), **G** | Works 3 of 3; time noted |
-| 4 | **Modes strip tiles**: Goalie, Offense, Human vs Pupper | Each runs to its end card once; a tile that fails is left out of the show |
+| 3 | **Get up** after a real fall (on its belly), the card's **Get up** | Works 3 of 3; time noted |
+| 4 | **One-robot game** (the fallback): Who plays → BLUE only, Start, a person plays the ball | Runs to its end card; a hidden tag for 3 s pauses it (Resume) |
 | 5 | **Keeper vs close dribbles**: red in goal, 20 shots | No fall; saves counted (informs the keeper-speed decision) |
-| 6 | **Corner push-off**: 3 open, 3 wall, 2 corner balls on a straight fence | No tip; robot backs off a pinned ball after 2.5 s; referee push-off after ~3 s restarts play |
 | 7 | **Battery endurance**, per pack | Minutes of stand + play from full to the 25 % warning; sets the swap plan |
 | 8 | **Network: CODA rehearsal** (`net up coda`, then `fc/run.sh camera`) | Banner `(lan)` for both; RTT p95 ≤ 120 ms; Space, Esc and R3 stop each robot |
 | 9 | **Network fallbacks**: Visitor (`net up visitor`); then router internet unplugged / Tailscale off | Visitor: both robots online with no hand sign-in. Tailscale off: Home, Ready, Battery still work (mDNS fallback); a rebooted robot rejoins by itself |
@@ -74,6 +74,7 @@ The one authoritative list. Close an item by deleting it here (and updating STAT
 | 14 | **E-STOP mid-stand** (robot on the stand): Ready, press E-STOP during the stand; then E-STOP during Home | Ready is cancelled and never stands; card says legs off / stack stopped; Ready afterwards re-arms |
 | 15 | **Fence play** (Dec 2 fixes): Pupper vs Pupper 5 min, ball placed on each side fence and an own end fence | No attacker parked at a fence ball > 3 s; ball moves along the fence; no body pressed into the fence; corner balls left for the referee |
 | 16 | **Measure the body** (ruler): half-width with the legs at stance, half-length nose to centre | Put them in `brain.py` TUNE `body_half_w` / `body_half_l` (now 0.12 / 0.17 m guesses) |
+| 17 | **One screen, by buttons only** (new Dec 2): Home all → Ready all → Start → Pause → Resume → Restart → It fell (on a robot standing still) → Get up → Resume → End | Every step from a visible button; nothing clipped on the projector; note anything confusing |
 | 13 | **Gait mode** (optional, after 1 passes; [RUNBOOK](RUNBOOK.md#gait-mode-optional)): blue alone, `gait_mode` trot, then preset `gallop`, 3 min each | Trot: no command ≥ 0.45. Gallop: 0 falls, `tilt20_frac` < 0.5 %, gait crossings ≤ 4/min, no overrun of the ball after a fast run; decide the show's mode (c) |
 
 ### (b) Hardware, field, venue (Shrish)
@@ -87,7 +88,7 @@ The one authoritative list. Close an item by deleting it here (and updating STAT
 7. CODA router SSID/password → `config/venues.json` (replace `CODA-TBD`) + `fc/run.sh net add`.
 8. Projector check (adapter; Play screen readable at its resolution).
 9. Transport list: 2 robots, 2 stands, 2 gamepads, goals, fence, tags, spare balls, stick, tape, chargers, TP-Link + Ethernet adapter.
-10. Laptop: wall power, enough ports; backup of `config/link.key`, `config/eye_cal.json` and the ssh config (not in git; a second laptop cannot drive the robots without them).
+10. Laptop: wall power, enough ports. Config backup (Dec 2): `~/fc-config-backup-20261202` holds everything but `link.key`; site calibration is in git. Still to copy somewhere safe: `config/link.key` and the ssh config (a second laptop cannot drive the robots without them).
 
 ### (c) Decisions (owner)
 
@@ -104,12 +105,10 @@ Settled Dec 1 (see "Decided Dec 1" above). Still open:
 
 ### (e) Operator familiarity
 
-1. **Robot-card walk-through** (the simplified card is built: one instruction, one primary button, More): the
-   10-step sequence in [HANDOFF "Test next"](HANDOFF.md#test-next-floor-in-this-order) on blue; note anything
-   confusing so it gets fixed or cut. Known gap: a robot left standing without a link (Ready failed, e.g. `imu`)
-   is HOMED and its More offers only Stack off, not Lie down keeping the stack (`fc.ctl down <robot> --keep-stack`).
-2. **UI controls until second nature**: Home all / Ready all, Fit field, Edit goals (L, arrows, Enter), Battery; Play:
-   modes strip, Space / Esc / G / P / E, F field lines, the pause panel, More → Mark fallen.
+1. **The one screen until second nature** (test 17): the game column (Start, Pause / Resume, Restart, End, Who
+   plays), the robot strip (big button per state, It fell, Lie down, Stack off, E-stop), Fit field / Edit goals on
+   the Camera card, Space / Esc. Known gap: a robot left standing without a link (Ready failed, e.g. `imu`) is HOMED
+   and its card offers only Stack off, not Lie down keeping the stack (`fc.ctl down <robot> --keep-stack`).
 
 ### (f) Software, after floor evidence
 
@@ -117,12 +116,23 @@ Settled Dec 1 (see "Decided Dec 1" above). Still open:
    show the margin (Dec 1 night fit: 2.5 px).
 2. **Robot side** (deferred to after Dec 3 unless needed): `fcctl getup` always cycles the walker; the bridge ramps
    after its own ttl zero, or reports it in acks.
-3. **UI overhaul** (owner, Dec 2 night: "pretty shoddy"; owner takes it after the robot fixes): go through every
-   screen for the no-gamepad floor. Buttons for each step, clear state per robot (homing / stand retry / bridge up /
-   latched), E-STOP feedback that says what acted, no gamepad wording.
+3. **UI**: the one screen is built (Dec 2, test 17). Next from floor use: what the operator still misses.
 4. **Lean on a ball between the robots** (`opp_push_v`, `opp_ball_gap_m`): added for a stall the Dec 2 dribble-ramp
    fix may have removed; if test 15 shows no jams with them at 0, delete them.
-5. **Test pruning** (deferred): move ~117 off-demo tests (overhead_perception appearance / approach / net and pipeline
+5. **One source of truth, after Dec 3** (Dec 2 architecture audit; nothing here is a demo risk today):
+   - **Settings**: `brain.DEFAULTS` are not what runs (`play.json` overrides 21 keys; "base" still has the Dec 1
+     regression values) and `app.PARAM_FALLBACKS` is a stale second copy (13 differ from params.json). Fold `play`
+     into the defaults, one table per module with `(default, lo, hi)` so `LIMITS` is derived; delete
+     `PARAM_FALLBACKS`, `play.json` and `gallop.json` (gallop = `set gait_mode=gallop`); keep `slow.json`.
+   - **Commands**: `/action` and `/robot` skip the op checks (`/robot` from `/ops` in sim reaches the real robot and
+     skips Ready's fresh-status check). Move ctl onto `/api/op` (add `robot.home`, `robotcal` ops), keep only the
+     Space / Esc fallback, retire `ui/index.html`. Until then: don't use `/ops` on demo day.
+   - **Match rules**: one `App.match_refusal(action)` that both the op's `when` and the handler call (Dec 2: the
+     same check lived in up to three places and each entry point ran a different subset).
+   - **Site calibration**: one git-ignored `config/site/` (eye_cal, field size + goal_edit, one ball file, robot
+     colours) over tracked defaults the app never writes; Dec 2 the current values were committed instead.
+   - **app.py**: cut out whole blocks (robot ops over ssh, step / deadman analysis + ShotCounter, HTTP); no redesign.
+6. **Test pruning** (deferred): move ~117 off-demo tests (overhead_perception appearance / approach / net and pipeline
    off-path groups, robot clone_live / provision, sim_eval smokes, rollcal_live) behind an opt-in marker.
 
 ## Failures on stage

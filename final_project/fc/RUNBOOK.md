@@ -1,6 +1,7 @@
 # Floor session runbook (blue = `mts`, red = `pupper-red`; current Dec 1 night)
 
-Run every step from the UI (home `/`, Play `/play`); `/ops` and `python -m fc.ctl` are for tests outside the show.
+Run every step from the one screen at `/` (buttons; Space and Esc are the only keys you need); `/ops` and `python -m fc.ctl`
+are for tests outside the show (`/ops` robot buttons skip the safety checks: never on demo day).
 Each run saves `fc/runs/<UTC>-<test>/`. Stop at the first failed step and fix it. Sessions ≤ 10 min, let the Pi cool
 between them. Presets: **`play`** (`max_vx` 0.8, owner Nov 30; the app starts with it; do not raise it) and **`slow`**
 (0.15 m/s, first motion after a change). Both carry walker cap 1.5, so switching needs no down + Ready. What to test
@@ -8,11 +9,12 @@ and the pass criteria: [DEMO open threads](DEMO.md#open-threads-to-dec-3).
 
 **Stops** (know them first). **Space** = zero speed at once, legs on (pauses a match, score kept; a pause nobody
 resumes ends the match after 3 min). **Esc / E-STOP** = signed burst, legs off, damped drop, latched (card: BLUE
-STOPPED) until **Get up** (card button or **G**; pauses a match). It also works during Home / Ready / a stuck stand (no
+STOPPED) until **Get up** (card button; pauses a match). It also works during Home / Ready / a stuck stand (no
 bridge yet): the app cancels the op and sends `fcctl.sh estop` over ssh (homing: stack stopped; else legs off; the
 Ready never stands it afterwards). "NOT CONFIRMED" → press again; then lift and tilt it or its power switch (no
 gamepad on the floor; ssh by hand: `bash ~/fc-v1/robot/fcctl.sh estop`). A playing robot's **fall** or
-latch pauses the match and stops every robot at once. **P** (pause), full time, a lost tag and a stale camera are
+latch pauses the match and stops every robot at once; so does a playing robot losing its link (BLUE NO LINK) or no
+robot seen for 3 s (NO CAMERA). **Pause**, full time, a lost tag and a stale camera are
 ordinary stops: the robots slow to zero over ~0.7 s. **Gamepad R3** = the E-STOP drop with no laptop or link (each robot
 needs its own paired DualSense). The bridge also drops a robot tilted past 45°. Lie down STILL STANDING → R3 or support
 it, never `down --force`. Pi side: [robot/README.md](robot/README.md).
@@ -24,16 +26,47 @@ it, never `down --force`. Pi side: [robot/README.md](robot/README.md).
 | 1 | Charged batteries in, Pis power-cycled (clears a stuck I2C bus). Corner tags on their raised mounts (0.311 m), field empty, stands ready | `ssh mts hostname -I` / `ssh pupper-red hostname -I` answer | Wait 1 min; [network](#network) |
 | 2 | **Stage both** only when robot files changed: `bash fc/robot/stage.sh mts` and `… pupper-red`, then `bash fc/robot/sha_check.sh <host>`. After a Visitor hook change also `ssh <host> bash ~/fc-v1/robot/dispatcher/install.sh`. (Dec 1 night: both MATCH, 47 files; hook installed on both) | `MATCH`; install prints `"ok":true` | Read the diff; restage |
 | 3 | Phone on its **USB cable** (0.5× lens), straight into the Mac. From **Terminal**: `fc/run.sh camera` (finds each robot's address by itself, at home or a venue). New site or camera moved: FIELD CAM **Fit field** (field empty, four corner tags; fits to the measured rectangle in `config/field.json`). **Edit goals** (L) only if a drawn goal mouth is off the real one | No `WARNING: the phone camera is WIRELESS`; banner names both robots, `(lan)`; fit error < 3 px (limit 6), lens ~101°, camera ~2.48 m; field lines on the real fence; eye ≥ 15 fps | `macOS refused the camera`: start from Terminal / allow Camera for it. `CAL SUSPECT` / `not calibrated: <reason>`: fix what it names, Fit field. Camera dropped: it reconnects by itself; replug if it keeps saying not connected |
-| 4 | **Battery** on each card (idle only) | ≥ 25 % (below: the line is red and the Ready question says swap) | Swap; re-home on the stand |
-| 5 | Each card says what to do; press its one button. Unknown: **Check**. PUT … ON THE STAND, THEN HOME: both on stands, **Home all** (one question, Enter). MOVE … TO THE FLOOR, THEN READY: both on the floor, **Ready all** | BLUE / RED IS READY (needs link acks); card: auth ok, loss ≤ 2 %, RTT p95 ≤ 120 ms | The card names the failed step. READY RAN, NO LINK: Wi-Fi / `udp_host`. Ready `imu` (exit 5) = at-rest tilt > 6°, robot left standing: lie it down keeping the stack (`python -m fc.ctl down <robot> --keep-stack`; this card's More has only Stack off), level on the stand, `ssh <host> bash ~/fc-v1/robot/fcctl.sh imu-level check` (needs the stack running; expect < 2°; else `imu-level` re-levels), then Ready |
-| 6 | Play modes strip: **Pupper vs Pupper** (or Goalie / Offense / Human vs Pupper), **W**, **W**, then Start. K, P and the tiles need every playing robot READY | Every phase runs; calibration holds | Kickoff waiting (misread ball, or a halted / hidden robot within ~0.45 m of the other's spot): **P** starts now; note the stuck phase |
-| 7 | **After a fall** the match pauses (BLUE DOWN, every robot stops). Card DOWN: on its belly or feet **G** (Get up; refused on its side: set it on its belly first), then **P**; or P = Resume without BLUE. The app missed a fall: More → **Mark fallen** (or G with nobody down: "Which robot fell?") | Robot READY again, match resumes | R3; Lie down + stack off, Home on the stand |
-| 8 | Between slots: More → **Lie down** (stays homed; Ready stands it again). End: More → **Lie down + stack off** (card OFF: Home on the stand next time) | Lies down | STILL STANDING: R3 |
+| 4 | **Battery** on each card (always shown with its age; click it to read now, idle only) | ≥ 25 % (below: the line is red and the Ready question says swap) | Swap; re-home on the stand |
+| 5 | Each card at the bottom says what to do; press its big button. Unknown: **Check**. PUT … ON THE STAND, THEN HOME: both on stands, **Home all** (game column; one question). MOVE … TO THE FLOOR, THEN READY: both on the floor, **Ready all** | BLUE / RED IS READY (needs link acks); card: auth ok, loss ≤ 2 %, RTT p95 ≤ 120 ms | The card names the failed step. READY RAN, NO LINK: Wi-Fi / `udp_host`. Ready `imu` (exit 5) = at-rest tilt > 6°, robot left standing: lie it down keeping the stack (`python -m fc.ctl down <robot> --keep-stack`; the card offers only Stack off), level on the stand, `ssh <host> bash ~/fc-v1/robot/fcctl.sh imu-level check` (needs the stack running; expect < 2°; else `imu-level` re-levels), then Ready |
+| 6 | Place the ball and the robots. **Who plays**: Both (or one robot for the fallback game), match length; **Start** (countdown, then play from where everything is). **Pause / Resume**, **Restart** (asks, 0-0), **End** (asks). Start needs every playing robot READY | Every phase runs; calibration holds | After a goal it waits for the ball at rest (PLACE THE BALL): **Go now** if the camera misses it; note it |
+| 7 | **After a fall** the match pauses (BLUE DOWN, every robot stops) and its card shows the steps: stand it on its belly or feet, **Get up** (refused on its side), then **Resume**; or **Resume without BLUE**. The app missed a fall: **It fell** on its card (pauses, legs off), then the same steps. NO LINK / NO CAMERA pause: fix it (the card says which), then Resume | Robot READY again, match resumes | R3; Stack off, Home on the stand |
+| 8 | Between slots: **Lie down** on the card (stays homed; Ready stands it again). End: **Stack off** (card OFF: Home on the stand next time) | Lies down | STILL STANDING: R3 |
 
 **Red, still to do** (once; R3 first, before two-robot play: [DEMO](DEMO.md#open-threads-to-dec-3) tests 0 and 11): pair its own DualSense on red (`bash ~/pupperv3-monorepo/robot/utils/pair_ps5_controller.sh`,
 hold PS+Create; R3 must drop red, not blue); `ctl robotcal red` on the live camera; step fwd 0.8 facing east and west
 (`ctl test step robot=red vx=0.8 --wait`): same-sign `heading_bias_deg` both ways → add the mean to
 `eye_yaw_offset_deg` in `fc/config/robots/red.json`, repeat until < 5°.
+
+## Untested on the floor (built Dec 2 night): check on first use
+
+Everything here passed tests or the sim only. **The owner only operates and says what they saw; agents do the rest**:
+after each floor run (or when the owner reports a problem) an agent reads the newest run folder, matches it against these
+rows, tells the owner in one line per row what passed and what to do next, deletes the rows that passed on the floor,
+updates STATUS, and finds and fixes the cause of a failure (or rolls back, below) before the next run. The owner never
+greps logs, edits files or types git. **Where to look when something fails** (agents): the card's last-error line; the
+Terminal running `fc/run.sh`; the run folder `fc/runs/<UTC>-<test>/` (`events.jsonl`: `ev` lines are what the app said,
+`m` the match phase / score / clock, `c.<robot>` the command sent `[vx, vy, wz, tag]`, `d.<robot>` the brain's role and
+phase; `overhead.mp4` the video); on the robot `~/fc-v1/logs/` (`ready.log`, `bridge.log`, `estop-*.json`) and
+`python -m fc.ctl status`. **Rollback**: the screen before these changes is commit `2dff678`
+(`git checkout 2dff678 -- final_project/fc/ui final_project/fc/app.py`, restart the app); the brain before the fence
+fixes is `brain.py` at `8e47eaf` (presets and app limits changed with it). An agent rolls back only when the owner says
+so, then restarts nothing: it tells the owner to restart the app.
+
+| # | Change | Check (when) | Pass | If it fails, look at |
+|---|---|---|---|---|
+| U1 | **Start-up finds the robots by itself** (`fc/run.sh camera`, no `--venue`) | Step 3 | Banner names both robots with an address | Terminal: `robot address lookup failed; starting with config/robots.json addresses` → `fc/run.sh net status`; ssh "host key changed" = a different robot at that address (never accept blindly) |
+| U2 | **The one screen** (`/`): game column, robot strip, Camera card, no menus | Steps 3-8 | Every step from a visible button; nothing clipped on the projector | Screen blank / stale: the page's "App not reachable" banner = the app died (Terminal). A button greyed: hover it, its reason is the server's. Rollback above |
+| U3 | **Battery** always on the card (% and age) | Step 4 | Real % within a minute of start; click reads now | "not read yet" for > 2 min: `python -m fc.ctl op robot.battery robot=blue`; the app reads it every 90 s only while idle |
+| U4 | **Ready retries the stand** (3 tries, ~10 s each lookup) | Step 5 | READY; or "nothing moved, press Ready again" | `ready.log` on the robot (ROS discovery); card error names the step |
+| U5 | **E-STOP before the bridge runs** (over ssh, seconds) | DEMO test 14, robot on the stand | Ready cancelled, never stands; card says legs off / stack stopped | `ev` lines `E-STOP <robot>: ... sending fcctl estop over ssh` then `sent over ssh` or `NOT CONFIRMED` → press again, then lift and tilt it; robot `estop-*.json` |
+| U6 | **Match controls**: Start, Pause / Resume, Restart (asks), End (asks); K / Start / tests / presets refused mid-match; Reset refused while paused | Step 6 | Each does what it says; score never wiped without the question | `m` lines (phase); `ev` lines name every action and refusal |
+| U7 | **Link loss pauses the match** (`<ROBOT> NO LINK`) | Only if it happens | Match paused, score kept; Resume (or Resume without it) after the link is back | `ev` `NO LINK to <robot>`; card link / RTT; Wi-Fi (`fc/run.sh net status`, AWDL guard: notes/mac-setup.md) |
+| U8 | **Camera loss pauses the match** (`NO CAMERA: no robot seen`, after 3 s with no playing robot seen) | Only if it happens; one-robot game: your body hiding its tag 3 s does it too | Paused; Resume once the Camera card shows fps again | Camera card fps; Terminal for `picture frozen` / `no frame` (the phone gets 15 s to reopen) |
+| U9 | **It fell** (a fall the app missed): pauses, legs off, card shows the Get-up steps | DEMO test 17, on a robot standing still | Card red with 3 steps; Get up; Resume | `ev` `E-STOP <robot> (operator: fell ...)`; Get up refused on its side: set it on its belly |
+| U10 | **A goal during a pause counts**; Resume then waits for the ball at rest | Only if it happens | Score +1; PLACE THE BALL; **Go now** if the camera misses the still ball | `ev` `GOAL`; `m` phase `restart` |
+| U11 | **Fence play** (body footprint, dribble ramp, own-end push, corner latch) | DEMO test 15 | No attacker parked > 3 s at a fence ball; ball moves along the fence; corners left to the referee | `c.<robot>` vx near 0 while `d.<robot>.role` is attack and the ball is by a fence = pinned again: keep the run folder and its time; `corner_hold` flapping = corner latch |
+| U12 | **Body size guess** (`body_half_w` 0.12, `body_half_l` 0.17 m) | DEMO test 16 (ruler) | Measured values in `brain.py` TUNE | Too small: bodies scrape the fence; too big: the robot won't reach a fence ball |
+| U13 | **Turning at a fence is not guarded** (known gap, not a change) | Watch in test 15 | No body corner hits the fence while it turns | Note the time; it is a later fix |
 
 ## Gait mode (optional)
 

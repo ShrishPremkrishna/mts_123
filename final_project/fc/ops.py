@@ -321,7 +321,7 @@ def _play_here(app, a):
 
 @op("match.restart", "Restart", "Start over: a new match at 0-0 from where everything is now (countdown, play).",
     "match", safety="match", when=_when_restart,
-    ask="Restart: this match ends and a new one starts at 0-0.",
+    ask="This match ends and a new one starts at 0-0, from where everything is now.",
     confirm=P("bool", "must be true", required=True, choices=[True]))
 def _restart(app, a):
     return _play(app, "restart")

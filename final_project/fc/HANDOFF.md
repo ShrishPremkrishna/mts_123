@@ -41,9 +41,10 @@ Read this first, then [AGENTS.md](../../AGENTS.md) (rules: git, docs, robot safe
 - **Robots (robot):** both staged at the Dec 2 robot code, `sha_check` MATCH (48 files). The laptop app's checkout
   (`~/workspace/cs123`, fc-v1) is current; the app picks it up on its next start.
 - **Off / sim only:** `shot_vx` 0, `gait_mode` auto (trot / gallop untested on the floor).
-- **UI (device-free + dry-run):** robot card states UNKNOWN → OFF (Home, on the stand) → HOMED (Ready, on the floor) →
-  READY; DOWN (Get up / G); ERROR; BUSY. One primary button, More, E-stop. The owner plans a UI pass after Dec 3's
-  robot fixes (DEMO open thread).
+- **UI (device-free + sim, Dec 2 night):** one screen at `/`: STOP ALL / E-STOP ALL, the field, Start / Pause-Resume /
+  Restart / End, a robot strip (state, battery, link, every action visible, It fell → Get-up steps) and a Camera card.
+  Buttons only (Space / Esc are the stops). Match controls hardened: one match at a time, link or camera loss pauses.
+  First floor use: DEMO test 17.
 - **Run summary** per robot (ctl prints it): `vx_rev_per_min`, `vx_rev_useless`, `tilt20_frac`, `tilt_max_deg`.
 
 ## Test next (floor, in this order)
@@ -52,8 +53,12 @@ Read this first, then [AGENTS.md](../../AGENTS.md) (rules: git, docs, robot safe
 2. **E-STOP mid-stand** (DEMO test 14), robot on the stand: Ready, E-STOP during the stand → cancelled, never stands.
 3. **Fence play** (DEMO test 15): Pupper vs Pupper 5 min with fence balls; no attacker parked > 3 s at a fence ball.
 4. **Measure the body** (DEMO test 16) → `brain.py` TUNE `body_half_w` / `body_half_l`.
-5. **Full show** with operator and referee; film one clean 1v1 for the fallback if none yet.
+5. **One screen by buttons** (DEMO test 17), then the **full show** with operator and referee; film one clean 1v1
+   for the fallback if none yet.
 6. Anything fails: keep the run folder, find the cause in its events.jsonl / video, fix it, re-test. No sim sweeps.
+
+Every change not yet run on the floor, how to check it and where to look when it fails (agents work this list after each
+run; the owner only operates): [RUNBOOK "Untested on the floor"](RUNBOOK.md#untested-on-the-floor-built-dec-2-night-check-on-first-use).
 
 Open threads, physical tasks and decisions before Dec 3: **[DEMO.md → Open threads to Dec 3](DEMO.md#open-threads-to-dec-3)**.
 

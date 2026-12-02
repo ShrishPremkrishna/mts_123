@@ -7,44 +7,42 @@
 <link rel="stylesheet" href="/kit/tokens.css">
 <link rel="stylesheet" href="/kit/ui.css">
 <style>
-  /* layout only: every look comes from the kit */
+  /* The operator screen (owner Dec 2): one screen, everything visible, buttons not keys. Top bar: score and the two
+     stops; centre: the pitch and the game controls; bottom: one card per robot and the Camera card. No page scroll:
+     the pitch takes what the bar and the strip leave. Layout only: every look comes from the kit. */
+  :root { --root:clamp(12px, 0.95vw, 20px); }
   html, body { height:100%; overflow:hidden; }
   body { background:radial-gradient(110% 80% at 50% -15%, #16324f 0%, var(--c-bg) 60%) fixed; }
-  #app { display:grid; grid-template-rows:auto 1fr auto; height:100vh; }
-  header { display:grid; grid-template-columns:1fr auto 1fr; align-items:center; padding:var(--s-3) var(--s-5) 0; }
-  .brand { display:flex; align-items:center; gap:var(--s-3); color:inherit; text-decoration:none; }
-  .brand .word { font-size:var(--t-5); }
-  .brand .src { display:flex; align-items:center; gap:var(--s-2); color:var(--c-ink-3); font-weight:600; }
+  #app { display:grid; grid-template-rows:auto minmax(0, 1fr) auto; height:100vh; gap:var(--s-3); padding:var(--s-3) var(--s-4); }
+  header { display:grid; grid-template-columns:1fr auto 1fr; align-items:center; gap:var(--s-4); }
+  .brand { display:flex; align-items:center; gap:var(--s-3); min-width:0; }
+  .brand .word { font-size:var(--t-5); white-space:nowrap; }
+  .brand .src { display:flex; align-items:center; gap:var(--s-2); color:var(--c-ink-3); font-weight:600; white-space:nowrap; }
   .bug { display:flex; filter:drop-shadow(var(--shadow)); }
-  .bug .plate { height:3.8rem; border-radius:0; padding:0 var(--s-5); gap:var(--s-4); }
+  .bug .plate { height:3.6rem; border-radius:0; padding:0 var(--s-5); gap:var(--s-4); }
   .bug .plate:first-child { border-radius:var(--r-panel) 0 0 var(--r-panel); }
   .bug .plate:last-child { border-radius:0 var(--r-panel) var(--r-panel) 0; }
   .bug .team { font-size:var(--t-5); letter-spacing:.08em; }
   .bug .score { font-size:var(--t-7); min-width:1ch; text-align:center; color:#fff; }
   .bug .score[data-pop] { animation:pop var(--d-slow) var(--ease-in); }
   @keyframes pop { 30% { transform:skewX(12deg) scale(1.5); color:var(--c-volt); } }
-  .bug .mid { flex-direction:column; justify-content:center; gap:0; min-width:7.5rem; background:#050d16; }
+  .bug .mid { flex-direction:column; justify-content:center; gap:0; min-width:10rem; background:#050d16; }
   .bug .clock { font-size:var(--t-6); }
-  .bug .phase { display:flex; align-items:center; gap:var(--s-1); font-size:var(--t-1); font-weight:700; color:var(--c-ink-2); }
+  .bug .phase { display:flex; align-items:center; gap:var(--s-1); font-size:var(--t-2); font-weight:700; color:var(--c-ink-2); white-space:nowrap; }
   .bug .phase[data-live]::before { content:""; width:.5em; height:.5em; border-radius:50%; background:var(--c-stop); animation:blink 1.2s infinite; }
+  .bug .phase[data-level="bad"] { color:var(--c-red-soft); } .bug .phase[data-level="warn"] { color:var(--c-volt); }
   .hr { justify-self:end; display:flex; align-items:center; gap:var(--s-4); }
   .rec { display:flex; align-items:center; gap:var(--s-2); font-weight:700; color:var(--c-red-soft); }
+  .bigstop { padding:var(--s-4) var(--s-5); font-size:var(--t-5); }
 
-  main { display:grid; grid-template-columns:19rem minmax(0, 1fr) 19rem; gap:var(--s-4); padding:var(--s-4) var(--s-5); min-height:0; }
-  main[data-solo="blue"] { grid-template-columns:19rem minmax(0, 1fr) 0; } main[data-solo="red"] { grid-template-columns:0 minmax(0, 1fr) 19rem; }
-  .col { min-width:0; overflow:hidden; }
-  .pitch { position:relative; min-height:0; }
+  main { display:grid; grid-template-columns:minmax(0, 1fr) 17.5rem; gap:var(--s-3); min-height:0; }
+  .pitch { position:relative; min-height:0; border-radius:var(--r-panel); overflow:hidden; }
   .pitch > canvas { position:absolute; inset:0; width:100%; height:100%; display:block; }
-  .pitch > .big { position:absolute; inset:0; aspect-ratio:auto; z-index:1; display:none; }
-  .pitch > .big[data-on] { display:block; }
-  .pitch > .big .feedbox { position:absolute; inset:0; aspect-ratio:auto; }
-  .pitch > .big .chips { font-size:var(--t-3); }
-  .tile > .feedbox { margin:calc(-1 * var(--s-4)) calc(-1 * var(--s-4)) 0; border-radius:var(--r-panel) var(--r-panel) 0 0; }
   .banners { position:absolute; top:var(--s-3); left:50%; transform:translateX(-50%); display:flex; flex-direction:column; align-items:center;
     gap:var(--s-2); z-index:var(--z-banner); pointer-events:none; width:max-content; max-width:92%; }
-  .pitch .ticker { position:absolute; left:var(--s-3); bottom:var(--s-3); z-index:var(--z-hud); max-width:70%; }
+  .pitch .ticker { position:absolute; left:var(--s-3); bottom:var(--s-3); z-index:var(--z-hud); max-width:60%; }
   .center { position:absolute; inset:0; display:grid; place-items:center; z-index:var(--z-hud); pointer-events:none; text-align:center; }
-  .center[data-low] { align-items:end; padding-bottom:9%; }
+  .center[data-low] { align-items:end; padding-bottom:8%; }
   .center .title { font-size:var(--t-7); padding:.1em .5em 0; }
   .center .sub { display:inline-block; margin-top:var(--s-3); padding:var(--s-2) var(--s-4); border-radius:var(--r-panel); background:var(--c-glass);
     font-size:var(--t-3); font-weight:600; color:var(--c-ink-2); }
@@ -52,68 +50,64 @@
   @keyframes tick { from { transform:scale(1.35); opacity:.2; } 25% { transform:none; opacity:1; } }
   .goal { font-size:calc(var(--t-8) * 1.6); color:#fff; padding:.08em .4em 0; animation:slam .7s var(--ease-in) both; }
   @keyframes slam { from { transform:skewX(var(--skew)) scale(2.2); opacity:0; } }
-  .final { display:flex; flex-direction:column; align-items:center; gap:var(--s-2); padding:var(--s-5) var(--s-7); background:rgb(8 19 31 / .94);
+  .final, .pausebox { display:flex; flex-direction:column; align-items:center; gap:var(--s-2); padding:var(--s-5) var(--s-7); background:rgb(8 19 31 / .94);
     border-radius:var(--r-panel); box-shadow:var(--shadow), inset 0 0 0 1px var(--c-stroke); }
   .final .ft { font-size:var(--t-5); color:var(--c-ink-2); letter-spacing:.14em; }
   .final .fs { font-size:var(--t-8); } .final .fs b:first-child { color:var(--c-blue-soft); } .final .fs b:last-child { color:var(--c-red-soft); }
-  .final .meta { display:flex; gap:var(--s-5); color:var(--c-ink-2); }
-
-  /* modes strip: the four demo modes, idle only, at the bottom of the pitch */
-  .modes { position:absolute; left:var(--s-3); right:var(--s-3); bottom:var(--s-3); z-index:var(--z-hud); display:none; flex-direction:column; gap:var(--s-2); }
-  .modes[data-on] { display:flex; }
-  .modes .rc { align-self:center; display:flex; align-items:center; gap:var(--s-3); padding:var(--s-1) var(--s-4); border-radius:var(--r-panel);
-    background:var(--c-glass); font-weight:700; color:var(--c-ink-2); }
-  .modes .rc .pip { display:flex; align-items:center; gap:var(--s-1); color:var(--team-soft); }
-  .modes .row { display:grid; grid-template-columns:repeat(4, minmax(0, 1fr)); gap:var(--s-2); }
-  .mode { display:flex; flex-direction:column; gap:var(--s-2); padding:var(--s-3); border-radius:var(--r-panel); background:rgb(8 19 31 / .9);
-    box-shadow:inset 0 .2rem 0 var(--c-volt), inset 0 0 0 1px var(--c-stroke); }
-  .mode[aria-disabled="true"] { opacity:.45; }
-  .mode .mt { font-size:var(--t-4); }
-  .mode .md { color:var(--c-ink-3); font-size:var(--t-1); font-weight:600; min-height:2.4em; }
-  .mode .md[data-level="bad"] { color:var(--c-red-soft); }
-  .mode .seg button { padding:var(--s-1) var(--s-2); }
-  .stepper { display:flex; align-items:center; gap:var(--s-1); }
-  .stepper .btn { padding:var(--s-1) var(--s-3); }
-  .stepper .v { font:700 var(--t-4)/1 var(--f-display); padding-top:.12em; }
-  .mode .go { flex:1; margin-left:var(--s-2); }
-  .mode .stepper .v { min-width:2.6em; text-align:center; }
-  .final .big { font-size:var(--t-8); }
+  .final .meta { display:flex; gap:var(--s-5); color:var(--c-ink-2); font-size:var(--t-3); }
   .final .why { color:var(--c-volt); font-weight:700; }
-  /* paused match: why, the two ways out, and when it ends by itself (floor, Nov 30: a forgotten pause ran 12 min) */
-  .pausebox { pointer-events:auto; display:flex; flex-direction:column; align-items:center; gap:var(--s-3); padding:var(--s-5) var(--s-6);
-    background:rgb(8 19 31 / .94); border-radius:var(--r-panel); box-shadow:var(--shadow), inset 0 .25rem 0 var(--c-volt), inset 0 0 0 1px var(--c-stroke); }
+  .final .x { margin-top:var(--s-2); pointer-events:auto; }
+  /* paused match: why, who is down (their card has the steps), when it ends by itself (a forgotten pause ran 12 min) */
+  .pausebox { box-shadow:var(--shadow), inset 0 .25rem 0 var(--c-volt), inset 0 0 0 1px var(--c-stroke); max-width:80%; }
   .pausebox[data-level="bad"] { box-shadow:var(--shadow), inset 0 .25rem 0 var(--c-stop), inset 0 0 0 1px var(--c-stroke); }
-  .pausebox .why { font:700 var(--t-4)/1.1 var(--f-display); letter-spacing:.06em; color:var(--c-ink-2); }
+  .pausebox .why { font:700 var(--t-5)/1.1 var(--f-display); letter-spacing:.05em; color:var(--c-ink); }
   .pausebox[data-level="bad"] .why { color:var(--c-red-soft); }
-  .pausebox .choices { display:grid; grid-auto-flow:column; grid-auto-columns:1fr; gap:var(--s-3); }
-  .pausebox .choice { flex-direction:column; align-items:flex-start; gap:var(--s-2); padding:var(--s-3) var(--s-5); min-width:15rem; text-align:left; }
-  .pausebox .choice .ct { font-size:var(--t-5); }
-  .pausebox .choice .cd { font-weight:600; }
+  .pausebox .next { font-size:var(--t-3); font-weight:700; color:var(--c-ink-2); }
   .pausebox .auto { color:var(--c-ink-3); font-weight:600; }
   .pausebox .auto b { color:var(--c-volt); }
-  .final .x { margin-top:var(--s-2); pointer-events:auto; }
-  .modes .rc .prompt { padding:var(--s-1) var(--s-3); }
-  /* Edit goals on this screen: the FIELD CAM goal controls float over the picture while editing */
-  .gedit { position:absolute; top:var(--s-3); right:var(--s-3); z-index:var(--z-banner); width:min(24rem, 60%); display:none; }
+  /* Edit goals: the goal buttons float over the picture while editing */
+  .gedit { position:absolute; top:var(--s-3); right:var(--s-3); z-index:var(--z-banner); width:min(26rem, 70%); display:none; }
   .gedit[data-on] { display:block; }
 
-  footer.bar { display:flex; align-items:center; gap:var(--s-2); padding:var(--s-2) var(--s-5) var(--s-3); }
-  .bar .sep { width:1px; align-self:stretch; margin:var(--s-1) var(--s-2); background:var(--c-stroke); }
-  .bar .grow { flex:1; }
+  /* game controls: one column of big buttons, each with its one-line state */
+  .ctrl { display:flex; flex-direction:column; gap:var(--s-2); min-height:0; overflow-y:auto; overscroll-behavior:contain; }
+  .gbtn { flex:none; display:flex; flex-direction:column; align-items:flex-start; gap:var(--s-1); padding:var(--s-3) var(--s-4) var(--s-2); border-radius:var(--r-panel);
+    text-align:left; background:var(--c-raise); box-shadow:inset 0 0 0 1px var(--c-stroke-2); transition:background var(--d-fast); }
+  .gbtn:hover { box-shadow:inset 0 0 0 1px var(--c-ink-2); }
+  .gbtn:active { transform:translateY(.1em); }
+  .gbtn b { font:700 var(--t-5)/1 var(--f-display); letter-spacing:.06em; padding-top:.12em; display:flex; align-items:center; gap:var(--s-2); width:100%; }
+  .gbtn b em { margin-left:auto; font:700 var(--t-1)/1 var(--f-text); font-style:normal; letter-spacing:.02em; padding:.3em .5em; border-radius:var(--r-key); background:rgb(0 0 0 / .35); }
+  .gbtn b em[data-level="ok"] { color:var(--c-ok); } .gbtn b em[data-level="bad"] { color:#fff; background:var(--c-stop); }
+  .gbtn small { font-size:var(--t-1); font-weight:600; color:var(--c-ink-2); line-height:1.25; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+  .gbtn[data-tone="go"] { background:var(--c-ok); color:#04140b; box-shadow:none; } .gbtn[data-tone="go"] small { color:#0b3a20; }
+  .gbtn[data-tone="hold"] { background:var(--c-volt); color:var(--c-bg); box-shadow:none; } .gbtn[data-tone="hold"] small { color:#4a3a00; }
+  .gbtn[data-tone="stop"] { color:var(--c-red-soft); box-shadow:inset 0 0 0 1px var(--c-red-deep); background:transparent; }
+  .gbtn[aria-disabled="true"] { opacity:.42; cursor:default; transform:none; }
+  .gbtn[aria-disabled="true"] small { color:var(--c-ink-2); }
+  .opt { flex:none; display:grid; gap:var(--s-1); padding:var(--s-1) 0 0; }
+  .opt > span { font-size:var(--t-1); font-weight:700; color:var(--c-ink-3); letter-spacing:.06em; text-transform:uppercase; }
+  .opt .seg button { padding:var(--s-2) var(--s-1); font-size:var(--t-2); }
+  .opt .seg button[aria-pressed="true"]:not([data-team]) { background:var(--c-ink); color:var(--c-bg); }
+  .stepper { display:flex; align-items:center; gap:var(--s-2); }
+  .stepper .btn { padding:var(--s-2) var(--s-4); font-size:var(--t-3); }
+  .stepper .v { flex:1; text-align:center; font:700 var(--t-5)/1 var(--f-display); padding-top:.12em; }
+  .ctrl .setup { display:flex; gap:var(--s-2); }
+  .ctrl .setup .btn { flex:1; }
+  .brand .mini { padding:var(--s-1) var(--s-2); font-size:var(--t-1); color:var(--c-ink-2); }
 
-  .drawer-in { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:var(--s-5); padding:var(--s-5) var(--s-5) var(--s-6); }
-  .drawer-head { display:flex; align-items:center; gap:var(--s-3); grid-column:1 / -1; }
-  .drawer-head .display { font-size:var(--t-5); }
-  .drawer-head .grow { flex:1; }
-  .drawer-in > .acts.all { grid-column:1 / -1; margin:0; }
-  .drawer .card-head .display { font-size:var(--t-6); }
+  /* robot strip: a card per robot + the Camera card, side by side */
+  .strip { display:grid; grid-template-columns:repeat(var(--n, 2), minmax(0, 1fr)) minmax(0, 1.7fr); gap:var(--s-3); align-items:stretch; }
+  .switching { position:fixed; inset:0; z-index:var(--z-dialog); display:none; place-items:center; background:rgb(5 9 14 / .9); }
+  .switching[data-on] { display:grid; }
+  .switching .plate { font-size:var(--t-7); padding:.15em .6em 0; }
+  .toast { bottom:calc(var(--strip-h, 14rem) + var(--s-6)); font-size:var(--t-3); }
 </style>
 </head>
 <body>
 <script>
 // STOP ALL (Space) and E-STOP ALL (Esc, every robot): keys and the two big buttons, inline and first, so they work
 // even if /api/ops or a kit module fails to load. Fixed legacy endpoints (/action stop, /action estop with no robot
-// = all); kit.js bindKeys only adds the feedback toast (FC_SAFETY_KEYS.done). Same block in home.html and play.html.
+// = all); kit.js bindKeys only adds the feedback toast (FC_SAFETY_KEYS.done).
 "use strict";
 (function () {
   const keys = (window.FC_SAFETY_KEYS = { done: null });
@@ -152,230 +146,114 @@
 </script>
 <div id="app">
   <header>
-    <a class="brand" href="/" title="Home"><span class="word display">PUPPER FC</span><span class="src" id="src"></span></a>
+    <div class="brand"><span class="word display">PUPPER FC</span><span class="src" id="src"></span></div>
     <div class="bug" id="bug"></div>
     <div class="hr"><div class="rec" id="rec"></div>
       <div class="stopall"><button type="button" class="bigstop" data-safety="stop" title="Zero speed to every robot now; legs stay on (a match pauses, score kept)">STOP ALL <span class="key">Space</span></button><button type="button" class="bigstop" data-safety="estop" title="Legs off on every robot (damped drop), latched until Get up (a match pauses)">E-STOP ALL <span class="key">Esc</span></button></div></div>
   </header>
-  <main id="stage">
-    <div class="col" id="col-blue"></div>
+  <main>
     <section class="pitch" id="pitch">
       <canvas id="cv"></canvas>
-      <div class="big" id="big"></div>
       <div class="center" id="center"></div>
       <div class="banners" id="banners"></div>
       <div class="ticker" id="ticker"></div>
-      <div class="modes" id="modes"></div>
       <div class="gedit" id="gedit"></div>
     </section>
-    <div class="col" id="col-red"></div>
+    <aside class="ctrl" id="ctrl" aria-label="Game"></aside>
   </main>
-  <footer class="bar" id="bar"></footer>
+  <section class="strip" id="strip" aria-label="Robots"></section>
 </div>
-<aside class="drawer" id="drawer" aria-label="Robots"></aside>
+<div class="switching" id="switching"><div class="plate display"><span id="switchingT"></span></div></div>
 <div class="offline" id="offline"><b>App not reachable</b><span>Robots stop by themselves within 0.25 s. Restart fc/run.sh.</span></div>
 <script type="module">
-import { h, patch, pulse, keyOf, icon, NAME, cap, clock, ask, createStore, createOps, createToast } from "/kit/kit.js";
+import { h, patch, pulse, keyOf, NAME, cap, clock, createStore, createOps, createToast, press, pressOf, setRepaint } from "/kit/kit.js";
 import { createPitch, fieldKeys, fieldUi, FIELD_SHIFT } from "/kit/pitch.js";
-import { robotCard, setupAllBar, getUpOp, battery, goalsRow } from "/kit/robots.js";
-import { createRobotFeed, hasFeed } from "/kit/feeds.js";
+import { robotCard, cameraCard, setupAllBar, goalsRow } from "/kit/robots.js";
 const $ = (id) => document.getElementById(id);
 const store = createStore(), toast = createToast();
 const ops = await createOps(store, toast);
 const teamOf = (s, rid) => (s.robots.find((r) => r.id === rid) || {}).team;
 const RESULT = { full_time: "full time", ended: "ended", stopped: "stopped", estop: "e-stopped", estopped: "e-stopped" };
-const PHASE = { kickoff: "kickoff", countdown: "get ready", play: "live", goal: "goal", celebrate: "goal!", restart: "ball reset", paused: "paused", full_time: "full time" };
-const ROLE = { attack: "ATTACK", defend: "DEFEND", goto: "KICKOFF" };
+const PHASE = { kickoff: "kickoff", countdown: "get ready", play: "LIVE", goal: "GOAL", celebrate: "GOAL!", restart: "place the ball", paused: "PAUSED", full_time: "full time" };
 
 // ---- view state (this screen only) ----
-// field: what the big view shows of the field ("camera" picture or drawn "map"); big: a robot id whose camera fills it
-let field = "camera", big = null, hideCard = false, lastGoal = 0;
-const pitch = createPitch($("cv"), { state: store.get, view: () => field });
-const camKey = (k) => (s) => { const r = s.robots[k - 1]; if (r && hasFeed(s, r)) big = big === r.id ? null : r.id; };
-const camAvail = (k) => (s) => { const r = s && s.robots[k - 1];
-  return !r ? { reason: "no robot", label: `Cam ${k}` } : hasFeed(s, r) ? { label: `${r.id.toUpperCase()} cam`, state: big === r.id ? "on" : null } : { reason: "no camera on this robot", label: `${r.id.toUpperCase()} cam` }; };
-ops.local({ name: "view.toggle", label: "Map", key: "C",
-            run: (s) => { if (big) big = null; else if (s.source === "camera") field = field === "camera" ? "map" : "camera"; },
-            avail: (s) => big ? { label: "Back to field" } : s && s.source === "camera" ? { label: field === "camera" ? "Map" : "Field cam" } : { reason: "no field camera in sim", label: "Map" } })
-   .local({ name: "cam.1", label: "Cam 1", key: "1", run: camKey(1), avail: camAvail(1) })
-   .local({ name: "cam.2", label: "Cam 2", key: "2", run: camKey(2), avail: camAvail(2) })
-   .local({ name: "drawer.toggle", label: "Robots", key: "Tab", run: () => $("drawer").toggleAttribute("data-open") })
-   .local({ name: "card.hide", label: "Hide card", key: "H", run: () => { hideCard = true; } })
-   .local(getUpOp(ops));    // G: Get up the robot that is down; nobody down: "Which robot fell?" (Mark fallen)
-fieldKeys(ops);   // F field lines, L Edit goals (arrows, +/-, X, Enter while editing)
+let hideCard = false, lastGoal = 0, switching = null;
+const pitch = createPitch($("cv"), { state: store.get, view: () => "camera" });
+ops.local({ name: "card.hide", label: "Hide", run: () => { hideCard = true; render(); } });
+fieldKeys(ops);   // the field lines and Edit goals (their buttons: Camera card; while editing, on the picture)
+// keys: Space / Esc (inline above) are the only advertised ones; no match key (buttons only, owner Dec 2)
+ops.bindKeys({ shift: FIELD_SHIFT, skipGroups: ["match"], opts: { stop: { done: "Stopped" }, estop: { done: "E-stop sent", level: "bad" } } });
 
-// ---- modes strip: Goalie, Offense, Human vs Pupper, Pupper vs Pupper (op mode.start). Durations per mode are
-// remembered in this browser only.
-const MODES = [
-  { id: "goalie", title: "GOALIE", solo: true, what: "Defends its goal: shoot at it", steps: [30, 60, 90, 120, 180, 300], def: 120 },
-  { id: "offense", title: "OFFENSE", solo: true, what: "Dribbles to goal; after a goal, put the ball back", steps: [60, 120, 180, 300, 600], def: 180 },
-  { id: "human", title: "HUMAN vs PUPPER", solo: true, what: "A match: you play the other side", steps: [60, 90, 120, 180, 300], def: 90 },
-  { id: "pvp", title: "PUPPER vs PUPPER", solo: false, what: "A match: both robots", steps: [60, 90, 120, 180, 300], def: 90 },
-];
-const SHOW = { goalie: "Goalie", offense: "Offense", human: "Human vs Pupper", pvp: "Pupper vs Pupper" };
-const pick = (() => { try { return JSON.parse(localStorage.getItem("fc.modes") || "{}"); } catch { return {}; } })();
-const savePick = () => { try { localStorage.setItem("fc.modes", JSON.stringify(pick)); } catch { /* private window: not kept */ } };
-const durOf = (m) => (pick[m.id] && m.steps.includes(pick[m.id].s)) ? pick[m.id].s : m.def;
-const robotOf = (m, s) => { const p = pick[m.id] && pick[m.id].r; return s.active.includes(p) ? p : s.active[0]; };
-function stepDur(m, d) { const i = m.steps.indexOf(durOf(m)); pick[m.id] = { ...(pick[m.id] || {}), s: m.steps[Math.max(0, Math.min(m.steps.length - 1, i + d))] }; savePick(); render(); }
-function setRobot(m, rid) { pick[m.id] = { ...(pick[m.id] || {}), r: rid }; savePick(); render(); }
-function busyLabel(s) {
-  if (s.play.flow) return SHOW[(s.test || {}).show] || "The match";
-  if (s.test) return SHOW[s.test.show] || cap(String(s.test.name).replace("_", " "));
-  return null;
+// ---- top bar: score, clock, the phase in words ----
+const pauseLeft = (f) => f.pause_held ? f.pause_end_left : f.pause_end_left - (performance.now() - store.at()) / 1000;
+function phaseWords(s) {
+  const f = s.play.flow, lm = !f ? s.play.last_match : null;
+  if (f) {
+    if (f.phase === "paused") return { text: f.pause_end_left != null ? `PAUSED · ends ${clock(pauseLeft(f))}` : "PAUSED", level: "warn" };
+    return { text: PHASE[f.phase] || f.phase, live: f.phase === "play", level: f.phase === "goal" || f.phase === "celebrate" ? "warn" : null };
+  }
+  if (s.test) return { text: `${cap(String(s.test.show || s.test.name).replace("_", " "))} running`, live: true };
+  if (lm && !hideCard) return { text: `FINAL · ${RESULT[lm.result] || lm.result.replace("_", " ")}` };
+  return { text: "ready to start" };
 }
-// why a mode cannot start: a selected real robot not standing + linked (server play_state robots[id].not_ready)
-const blockOf = (m, s) => (m.solo ? [robotOf(m, s)] : s.active).map((rid) => (s.play.robots[rid] || {}).not_ready).find(Boolean) || null;
-async function startMode(m) {
-  const s = store.get(); if (!s) return;
-  const block = blockOf(m, s);
-  if (block) { toast(block, "bad"); return; }
-  const busy = busyLabel(s);
-  if (busy && !await ask({ title: `End ${busy}?`, lines: [`${busy} is ${s.play.flow && s.play.flow.phase === "paused" ? "paused" : "running"}.`,
-        `Starting ${m.title} ends it now${s.play.flow ? " (its score so far becomes the final score)" : ""}.`], yes: `End it, start ${m.title}` })) return;
-  hideCard = false;
-  await ops.run("mode.start", { mode: m.id, robot: m.solo ? robotOf(m, s) : undefined, seconds: durOf(m), replace: !!busy });
-}
-function renderModes(s) {
-  const f = s.play.flow, on = (s.mode === "idle" && !f && !s.play.warmup) || (!!f && f.phase === "paused");   // paused: pick the next mode (asks)
-  const el = $("modes"); el.toggleAttribute("data-on", on);
-  if (!on) { patch(el, "off", () => []); return; }
-  const want = s.play.playing, ready = s.active.filter((rid) => (s.play.robots[rid] || {}).ready);
-  const nodes = [
-    h("div", { class: "rc" }, ready.length === s.active.length ? "ROBOTS READY" : `READY CHECK ${ready.length}/${s.active.length}`,
-      s.active.map((rid) => h("span", { class: "pip", "data-team": teamOf(s, rid) }, h("i", { class: "light", "data-level": (s.play.robots[rid] || {}).ready ? "ok" : "off" }), NAME(rid))),
-      ready.length < s.active.length ? h("button", { class: "prompt", type: "button", "data-k": "robots", onclick: () => ops.run("drawer.toggle") },
-        "Robots", h("span", { class: "key" }, "Tab")) : null),
-    h("div", { class: "row" }, MODES.map((m) => {
-      const off = !m.solo && s.active.length < 2, rid = robotOf(m, s), block = off ? null : blockOf(m, s);
-      return h("div", { class: "mode", "aria-disabled": String(off) },
-        h("span", { class: "mt display" }, m.title),
-        h("span", { class: "md", "data-level": block ? "bad" : null }, off ? "Needs two robots" : block || m.what),
-        m.solo && s.active.length > 1 ? h("div", { class: "seg" }, s.active.map((q) => h("button", { type: "button", "data-k": q, "data-team": teamOf(s, q),
-          "aria-pressed": String(q === rid), onclick: () => setRobot(m, q) }, NAME(q)))) : null,
-        h("div", { class: "stepper" }, h("button", { class: "btn", type: "button", "data-k": "shorter", title: "shorter", onclick: () => stepDur(m, -1) }, "−"),
-          h("span", { class: "v num", title: m.id === "goalie" || m.id === "offense" ? "how long it runs" : "match length" }, clock(durOf(m))),
-          h("button", { class: "btn", type: "button", "data-k": "longer", title: "longer", onclick: () => stepDur(m, 1) }, "+"),
-          h("button", { class: "btn go", type: "button", "data-k": "start", "data-tone": "go", "aria-disabled": String(off || !!block), title: block || null,
-            "data-team": m.solo ? teamOf(s, rid) : null, onclick: () => startMode(m) }, "Start")));
-    }))];
-  patch(el, keyOf(nodes), () => nodes);
-}
-function render() { const s = store.get(); if (s) renderModes(s); }
-
-// ---- header ----
 function renderHeader(s) {
-  const f = s.play.flow, lm = !f ? s.play.last_match : null, m = f || lm, sc = m ? m.score : { blue: 0, red: 0 };
+  const f = s.play.flow, lm = !f ? s.play.last_match : null, m = f || (!hideCard && lm), sc = m ? m.score : { blue: 0, red: 0 };
   patch($("bug"), "bug", () => [
     h("div", { class: "plate", "data-team": "blue", "data-fill": "team", id: "pb" }, h("span", { class: "team display" }, "BLUE"), h("span", { class: "score display num", id: "sb" }, "0")),
     h("div", { class: "plate mid" }, h("span", { class: "clock display num", id: "clock" }), h("span", { class: "phase", id: "phase" })),
     h("div", { class: "plate", "data-team": "red", "data-fill": "team-r", id: "pr" }, h("span", { class: "score display num", id: "sr" }, "0"), h("span", { class: "team display" }, "RED"))]);
-  for (const [id, v] of [["sb", sc.blue], ["sr", sc.red]]) { const e = $(id); if (e.textContent !== String(v)) { const first = e.textContent === ""; e.textContent = v; if (!first) pulse(e, "data-pop"); } }
+  for (const [id, v] of [["sb", sc.blue], ["sr", sc.red]]) { const e = $(id); if (e.textContent !== String(v)) { const first = e.textContent === ""; e.textContent = v; if (!first && m) pulse(e, "data-pop"); } }
   for (const [id, t] of [["pb", "blue"], ["pr", "red"]]) $(id).toggleAttribute("data-dim", !s.play.playing.some((r) => teamOf(s, r) === t));
-  const t = s.test, solo = t && !f && SHOW[t.show];
-  const ph = $("phase"); ph.textContent = f ? (f.phase === "paused" && f.pause_end_left != null ? `paused · ends ${clock(pauseLeft(f))}` : PHASE[f.phase] || f.phase) : s.play.warmup ? "warm-up" : solo ? solo.toLowerCase() : lm ? RESULT[lm.result] || lm.result.replace("_", " ") : "ready";
-  ph.toggleAttribute("data-live", (!!f && f.phase === "play") || !!solo);
-  patch($("src"), s.source, () => [h("i", { class: "light", "data-level": s.source === "sim" ? "warn" : "ok" }), s.source === "sim" ? "Sim" : "Live"]);
+  // the other app (Simulation <-> Live: restarts the app, asks; refused mid-match) and the test bench: small, out of the way
+  const other = s.source === "sim" ? "camera" : "sim", sw = avail("app.source");
+  patch($("src"), `${s.source}${s.dry_run_ops}${sw.enabled}`, () => [h("i", { class: "light", "data-level": s.source === "sim" ? "warn" : "ok" }),
+    s.source === "sim" ? "Simulation" : s.dry_run_ops ? "Live · dry run" : "Live",
+    h("button", { class: "btn mini", type: "button", "data-k": "source", "aria-disabled": String(!sw.enabled), title: sw.enabled ? "Restarts the app (asks)" : sw.reason,
+      onclick: () => switchSource(other) }, other === "sim" ? "Switch to Sim" : "Switch to Live"),
+    h("a", { class: "btn mini", href: "/ops", "data-k": "bench", title: "Tests, params, every op" }, "Test bench")]);
   patch($("rec"), String(s.play.recording), () => s.play.recording ? [h("i", { class: "light", "data-level": "bad" }), "REC"] : []);
-  const one = t && !f && t.robot ? teamOf(s, t.robot) : s.play.playing.length === 1 ? teamOf(s, s.play.playing[0]) : null;
-  if (one) $("stage").dataset.solo = one; else delete $("stage").dataset.solo;
+  paintClock();
 }
-function tickClock() {   // every frame, so the clock runs smoothly between polls
+function tickClock() {   // every frame, so the clock and the phase run smoothly between polls (and on every render)
   requestAnimationFrame(tickClock);
-  const s = store.get(), c = $("clock"); if (!s || !c) return;
-  const f = s.play.flow, m = f || (!hideCard && s.play.last_match), run = s.test;
+  paintClock();
+}
+function paintClock() {
+  const s = store.get(), c = $("clock"), ph = $("phase"); if (!s || !c) return;
+  const f = s.play.flow, m = f || (!hideCard && s.play.last_match);
   let left = m ? m.clock_left : s.params.match_s;
   if (f && f.phase === "play") left -= (performance.now() - store.at()) / 1000;
-  else if (!f && run && run.time_left != null) left = run.time_left - (performance.now() - store.at()) / 1000;   // goalie / offense
   const t = clock(left); if (c.textContent !== t) c.textContent = t;
+  const w = phaseWords(s);
+  if (ph.textContent !== w.text) ph.textContent = w.text;
+  ph.toggleAttribute("data-live", !!w.live);
+  if (w.level) ph.dataset.level = w.level; else delete ph.dataset.level;
 }
 requestAnimationFrame(tickClock);
-function drawFeeds() {   // every frame: robot cams in the tiles; the big slot when a robot's camera is up
-  requestAnimationFrame(drawFeeds);
-  const s = store.get(); if (!s) return;
-  const bigEl = $("big"), bt = big && tiles[big];
-  if (bt && bt.bigFeed && bigEl.firstChild !== bt.bigFeed.el) bigEl.replaceChildren(bt.bigFeed.el);
-  bigEl.toggleAttribute("data-on", !!(bt && bt.bigFeed));
-  try {
-    for (const [rid, t] of Object.entries(tiles)) if (t.feed) t.feed.update(s, { field: big === rid ? $("cv") : null });
-    if (bt && bt.bigFeed) bt.bigFeed.update(s, { big: true });
-  } catch (e) { console.error("feeds", e); }
-}
-requestAnimationFrame(drawFeeds);
-
-// ---- player tiles: built once per robot, body re-rendered when it changes ----
-const tiles = {};
-function tileBody(s, r) {
-  const pr = s.play.robots[r.id] || {}, w = s.world || { robots: {} }, me = w.robots[r.id], b = w.ball, d = s.debug[r.id] || {};
-  const active = s.active.includes(r.id), playing = active && pr.playing, hl = pr.health || { level: "off", text: "" }, es = s.estop[r.id];
-  const role = es ? "DOWN" : playing && ROLE[pr.role] ? ROLE[pr.role] : !active ? "OFF" : s.play.flow ? (playing ? "IDLE" : "BENCH") : pr.ready ? "READY" : "NOT READY";
-  const seen = me && me.age < 0.5, bseen = b && b.age < 1, bat = (pr.setup || {}).state !== "SIM" && pr.setup ? battery(s, r.id) : null;
-  return [
-    h("div", { class: "tile-head" }, h("span", { class: "tile-name display" }, NAME(r.id)), h("i", { class: "light", "data-level": hl.level, title: hl.text })),
-    h("div", null, h("span", { class: "plate role display", "data-fill": es ? "stop" : role === "ATTACK" ? "team" : "outline" }, h("span", null, role))),
-    h("div", { class: "action" }, es ? ((pr.setup || {}).fail || cap(((pr.setup || {}).say || "").toLowerCase()) || "Legs off: Get up (G)") : playing && s.play.flow ? cap(pr.action || "") : cap(hl.text)),
-    h("div", { class: "stats num" }, active ? [
-      h("div", { class: "stat", "data-level": seen ? null : "warn" }, icon("eye"), seen ? `${Math.round(me.age * 1000)} ms` : "not seen"),
-      h("div", { class: "stat", "data-level": bseen ? null : "warn" }, icon("ball"), bseen && me ? `${Math.hypot(b.x - me.x, b.y - me.y).toFixed(2)} m` : "not seen"),
-      d.target && me && playing ? h("div", { class: "stat" }, icon("target"), `${Math.hypot(d.target[0] - me.x, d.target[1] - me.y).toFixed(2)} m`) : null,
-      typeof d.my_cost === "number" && typeof d.opp_cost === "number" && playing
-        ? h("div", { class: "stat" }, icon("race"), `${Math.max(0, d.my_cost).toFixed(1)} s`, h("small", null, `vs ${Math.max(0, d.opp_cost).toFixed(1)} s`)) : null,
-      bat ? h("div", { class: "stat", "data-level": bat.level, title: bat.text }, icon("batt"), bat.short) : null] : [])];
-}
-function renderTiles(s) {
-  for (const team of ["blue", "red"]) {
-    const col = $("col-" + team), r = s.robots.find((q) => q.team === team);
-    if (!r) { col.replaceChildren(); continue; }
-    let t = tiles[r.id];
-    if (!t) {
-      const k = String(s.robots.indexOf(r) + 1), mk = () => hasFeed(s, r) ? createRobotFeed(r, { key: k, onclick: () => ops.run("cam." + k) }) : null;
-      t = tiles[r.id] = { body: h("div", { class: "tile-body", style: { display: "contents" } }), feed: mk(), bigFeed: mk() };
-      t.el = h("div", { class: "tile", "data-team": r.team }, t.feed && t.feed.el, t.body); col.replaceChildren(t.el);
-    }
-    const pr = s.play.robots[r.id] || {};
-    t.el.toggleAttribute("data-benched", !!s.play.flow && !pr.playing);
-    if (s.estop[r.id]) t.el.dataset.level = "bad"; else delete t.el.dataset.level;
-    const body = tileBody(s, r);
-    if (patch(t.body, keyOf(body), () => body) && t.role && t.role !== pr.role) pulse(t.body.querySelector(".role"), "data-flip");
-    t.role = pr.role;
-  }
-}
 
 // ---- centre: one overlay for the match moment ----
 function renderCenter(s) {
   const f = s.play.flow, c = $("center"); let node = null, low = false;
-  if (f && f.goals.length && f.goals[f.goals.length - 1].n !== lastGoal) { lastGoal = f.goals[f.goals.length - 1].n; pitch.goal(f.goals[f.goals.length - 1].team); }
-  const au = s.play.auto, wu = s.play.warmup;
-  if (wu) {   // show warm-up: one plate, what each robot is doing
-    low = true;
-    node = h("div", null, h("div", { class: "plate title display" }, h("span", null, wu.finishing ? "TO THE KICKOFF SPOTS" : "WARM-UP")),
-      h("div", null, h("div", { class: "sub" }, Object.entries(wu.robots).map(([rid, r]) => `${NAME(rid)}: ${r.words}`).join(" · "))));
-  } else if (au) {   // offense (autoplay): one plate with the tally and what it is doing
-    low = au.phase !== "goal";
-    const nm = s.test && s.test.show === "offense" ? "OFFENSE" : "AUTOPLAY";
-    node = au.phase === "goal" ? h("div", { class: "plate goal display", "data-team": teamOf(s, s.test && s.test.robot) || "blue", "data-fill": "team" }, h("span", null, "GOAL"))
-      : h("div", null, h("div", { class: "plate title display" }, h("span", null, `${nm} · ${au.goals} GOAL${au.goals === 1 ? "" : "S"}`)),
-          h("div", null, h("div", { class: "sub" }, [cap(au.words), au.time_per_goal_s != null ? `${au.time_per_goal_s.toFixed(0)} s per goal` : null,
-            au.interventions ? `${au.interventions} ball returns by hand` : null].filter(Boolean).join(" · "))));
-  } else if (s.test && s.test.name === "goalie") {   // goalie: saves / conceded / shots live
-    const t = s.test, sv = t.saved || 0, cn = t.conceded || 0, sh = t.shots != null ? t.shots : sv + cn;
-    low = true;
-    node = h("div", null, h("div", { class: "plate title display" }, h("span", null, `GOALIE · ${sv} SAVE${sv === 1 ? "" : "S"}`)),
-      h("div", null, h("div", { class: "sub" }, `${NAME(t.robot)} in goal · ${cn} conceded · ${sh} shot${sh === 1 ? "" : "s"}`)));
-  } else if (f) {
+  // the goal ripple: once per goal; a new match starts the count again (its first goal is n 1 again)
+  if (!f || !f.goals.length) lastGoal = 0;
+  else if (f.goals[f.goals.length - 1].n !== lastGoal) { lastGoal = f.goals[f.goals.length - 1].n; pitch.goal(f.goals[f.goals.length - 1].team); }
+  if (f) {
     if (f.phase === "goal" || f.phase === "celebrate") { const g = f.goals[f.goals.length - 1] || {}; node = h("div", { class: "plate goal display", "data-team": g.team || "blue", "data-fill": "team" }, h("span", null, "GOAL")); }
     else if (f.phase === "countdown") node = h("div", { class: "count display num" }, Math.max(1, Math.ceil(f.countdown_left - (performance.now() - store.at()) / 1000)));
     else if (f.phase === "kickoff") { low = true; node = h("div", null, h("div", { class: "plate title display" }, h("span", null, "KICKOFF")), f.waiting.length ? h("div", null, h("div", { class: "sub" }, `Waiting for ${f.waiting.join(", ")}`)) : null); }
-    else if (f.phase === "restart") { low = true; node = h("div", { class: "plate title display" }, h("span", null, "PLACE THE BALL")); }
+    else if (f.phase === "restart") { low = true; node = h("div", null, h("div", { class: "plate title display" }, h("span", null, "PLACE THE BALL")), h("div", null, h("div", { class: "sub" }, "Play goes on when the ball is still (or press Go now)"))); }
     else if (f.phase === "paused") node = pausePanel(s, f);
-  } else if (endCard(s) && !hideCard) {
-    node = endCard(s);
-  } else if (s.play.last_match && !hideCard && (!s.last_summary || s.last_summary.test === "match")) {
+  } else if (s.test) {
+    low = true;
+    node = h("div", null, h("div", { class: "plate title display" }, h("span", null, `${String(s.test.show || s.test.name).replace("_", " ").toUpperCase()} RUNNING`)),
+      h("div", null, h("div", { class: "sub" }, "Started from the test bench: STOP ALL ends it")));
+  } else if (s.play.last_match && !hideCard) {
     const lm = s.play.last_match;
     node = h("div", { class: "final" }, h("div", { class: "ft display" }, lm.result === "full_time" ? "FULL TIME" : "FINAL"),
       h("div", { class: "fs display num" }, h("b", null, lm.score.blue), " – ", h("b", null, lm.score.red)),
       h("div", { class: "meta num" }, h("span", null, `${clock(lm.clock)} played`), h("span", null, `${lm.touches} touches`)),
-      lm.ended_why ? h("div", { class: "why" }, cap(lm.ended_why)) : null, hideBtn());
+      lm.ended_why ? h("div", { class: "why" }, cap(lm.ended_why)) : null,
+      h("button", { class: "btn x", type: "button", "data-k": "hide", onclick: () => ops.run("card.hide") }, "Hide"));
   }
   patch(c, keyOf(node), () => node); c.toggleAttribute("data-low", low);
   const bs = s.play.banners.map((x) => h("div", { class: "banner", "data-level": x.level === "warn" ? "warn" : null }, x.text));
@@ -384,93 +262,115 @@ function renderCenter(s) {
   const items = s.play.ticker.slice(-3).reverse();
   patch($("ticker"), items.map((x) => x.n).join(), () => items.map((x) => h("div", { class: "tick", "data-team": x.team || null, "data-kind": x.kind }, x.text)));
 }
-
-// paused match: why it paused (a robot DOWN pauses it), Get up (G) for each robot that is down, Resume (P: countdown;
-// "Resume without BLUE" while it is still down) or End match (E), and the auto-end countdown (param pause_end_s; the
-// server ends it, this only shows the time; it waits while a Get up runs)
-const pauseLeft = (f) => f.pause_held ? f.pause_end_left : f.pause_end_left - (performance.now() - store.at()) / 1000;
+// paused match: why (a robot DOWN pauses it), who is down (the steps are on its card), the auto-end countdown (param
+// pause_end_s; the server ends it, this only shows the time; it waits while a Get up runs). Resume / End: right.
 function pausePanel(s, f) {
   const down = f.playing.filter((rid) => s.estop[rid]), why = f.pause_why || "Paused", bad = down.length > 0 || why.startsWith("E-STOP");
-  // GET UP only for a robot G would get up (DOWN, or the sim latch): a latched robot whose Get up runs (BUSY) or whose
-  // stack is off (OFF) has its own step on its card
-  const gu = down.filter((rid) => s.source === "sim" || ((s.play.robots[rid] || {}).setup || {}).state === "DOWN");
-  const resume = ops.avail("match.resume");
-  const k = (x) => h("span", { class: "key" }, x);
   return h("div", { class: "pausebox", "data-level": bad ? "bad" : null },
     h("div", { class: "plate title display" }, h("span", null, "PAUSED")),
-    h("div", { class: "why" }, why),
-    h("div", { class: "choices" },
-      gu.length ? h("button", { class: "btn choice", type: "button", "data-k": "getup", "data-tone": "go", onclick: () => ops.run("robot.getup_next") },
-        h("span", { class: "ct display" }, `GET UP ${NAME(gu[0])}`),
-        h("span", { class: "cd" }, ["On its belly or feet, then ", k("G")])) : null,
-      h("button", { class: "btn choice", type: "button", "data-k": "resume", "data-tone": resume.label ? null : "go", onclick: () => ops.run("match.resume") },
-        h("span", { class: "ct display" }, "RESUME"),
-        h("span", { class: "cd" }, [resume.label ? `${resume.label}: ` : "Robots up: ", k("P")])),
-      h("button", { class: "btn choice", type: "button", "data-k": "end", "data-tone": "stop", onclick: () => ops.run("match.end") },
-        h("span", { class: "ct display" }, "END MATCH"),
-        h("span", { class: "cd" }, [`Final ${f.score.blue}–${f.score.red}, summary + video saved `, k("E")]))),
+    h("div", { class: "why" }, why.replace(" (P)", "")),
+    h("div", { class: "next" }, down.length ? `${down.map(NAME).join(" + ")} down: Get up on ${down.length > 1 ? "their cards" : "its card"} below, then Resume`
+      : "Resume or End: right"),
     f.pause_end_left == null ? null : h("div", { class: "auto num" }, f.pause_held
       ? ["A robot is getting up: auto-end waits (", h("b", null, clock(f.pause_end_left)), " after it)"]
       : ["No resume: the match ends by itself in ", h("b", null, clock(pauseLeft(f)))]));
 }
 
-// end card of the last Goalie / Offense run (a match has its own final card)
-function endCard(s) {
-  const x = s.last_summary;
-  if (!x || !["goalie", "autoplay"].includes(x.test) || s.mode !== "idle") return null;
-  const how = { done: "TIME", stopped: "STOPPED", estop: "E-STOPPED", replaced: "ENDED" }[x.result] || String(x.result).toUpperCase();
-  const played = x.time_s != null ? `${clock(x.time_s)} played` : null;
-  if (x.test === "goalie") {
-    const sv = x.saved || 0, cn = x.conceded || 0, sh = x.shots != null ? x.shots : sv + cn;
-    return h("div", { class: "final" }, h("div", { class: "ft display" }, `GOALIE ${NAME(x.robot)} · ${how}`),
-      h("div", { class: "big display num" }, `${sv} SAVE${sv === 1 ? "" : "S"}`),
-      h("div", { class: "meta num" }, h("span", null, `${cn} conceded`), h("span", null, `${sh} shot${sh === 1 ? "" : "s"}`),
-        sh ? h("span", null, `${Math.round(100 * sv / sh)}% saved`) : null, played ? h("span", null, played) : null), hideBtn());
+// ---- game controls: Start, Pause / Resume, Restart, End; who plays; match length ----
+const LENGTHS = [60, 90, 120, 150, 180, 240, 300];
+const avail = (name) => ops.get(name) ? ops.avail(name) : { enabled: false, reason: "not in this app yet" };
+// one big button: title, one-line state, pending -> sent / not sent at once (kit.press)
+function gbtn(k, title, line, { tone, enabled, run }) {
+  const p = pressOf(k);
+  return h("button", { class: "gbtn", type: "button", "data-k": k, "data-tone": enabled ? tone || null : null, "aria-disabled": String(!enabled),
+    title: line, onclick: (e) => { e.currentTarget.blur(); if (!enabled) { toast(line, "bad"); return; } press(k, run); } },
+    h("b", null, title, p ? h("em", { "data-level": p.level }, p.text) : null), h("small", null, line));
+}
+const opRun = (name, args = {}, opts = {}) => () => ops.run(name, args, opts);
+function controls(s) {
+  const f = s.play.flow, ph = f && f.phase, out = [];
+  // Start: a new match from where everything is (the operator places the ball; no kickoff walk): countdown, play
+  const st = avail("match.play_here");
+  out.push(gbtn("start", "START", f ? "A match is on: Restart or End it" : st.enabled ? "Countdown, then play from where robots and ball are" : st.reason,
+    { tone: "go", enabled: st.enabled && !f, run: opRun("match.play_here") }));
+  // Pause / Resume: one toggle. Waiting for the ball after a goal: Go now (the ball is never seen still)
+  if (ph === "paused") {
+    const r = avail("match.resume");
+    out.push(gbtn("pause", r.label ? r.label.toUpperCase() : "RESUME", r.enabled ? "Countdown, then play goes on" : r.reason, { tone: "go", enabled: r.enabled, run: opRun("match.resume") }));
+  } else if (ph === "restart" || ph === "kickoff") {
+    const g = avail("match.start_now");
+    out.push(gbtn("pause", "GO NOW", g.enabled ? "Ball placed but play has not gone on? Countdown now" : g.reason, { tone: "hold", enabled: g.enabled, run: opRun("match.start_now") }));
+  } else {
+    const p = avail("match.pause");
+    out.push(gbtn("pause", "PAUSE", p.enabled ? "Everyone holds still, the clock stops" : f ? p.reason : "No match running", { tone: "hold", enabled: p.enabled, run: opRun("match.pause") }));
   }
-  const g = x.goals || 0, nm = x.show === "offense" ? "OFFENSE" : "AUTOPLAY";
-  return h("div", { class: "final" }, h("div", { class: "ft display" }, `${nm} ${NAME(x.robot)} · ${how}`),
-    h("div", { class: "big display num" }, `${g} GOAL${g === 1 ? "" : "S"}`),
-    h("div", { class: "meta num" }, x.time_per_goal_s != null ? h("span", null, `${Math.round(x.time_per_goal_s)} s per goal`) : null,
-      x.own_goals ? h("span", null, `${x.own_goals} own goal${x.own_goals === 1 ? "" : "s"}`) : null,
-      x.interventions ? h("span", null, `${x.interventions} ball returns by hand`) : null, played ? h("span", null, played) : null), hideBtn());
+  const rs = avail("match.restart");
+  out.push(gbtn("restart", "RESTART", rs.enabled ? "New match at 0–0 (asks first)" : `Restart: ${rs.reason}`, { enabled: rs.enabled, run: opRun("match.restart") }));
+  const en = avail("match.end");
+  out.push(gbtn("end", "END", en.enabled ? "Final score now, summary and video saved (asks)" : "No match running", { tone: "stop", enabled: en.enabled, run: opRun("match.end") }));
+  // who plays (the one-robot game: the human plays the other side): between matches only
+  const vs = s.play.variants || [], free = !f;
+  if (vs.length > 1) out.push(h("div", { class: "opt" }, h("span", null, free ? "Who plays" : "Who plays (between matches)"),
+    h("div", { class: "seg", "aria-disabled": String(!free) }, vs.map((v) => {
+      const on = v.join() === s.play.playing.join(), label = v.length > 1 ? "Both" : `${NAME(v[0])} only`;
+      return h("button", { type: "button", "data-k": `players-${v.join("-")}`, "data-team": v.length === 1 ? teamOf(s, v[0]) : null, "aria-pressed": String(on),
+        onclick: () => { if (!on) press("players", opRun("match.players", { robots: v }, { done: v.length > 1 ? "Both robots play" : `${NAME(v[0])} plays alone` })); } }, label);
+    }))));
+  // match length (param match_s): between matches
+  const len = s.params.match_s, i = LENGTHS.indexOf(len);
+  const setLen = (d) => { const j = i < 0 ? LENGTHS.findIndex((x) => x >= len) : Math.max(0, Math.min(LENGTHS.length - 1, i + d));
+    const v = LENGTHS[Math.max(0, j)]; if (v !== len) ops.run("params.set", { values: { match_s: v } }); };
+  out.push(h("div", { class: "opt" }, h("span", null, free ? "Match length" : "Match length (between matches)"),
+    h("div", { class: "stepper" },
+      h("button", { class: "btn", type: "button", "data-k": "shorter", "aria-disabled": String(!free), onclick: () => setLen(-1) }, "−"),
+      h("span", { class: "v num" }, clock(len)),
+      h("button", { class: "btn", type: "button", "data-k": "longer", "aria-disabled": String(!free), onclick: () => setLen(1) }, "+"))));
+  // setup shortcut: Home all / Ready all, only while some robot is at that step
+  const bar = free ? setupAllBar(s, ops) : null;
+  if (bar && [...bar.childNodes].some((b) => b.getAttribute("aria-disabled") === "false")) out.push(h("div", { class: "opt" }, h("span", null, "All robots"), h("div", { class: "setup" }, [...bar.childNodes])));
+  return out;
 }
-const hideBtn = () => h("button", { class: "prompt x", type: "button", "data-k": "hide", onclick: () => ops.run("card.hide") }, "Hide", h("span", { class: "key" }, "H"));
-
-// ---- control bar: a button per action (its key small on it), built once from the registry, refreshed every poll.
-// STOP ALL / E-STOP ALL are the big pair top right; the match controls here; view switches under More.
-const touchN = h("span", { class: "count num" }, "0");
-const large = (el) => { el.dataset.size = "big"; return el; };
-const main = [large(ops.prompt("W")), large(ops.prompt("K")), large(ops.prompt("P")), ops.prompt("E"), ops.prompt("G"), h("i", { class: "sep" }),
-  ops.prompt("R"), ops.prompt("T", touchN), ops.prompt("T", null, { args: { delta: -1 }, label: "−1", cap: "⇧T" }), h("i", { class: "grow" }), ops.prompt("Tab")];
-const view = [ops.prompt("F"), ops.prompt("L"), ops.prompt("C"), ops.prompt("1"), ops.prompt("2")];
-const prompts = [...main, ...view];
-$("bar").replaceChildren(...main, h("details", { class: "morepop" }, h("summary", { class: "prompt" }, "More"), h("div", { class: "pop" }, view)));
-// A (autoplay with the robot carrying the ball back) and V (cycle players) live in the modes strip now
-ops.bindKeys({ shift: { "match.touch": { delta: -1 }, ...FIELD_SHIFT }, opts: { stop: { done: "Stopped" }, estop: { done: "E-stop sent", level: "bad" } } });
-
-// ---- robots drawer: the operator's menu (cards shared with the home screen) ----
-function renderDrawer(s) {
-  const cards = [setupAllBar(s, ops), ...s.robots.map((r) => robotCard(s, r, ops, { jobs: true }))];
-  patch($("drawer"), keyOf(cards), () => h("div", { class: "drawer-in" },
-    h("div", { class: "drawer-head" }, h("span", { class: "display" }, "ROBOTS"), h("i", { class: "grow" }), h("a", { class: "btn", href: "/ops", "data-k": "bench" }, "Test bench"),
-      h("button", { class: "btn", type: "button", "data-k": "close", onclick: () => ops.run("drawer.toggle") }, "Close", h("span", { class: "key" }, "Tab"))),
-    cards));
+async function switchSource(source) {
+  const s = store.get(); if (!s) return;
+  const p = s.preset || {}, lost = (p.modified || []).length, name = source === "sim" ? "SIMULATION" : "LIVE";
+  const q = `Restarts the app as ${name}: link, camera and robots stop for a few seconds. `
+    + (!p.name ? "No preset loaded: it restarts with base params; live param changes are lost."
+       : `Preset ${p.name} is loaded again. ` + (lost ? `${lost} unsaved live param change(s) are lost.` : "No unsaved live changes."));
+  const r = await ops.run("app.source", { source }, { ask: q, label: `Switch to ${name}` });
+  if (r && r.ok) { switching = source; $("switchingT").textContent = `STARTING ${name}`; $("switching").dataset.on = ""; }
 }
 
-// Edit goals (L / More > Edit goals) on this screen: the FIELD CAM goal buttons float over the picture
+// ---- robot strip: a card per robot, then the Camera card ----
+function renderStrip(s) {
+  const cards = [...s.robots.map((r) => robotCard(s, r, ops)), cameraCard(s, ops)];
+  $("strip").style.setProperty("--n", s.robots.length);
+  patch($("strip"), keyOf(cards), () => cards);
+}
+// Edit goals: the goal buttons float over the picture
 function renderGoalEdit(s) {
   const el = $("gedit"), node = fieldUi.editing ? h("div", { class: "card" }, h("div", { class: "card-head" }, h("span", { class: "display" }, "EDIT GOALS")), goalsRow(s, ops)) : null;
   el.toggleAttribute("data-on", !!node);
   patch(el, keyOf(node), () => node);
 }
+// the toast sits above the strip, whatever its height
+new ResizeObserver(([e]) => document.documentElement.style.setProperty("--strip-h", `${e.target.offsetHeight}px`)).observe($("strip"));
 
+function render() {
+  const s = store.get(); if (!s) return;
+  renderHeader(s); renderCenter(s);
+  const c = controls(s); patch($("ctrl"), keyOf(c), () => c);
+  renderStrip(s); renderGoalEdit(s);
+}
+setRepaint(render);
 store.subscribe((s, online) => {
+  if (switching) {                                   // restarting: wait for the other source, then reload
+    if (online && s && s.source === switching) location.reload();
+    return;
+  }
   $("offline").toggleAttribute("data-on", !online);
   if (!s) return;
   if (s.mode !== "idle") hideCard = false;
-  renderHeader(s); renderTiles(s); renderCenter(s); renderModes(s); renderDrawer(s); renderGoalEdit(s);
-  for (const p of prompts) if (p.refresh) p.refresh();
-  const m = s.play.flow || s.play.last_match; touchN.textContent = m ? m.touches : 0;
+  render();
 });
 </script>
 </body>

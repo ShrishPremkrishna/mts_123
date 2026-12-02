@@ -271,20 +271,38 @@ await wait(5);
 assert.deepEqual(sent.map((x) => [x.name, x.confirm, typeof x.seen_t]), [["robot.getup", true, "number"]]);
 s2.estop = {};
 
-// the card: exactly one big primary button when the state has one, none otherwise; E-stop always; More collapsed
+// the card: exactly one big primary button when the state has one, none otherwise; E-stop always; no More menu (owner
+// Dec 2): every other action is a visible button; READY offers It fell; a fall (Get up primary) shows the Get-up steps
 const all = (el, pred, out = []) => { if (el.nodeType === 1 && pred(el)) out.push(el); for (const c of el.childNodes || []) all(c, pred, out); return out; };
 for (const [state, primary] of [["UNKNOWN", "check"], ["OFF", "home"], ["HOMED", "ready"], ["BUSY", null], ["READY", null], ["DOWN", "getup"], ["ERROR", "check"]]) {
   const su = { state, say: state, label: "", primary: primary && { k: primary, op: "robot.status", label: primary, args: {} },
-               more: state === "READY" ? [{ k: "fell", op: "estop", label: "Mark fallen", args: { fell: true } }] : [] };
+               more: state === "READY" ? [{ k: "fell", op: "estop", label: "Mark fallen", args: { fell: true } },
+                                           { k: "down-keep", op: "robot.down", label: "Lie down", args: { keep_stack: true } }] : [] };
   const st = { t: 0, avail: { "robot.status": { enabled: false } }, estop: {}, ops: {}, battery: {},
                play: { flow: null, robots: { blue: { setup: su, health: { level: "ok", text: "" } } } } };
   const el = robotCard(st, { id: "blue", team: "blue", host: "pi" }, ops);
   assert.equal(all(el, (n) => (n.getAttribute("data-k") || "").startsWith("primary-")).length, primary ? 1 : 0, state);
   assert.equal(all(el, (n) => n.getAttribute("data-k") === "estop").length, 1, state);
-  const more = all(el, (n) => n.nodeName === "DETAILS");
-  assert.equal(more.length, su.more.length ? 1 : 0, state);
-  if (more.length) assert.equal(more[0].hasAttribute("open"), false, "More starts collapsed");
+  assert.equal(all(el, (n) => n.nodeName === "DETAILS").length, 0, `${state}: no hidden menu`);
+  assert.equal(all(el, (n) => n.getAttribute("data-k") === "fell").length, state === "READY" ? 1 : 0, `${state}: It fell only while READY`);
+  if (state === "READY") assert.equal(all(el, (n) => n.getAttribute("data-k") === "down-keep").length, 1, "Lie down is a visible button");
+  assert.equal(all(el, (n) => n.getAttribute("class") === "howto").length, state === "DOWN" ? 1 : 0, `${state}: the Get-up steps only for a fall`);
   assert.equal(all(el, (n) => n.getAttribute("data-k") === "battery").length, 1, `${state}: the battery line is always there`);
+}
+
+// It fell (a fall the robot did not report): the match pauses first (everyone holds), then the robot is marked down
+// (estop fell=true: legs off, latched), no question; without a match to pause, only the mark
+for (const pausable of [true, false]) {
+  const fellRuns = [];
+  const fops = { ...ops, store: { get: () => st0 }, get: () => ({ params: {} }), async run(name, args) { fellRuns.push([name, args && args.robot, args && args.fell]); return { ok: true }; } };
+  const st0 = { t: 0, avail: { "match.pause": { enabled: pausable } }, estop: {}, ops: {}, battery: {},
+    play: { flow: pausable ? { phase: "play" } : null, robots: { blue: { playing: true, setup: { state: "READY", say: "BLUE IS READY", primary: null,
+      more: [{ k: "fell", op: "estop", label: "Mark fallen", args: { fell: true } }] }, health: { level: "ok", text: "" } } } } };
+  const card = robotCard(st0, { id: "blue", team: "blue", host: "pi" }, fops);
+  card.find("fell").click();
+  await wait(5);
+  assert.equal(dlg.open, false, "It fell asks nothing");
+  assert.deepEqual(fellRuns, [...(pausable ? [["match.pause", undefined, undefined]] : []), ["estop", "blue", true]]);
 }
 
 // ---- Dec 1: battery always shown (pulse below 50 %, red below 25 % or the swap warning; unknown / old: "–", no pulse),

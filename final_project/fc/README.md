@@ -97,49 +97,40 @@ ways = the mount: add the mean to that robot's `eye_yaw_offset_deg`; opposite si
 The app imports the real `fc.brain` and `fc.sim`; if either fails to import, the app does not start
 (no fallback controller).
 
-## Screens (`/` home, `/play` match, `/ops` test bench)
+## Screens (`/` the operator screen, `/ops` test bench)
 
 One look and one set of building blocks: [ui/kit/](ui/kit/) (`tokens.css` every colour/size/motion value,
 `ui.css` one class per component, `kit.js` DOM helpers + the /state poller + the operations client,
-`pitch.js` overhead renderer, `robots.js` robot/camera cards, `feeds.js` robot cameras). No build step.
+`pitch.js` overhead renderer, `robots.js` robot/camera cards). No build step.
 
-- **Home `/`**: arrow keys + Enter. **Play** shows the live field camera, a card per robot and the FIELD CAM card.
-  Each robot card is one state from `play.robot_state` (the same predicate drives G, Home all / Ready all and the
-  Start check): it says in capitals what to do and offers one primary button, the rest under a collapsed **More**,
-  plus E-stop. **UNKNOWN** → Check (never Home). **OFF** (stack off) → **Home** (PUT BLUE ON THE STAND, THEN HOME:
-  homes the legs, asks "on the stand?"). **HOMED** (stack running, legs off or standing without a link) → **Ready**
-  (MOVE BLUE TO THE FLOOR, THEN READY: stands up and starts the link, asks "on the floor?"; it never homes: the app
-  sends `fcctl ready --no-home`). **READY** = phase ready + bridge acks + no latch (More: Mark fallen, Lie down =
-  `down --keep-stack`, Lie down + stack off, Battery). **DOWN** (fallen, E-stop, legs off, Mark fallen) → **Get up**
-  (BLUE FELL / BLUE STOPPED: SET IT ON ITS BELLY OR FEET, THEN GET UP; no homing; an IMU latch → Re-arm). **ERROR**
-  (fault, or READY RAN, NO LINK) → Check again. **BUSY** while an op runs (its step and elapsed seconds). **Mark
-  fallen** = E-STOP with `fell=true` for a fall the app missed (the bridge drops the legs, so Get up cycles the
-  walker). A press shows its one question at once (Enter = yes); with a phase older than 12 s the `fcctl status`
-  that confirms the step runs while the question is open, and after yes it acts only if the fresh step is one the
-  question covered (else "changed: nothing moved"). A page checks an unknown robot once by itself. **Home all /
-  Ready all** do every robot whose card offers that button, in parallel, after one question. A failed op says
-  which step and why from fcctl's JSON (e.g. `Ready: link didn't start: <bridge error>`). **Battery** = `robot.battery` (`fcctl battery`, the stock `check_batt_voltage.py`;
-  on demand only, the ADC shares I2C-1 with the IMU): `Battery 81 % · 16.3 V · 20 s ago` under the buttons;
-  below 25 % (not on wall power) the line turns red and the Ready question starts with "swap it before playing".
-  Questions are kept only where a wrong press is unsafe or loses something (Home, Ready / Get up, End match,
-  stack off, the mode restart). FIELD CAM: **Fit field** = `eye.recalibrate` (field empty,
-  4 corner tags visible; idle only; a failed fit keeps the old calibration and says so). **Simulation** shows the
-  sim field; **Test bench** opens `/ops`. Choosing the mode that is not running asks, then restarts the app in
-  place with the other `--source` and the loaded preset (refused mid-match; live param edits are lost).
-- **Play `/play`**: field camera with the overlays (C: drawn map), player tiles (robot camera on top when it
-  has one; 1/2 swap it into the big view), the decision ticker, one banner per fact and, while idle (or a match
-  is paused), the **modes strip**: Goalie, Offense, Human vs Pupper, Pupper vs Pupper, each with a robot picker
-  and a duration (remembered per browser) and Start = `mode.start` (off with the reason, and refused server side,
-  while a selected real robot's card is not READY: e.g. "BLUE not ready (homed): Ready on its card", "BLUE down: Get up (G)"). Goalie = test goalie for N s (live plate:
-  saves / conceded / shots). Offense = autoplay `reset=none after_roll=attack` for N min: the robot dribbles to a
-  goal, waits for a person to put the ball back in play, attacks again (alternate goals); it never carries the
-  ball back. The two match modes set `match_s` and kick off. The header clock counts down for all four; each
-  ends on an end card (H hides it). Starting a mode while another runs or a match is paused asks first
-  (`replace=true`); K is refused while a goalie / offense / test run is on (it still ends a warm-up). Keys: **Space stop** and **Esc E-STOP**
-  always (even over a dialog), K kickoff (current players), P play / start now / pause / resume, R back to the
-  kickoff spots, E end match (asks first), T / shift+T referee touch, G Get up the robot that is DOWN (nobody down: "Which robot fell?" = Mark fallen; sim: clear), W warm-up,
-  C field view, 1/2 robot cameras, Tab Robots drawer (the same robot cards, plus match jobs), H hide the end card.
-  Autoplay (ball brought back) and cycling players have no key: `/ops` buttons or `fc.ctl op`.
+**`/`** (`ui/play.html`; `/play` and `/home` serve it too) is the only screen the show needs (owner Dec 2: one screen,
+buttons not keys, no hidden menus). Everything is visible at 1280×800 and up, no scrolling:
+
+- **Top bar**: Live / Simulation (Switch asks, then restarts the app in place; refused mid-match), Test bench (`/ops`),
+  the scoreboard (score, clock, the phase in words), **STOP ALL** (Space) and **E-STOP ALL** (Esc). Those two keys
+  always work, even over a dialog; they are the only keys the screen advertises.
+- **Centre**: the field (camera or sim) with goal, countdown, paused and final overlays and the decision ticker.
+- **Game column**: **Start** (`match.play_here`: countdown, then play from where the robots and ball are; place the
+  ball yourself), **Pause / Resume** (one button), **Restart** (`match.restart`: asks, new match at 0-0), **End**
+  (asks; the score so far is final). While a restart waits for the ball at rest the Pause slot is **Go now**
+  (`match.start_now`). Between matches: **Who plays** (both / one robot: the one-robot fallback game) and the match
+  length; **Home all / Ready all** while a robot is at that step. Every button shows Sending / Sent / Not sent at once.
+- **Robot strip**: one card per robot, one state from `play.robot_state` (UNKNOWN → Check; OFF → **Home**, on the
+  stand; HOMED → **Ready**, on the floor, never homes; READY; DOWN → the Get-up steps; ERROR; BUSY with its step and
+  elapsed seconds), battery always (% and age; red below 25 %; read every 90 s while idle, click to read now), link
+  and RTT, tilt, whether the camera sees it, one instruction line, the last error. Visible buttons: the primary,
+  **It fell** (a fall the app missed: pauses the match, then legs off like E-STOP with `fell=true`), Lie down /
+  Stack off, E-stop. A fall (the robot's cutoff or It fell) turns the card into numbered steps: stand it on its feet,
+  **Get up** (no homing), then Resume. Questions only where a wrong press is unsafe or loses something (Home, Ready /
+  Get up, Restart, End, stack off, the Live / Sim switch).
+- **Camera card**: fps, calibrated or not, ball seen; **Fit field** (`eye.recalibrate`: field empty, 4 corner tags;
+  a failed fit keeps the old calibration), field size, goals (Edit goals floats over the field; arrows nudge only
+  while editing), the ball (profile, Pick colour, radius).
+
+Kickoff walk, warm-up, Reset, the modes strip (Goalie / Offense), referee touches and match jobs are not on the screen;
+their ops stay in the registry for `/ops` and `fc.ctl op`. **`/ops`** is the test bench (tests, params, presets,
+every op). Its robot buttons post `/robot` directly and skip the op checks (in sim they still reach the real robot):
+not for the show.
 - **Rehearsal without robots**: `--source camera --video synthetic --no-link --dry-run-ops` gives each robot a
   pretend fcctl (phase starts `off`; Home homes, Ready stands and links, Get up / Lie down move it on, ~1 s per
   step), so Home → Ready → modes → E-stop → Get up can be clicked through end to end.
@@ -185,8 +176,11 @@ turns on the spot for `celebrate_s` at `celebrate_wz`, after stepping inside the
 places) → **restart** (play resumes once the ball is seen still,
 `ball_settle_s` within `ball_rest_m`, anywhere in the field; `restart_mode=kickoff` walks back to the spots
 instead) → … → **full_time** at `match_s`. Pause (P) ramps everyone to zero and freezes the clock; a playing robot that
-falls or latches (E-STOP, Mark fallen) pauses the match too (BLUE DOWN; every robot stops at once; G, then P, or P =
-Resume without BLUE); a pause nobody resumes for `pause_end_s` (180 s; held
+falls or latches (E-STOP, It fell) pauses the match too (BLUE DOWN; every robot stops at once; Get up, then Resume, or
+Resume without BLUE), and so does a playing robot losing its link (BLUE NO LINK) or no playing robot seen for 3 s (NO
+CAMERA). A goal that rolls in during a pause from play counts; Resume then goes to the after-goal restart. One match at a
+time: Kickoff / Start, tests, free play and a preset load are refused while a match runs; only Restart and End (both
+ask) or full time end it. Reset (walk to the kickoff spots) is refused while paused. A pause nobody resumes for `pause_end_s` (180 s; held
 while a Get up / Ready runs) ends the match like End match (summary + video closed). A
 robot the bridge halts (IMU/mux) is zeroed and bannered but the match goes on for the other one. Each
 tick logs `m` (phase, score, clock, touches) and new ticker lines `tk` to `events.jsonl`. The show settings (90 s

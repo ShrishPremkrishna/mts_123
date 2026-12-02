@@ -1,28 +1,33 @@
-// Robot card: one robot's state and the operator's actions for it. The same component is used on the home
-// screen (setup before play) and in the Play screen's Robots drawer, so both always show the same thing.
-//   robotCard(state, robot, ops, { jobs: true })
+// Robot card: one robot's state and the operator's actions for it, in the operator screen's robot strip (ui/play.html).
+//   robotCard(state, robot, ops)
 // The server decides the state (play.robot_state, play_state robots[id].setup): UNKNOWN, OFF, HOMED, BUSY, READY,
-// DOWN, ERROR. The card shows it as ONE instruction line (say), ONE big primary button (Check / Home / Ready /
-// Get up / Re-arm, or none), the rest under a collapsed More, and the E-stop always.
+// DOWN, ERROR. The card shows the state in one word, the battery (always, with its age), link, tilt and camera, ONE
+// instruction line (say), ONE big primary button (Check / Home / Ready / Get up / Re-arm / Stack off, or none) and
+// every other action as a visible button (no More menu, owner Dec 2): It fell (READY), Lie down, Stack off..., E-stop.
+// A fall (the robot's own cutoff, or It fell) turns the card into the Get-up steps.
 // Every button has a data-k naming its action: kit.morph never hands a button's node to another action.
-// setupAllBar(): Home all (robots in OFF) / Ready all (robots in HOMED) above the cards. getUpOp(): the G key.
-// battery(): the Battery line (cards, Play tiles). cameraCard() / goalsRow(): FIELD CAM (Fit field, field size, goals).
-import { h, NAME, cap, ask } from "/kit/kit.js";
+// setupAllBar(): Home all (robots in OFF) / Ready all (robots in HOMED). getUpOp(): Get up the robot that is down.
+// battery(): the Battery line. cameraCard() / goalsRow(): the Camera card (Fit field, field size, goals, ball).
+import { h, NAME, cap, ask, press, pressOf } from "/kit/kit.js";
 import { fieldUi } from "/kit/pitch.js";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const busy = new Set();          // robots whose press is being checked / asked in this page
 const checked = new Set();       // robots this page has checked once by itself (phase unknown on first sight)
-const moreOpen = new Set();      // robots whose More is open (kept across re-renders)
 const FRESH_OK_S = 12;           // a phase younger than this is acted on without a new fcctl status (server: 15 s)
 const card = (ops, rid) => (ops.store.get().play.robots[rid] || {});
 const say = (pr) => ((pr.setup || {}).say || "").toLowerCase();
 
 // fcctl status now (or the one already running for this robot: never two) and wait for its result: the robot's play
 // state, or null (no answer / replaced by another op)
+const statusRuns = {};           // rid -> the reply promise of a status this page started ahead of a press (prefetch)
 async function freshStatus(ops, rid) {
   const o0 = ops.store.get().ops[rid];
   let seq = o0 && o0.running && o0.op === "status" ? o0.seq : null;
+  if (seq == null && statusRuns[rid]) {    // the prefetch's POST may still be on its way: its status is the one
+    const r = await statusRuns[rid];
+    if (r && r.ok && r.seq != null) seq = r.seq;
+  }
   if (seq == null) {
     const r = await ops.run("robot.status", { robot: rid });
     if (!r || !r.ok) return null;
@@ -213,60 +218,118 @@ const BATT_FLASH_PCT = 50, BATT_LOW_PCT = 25, BATT_OLD_S = 600;
 const ago = (sec) => sec < 90 ? `${Math.max(0, Math.round(sec))} s ago` : `${Math.round(sec / 60)} min ago`;
 export function battery(s, rid) {
   const b = (s.battery || {})[rid], warn = (((s.play || {}).robots || {})[rid] || {}).setup;
-  if (!b) return { text: "Battery – · not read yet", short: "–", level: null };
+  if (!b) return { text: "Battery – · not read yet", short: "–", level: null, ago: "not read yet" };
   const age = s.t - b.t, pct = b.pct;
-  if (!b.ok) return { text: `Battery – · ${b.error || "no reading"} (${ago(age)})`, short: "–", level: null };
-  if (b.wall_power) return { text: `Battery: wall power · ${ago(age)}`, short: "wall", level: null };
-  if (age > BATT_OLD_S) return { text: `Battery – · last ${pct != null ? pct + " %" : "?"} ${ago(age)}`, short: "–", level: null };
+  if (!b.ok) return { text: `Battery – · ${b.error || "no reading"} (${ago(age)})`, short: "–", level: null, ago: `${b.error || "no reading"}, ${ago(age)}` };
+  if (b.wall_power) return { text: `Battery: wall power · ${ago(age)}`, short: "wall", level: null, ago: ago(age) };
+  if (age > BATT_OLD_S) return { text: `Battery – · last ${pct != null ? pct + " %" : "?"} ${ago(age)}`, short: "–", level: null,
+    ago: `last ${pct != null ? pct + " %" : "?"} ${ago(age)}` };
   const level = (warn && warn.battery_warn) || (pct != null && pct < BATT_LOW_PCT) ? "bad" : pct != null && pct < BATT_FLASH_PCT ? "low" : null;
   return { text: `Battery ${pct != null ? pct + " % · " : ""}${b.volts != null ? b.volts.toFixed(1) + " V" : "?"} · ${ago(age)}`
-    + (level === "bad" ? " · LOW: swap before playing" : ""), short: pct != null ? `${pct} %` : "?", level };
+    + (level === "bad" ? " · LOW: swap before playing" : ""), short: pct != null ? `${pct} %` : "?", level, ago: ago(age) };
 }
 
-const LEVEL = { READY: "ok", DOWN: "bad", ERROR: "bad" };
-export function robotCard(s, r, ops, opt = {}) {
-  const pr = s.play.robots[r.id] || {}, hl = pr.health || { level: "off", text: "" }, f = s.play.flow, job = f && f.roles[r.id];
+const LEVEL = { READY: "ok", DOWN: "bad", ERROR: "bad", BUSY: "warn" };
+const WORD = { UNKNOWN: "NOT CHECKED", OFF: "OFF", HOMED: "HOMED", READY: "READY", DOWN: "DOWN", ERROR: "ERROR", BUSY: "BUSY", SIM: "SIM" };
+const ROLE = { attack: "ATTACK", defend: "GOALIE", goto: "TO SPOT" };
+const TYPICAL_S = { ready: 30, getup: 20, down: 10, status: 5, battery: 5, stop: 5 };   // progress bar scale per op
+const HIDE_MORE = new Set(["battery", "fell"]);   // battery: the battery itself is the button; fell: It fell
+const prefetched = {};                            // rid -> when this page last ran a status ahead of a press
+// The link fact: on with its round trip (p95), or why not (lstat = /state link[rid], null without a link)
+function linkFact(s, rid) {
+  if (!s.link) return s.source === "sim" ? { text: "Link: sim", level: null } : { text: "Link off (no link in this app)", level: "warn" };
+  const L = s.link[rid];
+  if (!L || !L.connected) return { text: "Link OFF", level: "bad" };
+  const ms = L.rtt_p95_ms;
+  return { text: ms != null ? `Link ${Math.round(ms)} ms` : "Link on", level: ms > 250 ? "bad" : ms > 120 ? "warn" : null };
+}
+// What to do with a robot that is down, step by step (play.GETUP_ASK: belly or feet, never its side; no homing)
+const getUpSteps = (n, sim, paused) => [sim ? `Stand ${n} up on the field` : "Set it on its belly or feet (not its side)",
+  sim ? "Press Get up" : "Press Get up (~20 s, no homing)", paused ? "Then Resume (right)" : "Then it is READY again"];
+
+export function robotCard(s, r, ops) {
+  const pr = s.play.robots[r.id] || {}, hl = pr.health || { level: "off", text: "" }, f = s.play.flow, n = NAME(r.id);
   const su = pr.setup || { state: "SIM", more: [] }, op = s.ops[r.id], real = su.state !== "SIM", mine = busy.has(r.id);
+  const sim = !real, latched = !!s.estop[r.id];
+  const state = sim && latched ? "DOWN" : su.state;
   const elapsed = su.state === "BUSY" && op && op.running && op.t0 != null ? Math.max(0, Math.round(s.t - op.t0)) : null;
-  const prog = elapsed != null && op.op === "ready" ? Math.min(100, elapsed / 0.3) : null;   // ~30 s Home / Ready
+  const prog = elapsed != null ? Math.min(100, 100 * elapsed / (TYPICAL_S[op.op] || 20)) : null;
   if (real) autoCheck(s, r, ops);
-  const p = su.primary, bat = real ? battery(s, r.id) : null;
-  const more = (su.more || []).map((m) => {
+  const p = su.primary, bat = real ? battery(s, r.id) : null, lk = linkFact(s, r.id);
+  const L = (s.link || {})[r.id], tilt = L && L.imu && typeof L.imu.tilt_deg === "number" ? L.imu.tilt_deg : null;
+  const me = ((s.world || {}).robots || {})[r.id], seen = !!me && me.age < 0.5;
+  const fellPrimary = (p && p.k === "getup") || (sim && latched);
+  const k = (x) => `${r.id}:${x}`, pk = (x, text) => { const q = pressOf(k(x)); return q ? `${text}: ${q.text}` : text; };
+  const btn = (key, label, props, onclick) => h("button", { class: "btn", type: "button", "data-k": key, onclick, ...props }, label);
+
+  // the actions, all visible: primary, It fell, the rest of the state's actions, E-stop
+  const acts = [];
+  if (real && p) acts.push(h("button", { class: "btn big", type: "button", "data-k": `primary-${p.k}`, "data-tone": mine ? null : "go",
+    "aria-disabled": String(mine), title: p.ask || p.label, onclick: () => setupPress(ops, r),
+    onpointerenter: () => prefetch(s, r, ops, p) }, mine ? "Checking…" : p.label));
+  if (sim && latched) acts.push(btn("primary-getup", pk("getup", "Get up"), { class: "btn big", "data-tone": "go" },
+    () => press(k("getup"), () => ops.run("estop.clear", { robot: r.id }, { done: `${n} back up (sim)` }))));
+  if ((real && state === "READY") || (sim && !latched))
+    acts.push(btn("fell", pk("fell", "It fell"), { "data-tone": "warn", title: "It fell or went limp and the app did not see it: pauses the match, legs off; then the Get-up steps" },
+      () => press(k("fell"), () => itFell(s, r, ops))));
+  for (const m of su.more || []) {
+    if (HIDE_MORE.has(m.k) || (state === "READY" && m.k === "stack-off")) continue;   // READY: Lie down, then Stack off
     const av = s.avail[m.op] || {}, off = av.enabled === false, prm = (ops.get(m.op) || {}).params || {};
-    return h("button", { class: "btn", type: "button", "data-k": m.k, "aria-disabled": String(off), title: off ? av.reason : m.ask || m.label,
-      onclick: async () => {
-        // an op that wants the operator's Yes (confirm, seen_t: Get up, Home / Ready / Re-arm) goes the primary's way
-        if (prm.confirm || prm.seen_t) return setupPress(ops, r, m.k);
-        if (m.ask && !await question(r, m)) return;
-        ops.run(m.op, { robot: r.id, ...(m.args || {}) }, m.op === "estop" ? { confirmed: true, done: `${NAME(r.id)}: ${m.label}`, level: "bad" } : { confirmed: true });
-      } }, m.label);
-  });
-  return h("div", { class: "card", "data-team": r.team },
-    h("div", { class: "card-head" }, h("span", { class: "display" }, NAME(r.id)), r.host ? h("span", { class: "chip" }, r.host) : null,
-      h("i", { class: "light", "data-level": hl.level, title: hl.text })),
-    bat ? h("div", { class: "batt num", "data-k": "battery", "data-level": bat.level }, bat.text) : null,
-    real && su.say ? h("div", { class: "say display", "data-level": LEVEL[su.state] || null }, su.say) : null,
-    h("div", { class: "st" }, elapsed != null ? `${su.label} ${elapsed} s` : cap(hl.text)),
-    real && su.fail && su.state !== "BUSY" ? h("div", { class: "why", "data-level": "bad" }, su.fail) : null,
-    opt.jobs ? h("div", { class: "seg", "aria-disabled": String(!job) }, ["auto", "attack", "defend"].map((j) =>
-      h("button", { type: "button", "data-k": j, "aria-pressed": String(job === j), onclick: () => ops.run("match.job", { robot: r.id, job: j }) },
-        j === "defend" ? "Goalie" : cap(j)))) : null,
-    prog != null ? h("div", { class: "meter" }, h("i", { style: { width: prog + "%" } })) : null,
-    real && p ? h("div", { class: "acts" }, h("button", { class: "btn big", type: "button", "data-k": `primary-${p.k}`, "data-tone": mine ? null : "go",
-      "aria-disabled": String(mine), title: p.ask || p.label, onclick: () => setupPress(ops, r) },
-      mine ? "Checking…" : p.label, ["getup", "rearm"].includes(p.k) ? h("span", { class: "key" }, "G") : null)) : null,
-    more.length ? h("details", { class: "more", open: moreOpen.has(r.id) || null,
-      ontoggle: (e) => { if (e.currentTarget.open) moreOpen.add(r.id); else moreOpen.delete(r.id); } },
-      h("summary", { class: "btn" }, "More"), h("div", { class: "acts" }, more)) : null,
-    h("div", { class: "acts" },
-      s.estop[r.id] && !real ? h("button", { class: "btn", type: "button", "data-k": "clear", "data-tone": "go", onclick: () => ops.run("estop.clear", { robot: r.id }) }, "Clear e-stop") : null,
-      h("button", { class: "btn", type: "button", "data-k": "estop", "data-tone": "stop", onclick: (e) => {
-        e.currentTarget.textContent = `E-stop ${NAME(r.id)}: sending…`;   // at once; the card turns STOPPED when the robot acks
-        ops.run("estop", { robot: r.id }, { done: `E-stop sent to ${NAME(r.id)}`, level: "bad" });
-      } }, `E-stop ${NAME(r.id)}`)));
+    acts.push(btn(m.k, m.label, { "aria-disabled": String(off), title: off ? av.reason : m.ask || m.label }, async () => {
+      // an op that wants the operator's Yes (confirm, seen_t: Get up, Home / Ready / Re-arm) goes the primary's way
+      if (prm.confirm || prm.seen_t) return setupPress(ops, r, m.k);
+      if (m.ask && !await question(r, m)) return;
+      ops.run(m.op, { robot: r.id, ...(m.args || {}) }, { confirmed: true });
+    }));
+  }
+  acts.push(btn("estop", pk("estop", `E-stop ${n}`), { "data-tone": "stop", title: `Legs off on ${n} now (damped drop), latched` },
+    () => press(k("estop"), () => ops.run("estop", { robot: r.id }, { done: `E-stop sent to ${n}`, level: "bad" }))));
+
+  // the one line: what to do now (or, playing, what it is doing)
+  const playing = f && pr.playing && (state === "READY" || state === "SIM");
+  const say = elapsed != null ? `${su.say || su.label}` : fellPrimary ? `${n} FELL: GET IT UP` : playing ? `${ROLE[pr.role] || "PLAYING"} · ${cap(pr.action || "")}`
+    : real ? su.say || cap(hl.text) : latched ? `${n} IS DOWN (SIM)` : `${n}: SIMULATED`;
+  const bread = real && (s.avail["robot.battery"] || {}).enabled;
+  return h("div", { class: "card rcard", "data-team": r.team, "data-state": state, "data-level": LEVEL[state] === "bad" ? "bad" : null },
+    h("div", { class: "card-head" }, h("span", { class: "display rname" }, n),
+      h("span", { class: "plate stword display", "data-level": LEVEL[state] || null }, h("span", null, WORD[state] || state)),
+      h("i", { class: "light", "data-level": hl.level, title: hl.text }),
+      bat ? h("button", { class: "batt num", type: "button", "data-k": "battery", "data-level": bat.level, "aria-disabled": String(!bread),
+        title: bat.text + (bread ? " (click: read it now)" : ""), onclick: () => bread && ops.run("robot.battery", { robot: r.id }, { done: `${n}: reading the battery` }) },
+        h("b", null, bat.short), h("small", null, bat.ago)) : h("span", { class: "batt", "data-k": "battery" }, h("small", null, "sim: no battery"))),
+    h("div", { class: "facts num" },
+      h("span", { class: "fact", "data-level": lk.level }, lk.text),
+      tilt != null ? h("span", { class: "fact", "data-level": tilt > 35 ? "bad" : tilt > 20 ? "warn" : null }, `Tilt ${Math.round(tilt)}°`) : null,
+      s.source === "camera" ? h("span", { class: "fact", "data-level": seen ? null : "warn" }, seen ? "Camera sees it" : "Camera: NOT SEEN") : null,
+      f && !pr.playing ? h("span", { class: "fact" }, "Not playing") : null),
+    h("div", { class: "say display", "data-level": LEVEL[state] === "bad" ? "bad" : null }, say),
+    fellPrimary ? h("ol", { class: "howto" }, getUpSteps(n, sim, !!f && f.phase === "paused").map((t) => h("li", null, t))) : null,
+    prog != null ? h("div", { class: "meter", title: `${su.label} ${elapsed} s` }, h("i", { style: { width: prog + "%" } })) : null,
+    elapsed != null ? h("div", { class: "why num" }, `${su.label} ${elapsed} s (usually ~${TYPICAL_S[op.op] || 20} s)`) : null,
+    real && su.fail && su.state !== "BUSY" ? h("div", { class: "why", "data-level": "bad" }, `Last error: ${su.fail}`) : null,
+    h("div", { class: "acts" }, acts));
 }
 
-// the field camera as a card: found, calibrated, frame rate; Fit field re-fits it from the four corner tags
+// It fell: the match holds at once (pause), then the robot is marked down (estop fell=true: legs off, latched; the
+// card becomes the Get-up steps). For a fall the robot did not report (its walker's own fall stop keeps fcctl "ready").
+async function itFell(s, r, ops) {
+  if ((s.avail["match.pause"] || {}).enabled) ops.run("match.pause");
+  return ops.run("estop", { robot: r.id, fell: true }, { confirmed: true, done: `${NAME(r.id)} marked fallen: follow the steps on its card`, level: "bad" });
+}
+
+// Home / Ready / Re-arm need a status at most ~12 s old (else the press first runs one, over ssh: seconds). Pointing at
+// the button starts that status, so it is usually fresh by the click. Read-only (fcctl status), at most every 10 s.
+function prefetch(s, r, ops, p) {
+  const pr = s.play.robots[r.id] || {}, o = s.ops[r.id] || {};
+  if (p.op !== "robot.ready" || isFresh(pr) || o.running || busy.has(r.id)) return;
+  if (performance.now() - (prefetched[r.id] || -1e9) < 10000 || !(s.avail["robot.status"] || {}).enabled) return;
+  prefetched[r.id] = performance.now();
+  const run = statusRuns[r.id] = ops.run("robot.status", { robot: r.id });
+  run.finally(() => { if (statusRuns[r.id] === run) delete statusRuns[r.id]; });
+}
+
+// the Camera card: camera found / fps, field calibrated, ball seen; Fit field; field size, goals, ball colour and size
+// (setup, once per site: compact, all visible)
 let fit = null;                  // this page's last Fit field: {busy} or the op's reply
 export function cameraCard(s, ops) {
   const e = s.eye, ok = e && e.calibrated, field = ok && /field [\d.]+ x [\d.]+ m/.exec(e.message || "");
@@ -281,23 +344,33 @@ export function cameraCard(s, ops) {
   // field.json's size differs from the camera's fitted one (a new size was saved): Fit field puts the tags on it
   const fj = s.field_json, fs = s.fit_size, refit = !!(fj && fs && s.field_source === "camera" && s.params && s.params.eye_fit_measured_field
     && (Math.abs(fj[0] - fs[0]) > 0.005 || Math.abs(fj[1] - fs[1]) > 0.005));
-  return h("div", { class: "card" },
-    h("div", { class: "card-head" }, h("span", { class: "display" }, "FIELD CAM"), h("i", { class: "light", "data-level": ok ? (e.paused ? "bad" : "ok") : e ? "warn" : "off" })),
-    h("div", { class: "steps" }, h("i", { "data-done": e || null }), h("i", { "data-done": ok || null }), h("i", { "data-done": ok && e.fps >= 15 || null })),
-    h("div", { class: "st" }, !e ? "Starts with Play" : e.paused ? "Picture frozen: check the phone" : ok ? `${field ? field[0] + ", " : ""}${Math.round(e.fps)} fps` : e.message),
-    av && e && fj ? fieldSizeRow(s, ops) : null,
-    av && e ? h("div", { class: "why", "data-level": refit ? "bad" : null }, refit ? "New field size saved: Fit field to use it (field empty, 4 corner tags visible)"
-      : "Fit field: field empty, 4 corner tags visible") : null,
-    res ? h("div", { class: "why", "data-level": fit.ok ? "ok" : "bad" }, res) : null,
-    av && e ? goalsRow(s, ops) : null,
-    av && e ? h("div", { class: "acts" }, h("button", { class: "btn", type: "button", "data-k": "fit", "data-tone": refit ? "go" : null,
-      "aria-disabled": String(!av.enabled || !!(fit && fit.busy) || fieldUi.editing),
-      title: av.enabled ? "Re-fits lens, field size and camera pose from the corner tags (up to ~8 s)" : av.reason, onclick: run },
-      fit && fit.busy ? "Fitting…" : "Fit field"),
-      fieldUi.editing ? null : h("button", { class: "btn", type: "button", "data-k": "goals", "aria-disabled": String(!(s.goals || {}).editable),
-        title: (s.goals || {}).editable ? "Move each goal mouth on the camera view" : (s.goals || {}).reason,
-        onclick: () => ops.run("goals.edit") }, "Edit goals", h("span", { class: "key" }, "L"))) : null,
-    av && e && s.ball ? ballRow(s, ops) : null);
+  const ball = s.world && s.world.ball, bseen = !!ball && ball.age < 1;
+  const level = ok ? (e.paused ? "bad" : "ok") : e ? "warn" : "off";
+  const stat = !e ? "No camera (sim)" : e.paused ? "Picture FROZEN: check the phone" : `Camera ${Math.round(e.fps)} fps`;
+  const lines = ops && s.avail && e;
+  return h("div", { class: "card ccard", "data-level": e && e.paused ? "bad" : null },
+    h("div", { class: "cmain" },
+      h("div", { class: "card-head" }, h("span", { class: "display rname" }, "CAMERA"), h("i", { class: "light", "data-level": level })),
+      h("div", { class: "facts num" },
+        h("span", { class: "fact", "data-level": e && (e.paused || e.fps < 15) ? "warn" : null }, stat),
+        e ? h("span", { class: "fact", "data-level": ok ? null : "bad" }, ok ? `Field calibrated${field ? ": " + field[0].replace("field ", "") : ""}` : "Field NOT calibrated") : null,
+        e ? h("span", { class: "fact", "data-level": bseen ? null : "warn" }, bseen ? "Ball seen" : "Ball NOT seen") : null),
+      av && e ? h("div", { class: "acts" }, h("button", { class: "btn", type: "button", "data-k": "fit", "data-tone": refit || (e && !ok) ? "go" : null,
+        "aria-disabled": String(!av.enabled || !!(fit && fit.busy) || fieldUi.editing),
+        title: av.enabled ? "Re-fits lens, field size and camera pose from the corner tags (up to ~8 s): field empty, 4 corner tags visible" : av.reason, onclick: run },
+        fit && fit.busy ? "Fitting…" : "Fit field"),
+        h("span", { class: "why", "data-level": refit ? "bad" : null }, refit ? "New size saved: Fit field to use it" : av.enabled ? "Field empty, 4 corner tags in view" : av.reason)) : null,
+      res ? h("div", { class: "why", "data-level": fit.ok ? "ok" : "bad" }, res) : null),
+    lines ? h("div", { class: "cset" },
+      fj ? fieldSizeRow(s, ops) : null,
+      h("div", { class: "acts goalsline" },
+        fieldUi.editing ? h("span", { class: "why", "data-level": "bad" }, "Editing goals: the buttons are on the picture") : goalsRow(s, ops),
+        fieldUi.editing ? null : h("button", { class: "btn", type: "button", "data-k": "goals", "aria-disabled": String(!(s.goals || {}).editable),
+          title: (s.goals || {}).editable ? "Move each goal mouth on the camera view" : (s.goals || {}).reason,
+          onclick: () => ops.run("goals.edit") }, "Edit goals"),
+        h("button", { class: "btn", type: "button", "data-k": "lines", title: "Show or hide the drawn field lines", onclick: () => ops.run("field.lines") },
+          fieldUi.show ? "Hide lines" : "Show lines")),
+      s.ball ? ballRow(s, ops) : null) : null);
 }
 
 // Field size (op field.size, idle only): measured between corner-tag centres, saved to field.json and live at once
@@ -316,7 +389,7 @@ function fieldSizeRow(s, ops) {
     if (r && r.ok) ops.toast(`Field ${length.toFixed(2)} × ${width.toFixed(2)} m saved` + (r.fit_needed ? ": now Fit field" : ""), r.fit_needed ? "bad" : null);
   };
   return h("div", null,
-    h("div", { class: "fieldsize" }, "Field (tag centres):", inp("length", L, 1, 10), "×", inp("width", W, 0.8, 8), "m",
+    h("div", { class: "fieldsize" }, h("span", { class: "why", title: "Measured between corner-tag centres" }, "Field"), inp("length", L, 1, 10), "×", inp("width", W, 0.8, 8), "m",
       h("button", { class: "btn", type: "button", "data-k": "field-save", "aria-disabled": String(off), title: off ? av.reason : "Save to field.json; then Fit field",
         onclick: (e) => save(e.currentTarget) }, "Save")),
     sc && sc.tags_say ? h("div", { class: "why", "data-level": sc.ok ? null : "bad" },
@@ -342,9 +415,9 @@ export function goalsRow(s, ops) {
     h("div", { class: "dpad" }, MOVES.map(([op, label, key]) => h("button", { class: "btn", type: "button", "data-k": op, "data-key": key,
       title: `${label} (key ${key})`, onclick: (e) => ops.run(op, e.shiftKey ? { big: true } : {}) }, label))),
     h("div", { class: "acts" },
-      h("button", { class: "btn", type: "button", "data-k": "goals-save", "data-key": "Enter", "data-tone": "go", onclick: () => ops.run("goals.enter") }, "Save", h("span", { class: "key" }, "Enter")),
+      h("button", { class: "btn", type: "button", "data-k": "goals-save", "data-key": "Enter", "data-tone": "go", onclick: () => ops.run("goals.enter") }, "Save"),
       h("button", { class: "btn", type: "button", "data-k": "goals-reset", onclick: () => ops.run("goals.reset", {}, { done: "Goals back to the fit" }) }, "Reset"),
-      h("button", { class: "btn", type: "button", "data-k": "goals-done", "data-key": "L", onclick: () => ops.run("goals.edit") }, "Done", h("span", { class: "key" }, "L"))));
+      h("button", { class: "btn", type: "button", "data-k": "goals-done", "data-key": "L", onclick: () => ops.run("goals.edit") }, "Done")));
 }
 
 // Ball line under the goals (ball.* ops, idle only; app.ball_state): which saved ball is in use (purple / orange), Pick
@@ -366,12 +439,11 @@ function ballRow(s, ops) {
     if (!isFinite(v)) return;
     ops.run("ball.radius", { cm: v }, { done: (j) => `${j.ball.profile} ball radius ${(j.ball.radius * 100).toFixed(1)} cm` });
   };
+  const warn = b.warnings && b.warnings.length;
   return h("div", { class: "ballrow" },
-    h("div", { class: "why", "data-level": b.warnings && b.warnings.length ? "bad" : null },
-      picking ? "Click the ball in the camera view (Pick colour again cancels)"
-        : b.warnings && b.warnings.length ? b.warnings.join(" · ")
-        : `Ball: ${b.profile}, r ${cm} cm${b.unchecked && b.unchecked.length ? ` (no board colour for ${b.unchecked.join(", ")}: overlap not checked)` : ""}`),
-    h("div", { class: "acts" },
+    picking || warn ? h("div", { class: "why", "data-level": warn ? "bad" : null },
+      picking ? "Click the ball in the camera view (Pick colour again cancels)" : b.warnings.join(" · ")) : null,
+    h("div", { class: "acts" }, h("span", { class: "why", title: `Ball: ${b.profile}, r ${cm} cm${b.unchecked && b.unchecked.length ? ` (no board colour for ${b.unchecked.join(", ")}: overlap not checked)` : ""}` }, "Ball"),
       h("div", { class: "seg", "aria-disabled": String(off), title: off ? b.busy : "Switch the ball: its saved colour and size" },
         b.profiles.map((k) => h("button", { type: "button", "data-k": `ball-${k}`, "aria-pressed": String(b.profile === k), style: `--team:${BALL_COL[k] || "var(--c-ink)"}`,
           onclick: () => { stopPick(); if (b.profile !== k) ops.run("ball.use", { profile: k }, { done: `Ball: ${k}` }); } }, k[0].toUpperCase() + k.slice(1)))),

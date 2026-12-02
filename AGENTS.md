@@ -26,6 +26,10 @@ The user's current request sets the task; older plans are history.
 - Challenge the premise when the evidence says so. Verify consequential claims against code, logs or run folders,
   and label them **robot** / **device-free** / **sim** as STATUS does.
 - Parallel agents get explicit file ownership; edit and `git add` only your files.
+- During floor sessions the owner only operates. Agents read the newest `fc/runs/` folder after each run, work through
+  [RUNBOOK "Untested on the floor"](final_project/fc/RUNBOOK.md#untested-on-the-floor-built-dec-2-night-check-on-first-use)
+  (report pass / fail per row, delete passed rows, update STATUS, find and fix causes), and never hand the owner a
+  command to type unless it is a hardware step only they can do.
 - While the operator has the app running for a floor session, run no sims, sweeps or full test suites on this Mac
   (they slow the live camera pipeline); anything unavoidable runs under `taskpolicy -b nice -n 19`.
 

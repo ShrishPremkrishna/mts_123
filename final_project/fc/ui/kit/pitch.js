@@ -36,7 +36,7 @@ function fieldDir(dir) {
 // idle + camera only). Returns ops for chaining.
 export function fieldKeys(ops) {
   const G = (s) => (s && s.goals) || {};
-  const editing = () => fieldUi.editing ? {} : { reason: "Edit goals first (L)" };
+  const editing = () => fieldUi.editing ? {} : { reason: "Arrow keys move a goal only while editing goals (Camera card: Edit goals)" };
   const step = (s, a) => { const st = G(s).step || [0.01, 0.05]; return (a && a.big) || fieldUi.big ? st[1] : st[0]; };
   const move = (dir) => (s, a) => { const [fx, fy] = fieldDir(dir), k = step(s, a);
     return ops.run("goals.nudge", { goal: fieldUi.sel, dx: fx * k, dy: fy * k }); };
