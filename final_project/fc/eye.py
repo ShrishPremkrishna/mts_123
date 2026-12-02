@@ -1640,13 +1640,22 @@ class Eye:
                 # (Dec 1: 2.86 m camera, 3.33 x 2.96 m field vs 2.46 m / 3.25 x 2.87 m measured). With
                 # eye_fit_measured_field on, among fits within eye_cal_max_px prefer the angle whose fitted field is
                 # closest to field.json's (operator-measured) size; the error breaks ties.
+                # The lens angle mostly trades against camera height (the field's scale comes from the printed tag
+                # size), so the useful prior is the measured camera height: eye_camera_height_m > 0 picks, among fits
+                # within eye_cal_max_px, the angle whose camera height is closest to it.
                 lim0 = float(self.params.get("eye_cal_max_px", FIT_MAX_PX)) * w / 1920.0
+                h0 = float(self.params.get("eye_camera_height_m", 0.0) or 0.0)
                 measured = bool(self.params.get("eye_fit_measured_field", False))
                 L0, W0 = self._cfg_size
 
-                def score(err):
-                    if not measured or err > lim0:
-                        return err if not measured else 1e6 + err
+                def score(r):
+                    err = r[3]
+                    if h0 <= 0 and not measured:
+                        return err
+                    if err > lim0:
+                        return 1e6 + err
+                    if h0 > 0:
+                        return abs(float(r[0].center[2]) - h0) + 0.001 * err
                     fl = cfg["field"]
                     return abs(fl["length"] - L0) + abs(fl["width"] - W0) + 0.001 * err
                 best = None
@@ -1655,7 +1664,7 @@ class Eye:
                         sp.K, sp.dist = default_intrinsics(w, h, a)
                         r = fit()
                         if r is not None:
-                            sc = score(r[3])
+                            sc = score(r)
                             if best is None or sc < best[0]:
                                 best = (sc, a)
                     if best is None:
