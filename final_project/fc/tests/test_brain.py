@@ -926,12 +926,13 @@ def test_own_end_fence_ball_is_pushed_away_from_our_mouth():
     hl, gw = FLOOR.length / 2, FLOOR.goal_width / 2
     for cfg, sx in ((BLUE, -1.0), (RED, 1.0)):
         b = Brain(cfg, FLOOR)
-        for y in (0.75, 0.9, -0.9, 1.2):
+        for y in (0.75, 0.9, -0.9, -0.8):
             B = (sx * 1.536, y)
             u = b._dr_dir(B, q)
             assert u[1] * y > 0, (cfg.id, B, u)                         # away from the mouth, toward the side fence
             if u[0] * sx > 0:                                           # any backward share: off the mouth
                 assert abs(B[1] + u[1] / u[0] * (sx * hl - B[0])) > gw + FLOOR.ball_radius
+        assert b._dr_dir((sx * 1.536, 1.2), q)[0] * sx < 0              # near the corner too: out along the side fence
         for B in ((0.0, 0.0), (sx * 0.8, 0.4), (sx * 0.3, -1.3)):      # open field / side fence: never backward
             assert b._dr_dir(B, q)[0] * sx <= 1e-9
 
@@ -1061,9 +1062,28 @@ def test_side_fence_ball_pushed_along_it_and_corner_ball_left_alone():
         c, s = math.cos(pose.yaw), math.sin(pose.yaw)
         pose = Pose(pose.x + (c * cmd.vx - s * cmd.vy) / 30, pose.y + (s * cmd.vx + c * cmd.vy) / 30, pose.yaw + cmd.wz / 30)
     assert math.hypot(pose.x - Bc[0], pose.y - Bc[1]) > 0.5
-    _, d = Brain(RED, WF).decide(World(0, Ball(Bc[0], Bc[1], 0, 0, 0), {"red": RobotObs("red", pose, 0)}),
-                                 {**P, **TASK, "role_mode": "attack"})
-    assert d["phase"].startswith("dr_")
+    _, d = b.decide(World(2.1, Ball(Bc[0] + 0.1, Bc[1] + 0.05, 0, 0, 2.1), {"red": RobotObs("red", pose, 2.1)}), qa)
+    assert d["phase"] == "corner_hold"                    # latched: it has not moved corner_release_m yet
+    _, d = b.decide(World(2.2, Ball(Bc[0] + 0.2, Bc[1] + 0.1, 0, 0, 2.2), {"red": RobotObs("red", pose, 2.2)}), qa)
+    assert d["phase"].startswith("dr_")                   # out of the corner: played again
+
+
+def test_corner_ball_is_a_ball_on_both_fences_and_never_aimed_into_the_corner():
+    """Run 20261202T105229Z: a ball ~0.14 m clear of both fences flipped corner_hold 11 times in 70 s (a 0.32 m box,
+    raw speed test, no memory) with both robots parked; a moving ball in the box was aimed diagonally into it."""
+    hl, hw, br = FLOOR.length / 2, FLOOR.width / 2, FLOOR.ball_radius
+    for cfg in (BLUE, RED):
+        b = Brain(cfg, FLOOR)
+        for sx in (-1.0, 1.0):
+            for sy in (-1.0, 1.0):
+                assert b._corner_ball((sx * (hl - br - 0.14), sy * (hw - br - 0.14)), P) is False   # the floor ball
+                b.corner = None
+                assert b._corner_ball((sx * (hl - 0.02), sy * (hw - 0.03)), P)   # tracked beyond the fence: on both
+                b.corner = None
+                for gx, gy in ((0.2, 0.2), (0.25, 0.1), (0.1, 0.25), (0.3, 0.3)):   # near both, not in it
+                    B = (sx * (hl - gx), sy * (hw - gy))
+                    u = b._dr_dir(B, P)
+                    assert not (u[0] * sx > 1e-9 and u[1] * sy > 1e-9), (cfg.id, B, u)
 
 
 def test_keeper_sweeps_a_dead_ball_off_its_line_never_goalward():

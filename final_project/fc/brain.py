@@ -263,10 +263,14 @@ TUNE = {
     # fence, our push more than wall_room_deg off the fence line -> back up to wall_room_m (centre to centre: a
     # 0.18 m surface gap) and hold
     "wall_room_ball_m": 0.04, "wall_room_deg": 60.0, "wall_room_m": 0.45,
-    # corner ball (wall_along_deg on): a ball within wall_ball_m of two fences and slower than corner_vmax (m/s) is
-    # not pressed: the attacker stands corner_off_m (centres) off it toward the field centre, facing it (a referee
-    # frees it)
-    "corner_off_m": 0.6, "corner_vmax": 0.15,
+    # corner ball (_corner_ball): the ball surface within corner_gap_m of both fences (the ball held >= ball_radius
+    # off each, _ball_in) is not pressed: the attacker stands corner_off_m (centres) off it toward the field centre,
+    # facing it (a referee frees it), until the ball has moved corner_release_m from where it was caught
+    # (Dec 2 run 20261202T105229Z: a 0.32 m box, a raw speed test and no memory: a ball sitting ~0.14 m clear of both
+    # fences flipped corner_hold 11 times in 70 s, both robots parked)
+    "corner_off_m": 0.6, "corner_gap_m": 0.05, "corner_release_m": 0.15,
+    # a push planned more than wall_steep_deg into a fence the ball is near (wall_ball_m) pins it (_feasible_dir)
+    "wall_steep_deg": 60.0,
     # keeper sweep (gk_sweep_v on): the ball at most gk_sweep_depth in front of our goal line (m), across the mouth,
     # the keeper within gk_sweep_reach (centres, m); the push runs gk_sweep_deg out of the goal off the goal line,
     # and no other robot may stand ahead of the ball on its first gk_sweep_len (m) within a ball + body
@@ -491,6 +495,7 @@ class Brain:
         self.yf, self.yf_t = None, -1e9  # steering heading (low-passed yaw, _steer_yaw) and its time
         self.head_on = False      # heading deadband: turning (error went above 2 goto_db_deg, not yet below it)
         self.room: list | None = None  # fence ball room: [since, ball x, y, standoff x, y, held since] (_wall_room)
+        self.corner: tuple | None = None   # a corner ball, where it was caught (_corner_ball)
         self.bs: list | None = None  # contest: smoothed ball (x, y, vx, vy) at observation time bs_tobs
         self.bs_tobs = -1e9
         self.bs_hist: list = []      # contest: recent raw observations (t, x, y, vx, vy)
@@ -588,7 +593,7 @@ class Brain:
         self.hold_goal = role == "defend" and self.b_state == "occluded"
         if role == "attack":
             self.returning = self.clearing = self.sweeping = False
-            if self._corner_ball(B, bv, p):
+            if self._corner_ball(B, p):
                 want, dbg = self._corner_hold(pose, B, others, p)
             else:
                 want, dbg = self._attack_dribble(pose, B, bv, others, p, t, dt)
@@ -1099,15 +1104,18 @@ class Brain:
         """Push direction for a ball within wall_ball_m of a fence (None = not a wall ball): the robot cannot get
         behind it. Side fence: along it toward the attack goal, wall_along_deg inward (the walker pushes at 0.1-0.4
         m/s, too slow for a bank to come off the fence); wall_along_deg 0: the old bank, at the goal mirrored through
-        the fence. Two fences: into the corner (with wall_along_deg on the attacker does not press it, _corner_hold).
+        the fence. Two fences (not yet a corner ball): never into the corner; at the attacked end toward the goal, at
+        our own end along the side fence.
         Our own end fence beside the mouth: along it away from the mouth (device-free: blue, ball (-1.536, 0.9) was
         pushed (-0.42, -0.91), toward its own mouth). _feasible_dir then steepens it as needed (a ball touching the
         fence is pushed ~20 deg into it: it slides)."""
         near = self._wall_near(B, p)
         if not near:
             return None
-        if len(near) == 2:
-            return unit(math.copysign(1.0, B[0]), math.copysign(1.0, B[1]))
+        if len(near) == 2:   # near two fences, not in the corner (_corner_ball): never into the corner
+            if B[0] * self.att_x > 0:
+                return None  # the attacked end: toward the goal, along the end fence into the mouth
+            near = ["y"]     # our own end: along the side fence toward the attack end
         if near[0] == "y":
             a = math.radians(p["wall_along_deg"])
             if a > 0:
@@ -1119,10 +1127,18 @@ class Brain:
             return math.copysign(math.sin(a), self.att_x), math.copysign(math.cos(a), B[1])
         return None  # the attacked end fence: the goal is in that fence, aim straight (it slides along into the mouth)
 
-    def _corner_ball(self, B, bv, p: dict) -> bool:
-        """wall_along_deg on: a slow ball (< corner_vmax) within wall_ball_m of two fences: not pressed."""
-        return (p["wall_along_deg"] > 0 and math.hypot(bv[0], bv[1]) < p["corner_vmax"]
-                and len(self._wall_near(B, p)) == 2)
+    def _corner_ball(self, B, p: dict) -> bool:
+        """A ball in a corner (its surface within corner_gap_m of a side fence and an end fence beside a mouth): not
+        pressed (_corner_hold), latched until it has moved corner_release_m from where it was caught."""
+        if self.corner is not None and math.hypot(B[0] - self.corner[0], B[1] - self.corner[1]) < p["corner_release_m"]:
+            return True
+        self.corner = None
+        f = self.f
+        x, y = self._ball_in(B)
+        g = p["corner_gap_m"] + f.ball_radius
+        if f.width / 2 - abs(y) < g and abs(y) >= f.goal_width / 2 and f.length / 2 - abs(x) < g:
+            self.corner = (B[0], B[1])
+        return self.corner is not None
 
     def _corner_hold(self, pose: Pose, B, others, p: dict):
         """A ball in a corner: pressing it pins it (Dec 2 floor, run 20261202T081924Z t 57-61 s: red carried into a
@@ -1376,26 +1392,40 @@ class Brain:
         the fence, _ball_in). A ball touching a side fence is pushed ~20 deg into it and slides along it, instead
         of an unreachable shot line (the 0.18 m circle forced 40-45 deg: pinned, run 20261202T105229Z). Never a
         push toward our own goal line, except along our own end fence away from the mouth (its ray meets our goal
-        line outside the mouth, moving away from the centre line); the best of the others when none is reachable."""
+        line outside the mouth, moving away from the centre line); for a ball near a fence (wall_ball_m) never one
+        more than wall_steep_deg into it (pinned: the old _wall_room backed off from those after the fact), near two
+        never one toward both (into the corner). None reachable (a ball in a pocket by a corner): the allowed one
+        nearest the aim (the robot gets as close as the fence lets it)."""
         f = self.f
         B = self._ball_in(B)
         d = f.ball_radius + f.robot_radius + 0.03
-        best, best_out = u0, 1e9
+        first = None
         att, ox = math.copysign(1.0, self.att_x), self.own_x
+        near = self._wall_near(B, p)
+        two = len(near) == 2   # near two fences: never into the corner (toward both)
+        own_end = "x" in near and B[0] * ox > 0
+        steep = math.sin(math.radians(p["wall_steep_deg"]))
+        hw = f.goal_width / 2
         for k in range(0, 73):
             rot = math.radians(5 * ((k + 1) // 2) * (1 if k % 2 else -1))
             c, s = math.cos(rot), math.sin(rot)
             u = (c * u0[0] - s * u0[1], s * u0[0] + c * u0[1])
-            if u[0] * att < -1e-9 and (u[1] * B[1] <= 0.0 or abs(B[1] + u[1] / u[0] * (ox - B[0]))
+            if u[0] * att < -1e-9 and (not own_end or u[1] * B[1] <= 0.0 or abs(B[1] + u[1] / u[0] * (ox - B[0]))
                                        < f.goal_width / 2 + f.ball_radius + 0.1):
                 continue   # toward our own goal line: only along our end fence, away from the mouth
+            if two and u[0] * B[0] > 1e-9 and u[1] * B[1] > 1e-9:
+                continue
+            if "y" in near and u[1] * math.copysign(1.0, B[1]) > steep:
+                continue   # steeply into the side fence it is on: pinned, it never moves
+            if "x" in near and u[0] * math.copysign(1.0, B[0]) > steep and (
+                    B[0] * self.att_x < 0 or abs(B[1] + u[1] / u[0] * (math.copysign(f.length / 2, B[0]) - B[0])) >= hw):
+                continue   # ... or the end fence (at the attacked end unless its ray enters the mouth: a shot)
             sx, sy = B[0] - u[0] * d, B[1] - u[1] * d
-            out = self._out(sx, sy, p, u)
-            if out <= 0.0:
+            if self._out(sx, sy, p, u) <= 0.0:
                 return u
-            if out < best_out - 1e-9:
-                best, best_out = u, out
-        return best
+            if first is None:
+                first = u
+        return first or u0
 
     def _route(self, pose: Pose, B, u, n, phi: float, clear: float, p: dict, t: float):
         """Next waypoint around the ball toward the stage behind it. The way round is kept for
