@@ -1062,6 +1062,15 @@ def main(argv=None) -> int:
             except OSError as error:
                 print(f"[bridge] replay state save failed: {error!r}", file=sys.stderr, flush=True)
 
+    # Defined before the UDP thread starts: udp_loop calls it in every ack, and packets already wait on the socket.
+    def legs_off_now():
+        """For the acks while latched: the R3 action was confirmed, or the latest controller list shows no leg
+        controller active (a bridge started latched never fires R3). None while not latched."""
+        if not core.estopped:
+            return None
+        states = ctl["states"]
+        return bool(r3.confirmed or (states is not None and not any(states.get(c) == "active" for c in legs)))
+
     thread = threading.Thread(target=udp_loop, daemon=True)
     thread.start()
     print(f"[bridge] udp {args.bind}:{args.port} -> {args.topic} @ {args.rate:g} Hz, ttl {args.default_ttl}s, "
@@ -1093,14 +1102,6 @@ def main(argv=None) -> int:
         if confirmed:
             print("[bridge] R3 confirmed: no leg controller active; latency " + json.dumps(r3.latency_ms()), flush=True)
             save_latch()
-
-    def legs_off_now():
-        """For the acks while latched: the R3 action was confirmed, or the latest controller list shows no leg
-        controller active (a bridge started latched never fires R3). None while not latched."""
-        if not core.estopped:
-            return None
-        states = ctl["states"]
-        return bool(r3.confirmed or (states is not None and not any(states.get(c) == "active" for c in legs)))
 
     def on_lie_switch_done(fut):
         res = fut.result() if fut.done() and not fut.cancelled() and fut.exception() is None else None
