@@ -447,7 +447,7 @@ class RealOpsClient:
         self.posts, self.ops = [], {}
         self.out = {"status": json.dumps({"phase": status_phase}) + "\n" if status_phase else "ssh: timeout\n",
                     "ready": "".join(json.dumps(x) + "\n" for x in ready_lines), "down": ready_lines and ""}
-        self.connected, self.rc = connected, rc
+        self.connected, self.rc, self.seq = connected, rc, 0
 
     def state(self):
         return {"source": "camera", "dry_run_ops": False, "active": ["blue"], "ops": self.ops, "preset": {"stack": {}},
@@ -460,15 +460,41 @@ class RealOpsClient:
         self.posts.append((path, body))
         if path == "/robot":
             op = body["op"]
+            self.seq += 1
             self.ops["blue"] = {"op": op, "cmd": f"ssh mts {op}", "running": False, "out": self.out.get(op, ""),
-                                "rc": self.rc if op in ("ready", "getup") else 0}
-            return {"ok": True, "cmd": f"ssh mts {op}"}
+                                "rc": self.rc if op in ("ready", "getup") else 0, "seq": self.seq}
+            return {"ok": True, "cmd": f"ssh mts {op}", "seq": self.seq}
         return {"ok": True}
 
 
 READY_LINES = [{"phase": "begin", "ok": True, "elapsed": 0.0, "msg": "profile stock"},
                {"phase": "homed", "ok": True, "elapsed": 0.9, "msg": "homed", "speed_cap": 0.49, "heading_hold": "on"},
                {"phase": "ready", "ok": True, "elapsed": 11.2, "msg": "ready to play", "done": True}]
+
+
+def test_run_op_follows_its_op_by_seq_not_by_cmd_text():
+    """The app rewrites an op's cmd when it goes via a fallback host (app._ssh_via): comparing cmd text made every
+    fc.ctl robot command fail with "replaced by another op" while the op ran on. The op's seq tells it apart."""
+    class Fallback(RealOpsClient):
+        def post(self, path, body):
+            res = super().post(path, body)
+            if path == "/robot":
+                self.ops["blue"]["cmd"] = "ssh pi@10.0.0.7 " + body["op"]       # what _ssh_via leaves in ops[rid]
+            return res
+
+    c = Fallback("homed", READY_LINES)
+    op = ctl.run_op(c, "blue", {"op": "status"}, 5)
+    assert op["op"] == "status" and op["cmd"].startswith("ssh pi@10.0.0.7") and not op["running"]
+
+    class Replaced(RealOpsClient):
+        def post(self, path, body):
+            res = super().post(path, body)
+            if path == "/robot":
+                self.ops["blue"] = {**self.ops["blue"], "op": "down", "seq": self.seq + 1}   # same cmd text, newer op
+            return res
+
+    with pytest.raises(ctl.Fail, match=r"replaced by another op \(down\)"):
+        ctl.run_op(Replaced("homed", READY_LINES), "blue", {"op": "status"}, 5)
 
 
 def test_ready_refuses_to_home_without_flag(capsys):

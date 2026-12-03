@@ -285,11 +285,38 @@ def test_estop_pressed_during_getup_is_kept_and_resent_to_the_new_bridge(tmp_pat
         now = time.monotonic()
         with app.lock:
             app.estops["blue"].update(confirmed=False, t=now - 60)           # long ago: only the re-arm keeps it
+            app.ops["blue"]["t_confirm"] = now - 90                          # (a long Get up: its Yes came before the press)
             assert app._estop_pending(now) == {"blue"}
             app.ops["blue"]["t_end"] = now - fcapp.ESTOP_RESEND_S - 1
             assert app._estop_pending(now) == set()
             app.ops["blue"]["running"] = True
             assert app._estop_pending(now) == {"blue"}
+    finally:
+        app.close()
+
+
+def test_old_unconfirmed_estop_is_not_resent_to_the_bridge_of_a_later_get_up(tmp_path, monkeypatch):
+    """Dec 3 audit: an operator E-STOP no ack ever confirmed (its bridge was gone) was resent for as long as a later
+    Get up ran, however old: the freshly started bridge latched on it and the robot dropped at the end of the Get up.
+    That press is what the Get up re-arms (it clears the latch): only a press made after the Yes is resent."""
+    gate = threading.Event()
+    _fake_rearm_proc(monkeypatch, gate)
+    app = App("sim", runs_root=tmp_path / "runs", presets_dir=tmp_path / "presets")
+    try:
+        t_old = time.monotonic() - 60
+        with app.lock:
+            app._latch("blue", "operator", confirmed=False, t=t_old)
+            assert app._estop_pending(t_old + 1.0) == {"blue"} and app._estop_pending(time.monotonic()) == set()
+        assert app.robot_op({"robot": "blue", "op": "getup", "confirm": True})["ok"]
+        with app.lock:
+            assert app.ops["blue"]["running"] and app._rearming("blue", time.monotonic())
+            assert app._estop_pending(time.monotonic()) == set()             # was {"blue"}: the drop at the end
+        gate.set()
+        assert wait(lambda: "blue" not in app.estops, 2)                     # and the Get up re-arms it
+        app.estop("blue")                                                    # a press after it: the usual resend
+        with app.lock:
+            app.estops["blue"]["confirmed"] = False
+            assert app._estop_pending(time.monotonic()) == {"blue"}
     finally:
         app.close()
 
@@ -991,12 +1018,100 @@ def test_estop_ssh_plan_only_without_acks_or_with_an_op_in_flight(tmp_path, monk
         app.close()
 
 
+class _EstopLink:   # a link whose robot acks nothing: estop() only needs .estop
+    def estop(self, ids, burst=5, gap_s=0.02):
+        return list(ids)
+
+
+def _estop_runs(runs):
+    return [c for c in runs if c[-1].endswith("fcctl.sh estop")]
+
+
+def test_unconfirmed_estop_goes_over_ssh_by_itself(tmp_path, monkeypatch):
+    """Dec 3 audit: a bridge that died < CONNECTED_AGE_S before the press still looked linked, so the press sent no
+    fcctl estop: a 5-packet burst, ESTOP_RESEND_S of resends, then only "NOT CONFIRMED: press again". The loop now
+    sends the ssh e-stop itself, once per press, ESTOP_SSH_AFTER_S after a press no ack confirmed."""
+    app, runs, procs = _real_robot_app(tmp_path, monkeypatch)
+    try:
+        app._test_estop_gate.set()
+        app.link, app._lstat = _EstopLink(), {"blue": {"connected": True}, "red": {"connected": True}}
+        assert app.estop("blue")["ssh"] == []                           # looked linked, no op: UDP only
+        t = app.estops["blue"]["t"]
+        with app.lock:
+            app._estop_escalate(t + fcapp.ESTOP_SSH_AFTER_S - 0.1)
+            assert "blue" not in app._estop_ssh
+            app._lstat["blue"]["connected"] = False                     # (its acks have aged out by now)
+            app._estop_escalate(t + fcapp.ESTOP_SSH_AFTER_S)
+        assert wait(lambda: not app._estop_ssh["blue"]["running"], 2)
+        e = app.estops["blue"]
+        assert e["confirmed"] and e["legs_off"] and e["ssh"]["ok"] and len(_estop_runs(runs)) == 1
+        assert any("E-STOP blue: bridge not up, sending fcctl estop over ssh" in ev["msg"] for ev in app.events)
+        app.estops["blue"]["confirmed"] = False
+        with app.lock:
+            app._estop_escalate(t + 30.0)                               # once per press
+        assert not app._estop_ssh["blue"]["running"] and len(_estop_runs(runs)) == 1
+        # a press an ack confirmed in time, a press the operator has since confirmed a Get up over (that op re-arms
+        # it), dry-run ops and the sim: no ssh
+        assert app.estop("red")["ssh"] == []
+        t = app.estops["red"]["t"]
+        with app.lock:
+            app.estops["red"]["confirmed"] = True
+            app._estop_escalate(t + 30.0)
+            app.estops["red"]["confirmed"] = False
+            app.ops["red"] = {"op": "getup", "running": True, "t_confirm": t + 0.5}
+            app._estop_escalate(t + 30.0)
+            app.ops.pop("red")
+            app.dry_run_ops = True
+            app._estop_escalate(t + 30.0)
+            app.dry_run_ops, app.sim = False, object()
+            app._estop_escalate(t + 30.0)
+            app.sim = None
+            assert "red" not in app._estop_ssh and len(_estop_runs(runs)) == 1
+            app._estop_escalate(t + 30.0)                               # (and with none of them: sent)
+        assert wait(lambda: not app._estop_ssh["red"]["running"], 2) and len(_estop_runs(runs)) == 2
+        assert any("E-STOP red: not confirmed by the bridge, sending fcctl estop over ssh" in ev["msg"] for ev in app.events)
+    finally:
+        app.link = None
+        app.close()
+
+
+def test_a_later_estop_press_gets_its_own_ssh_and_only_that_confirms_it(tmp_path, monkeypatch):
+    """A press while an earlier press's fcctl estop still ran started no ssh, and the earlier result then marked the
+    later press confirmed. A result confirms only the press it was sent for; the later press gets its own ssh when
+    the running one ends."""
+    app, runs, procs = _real_robot_app(tmp_path, monkeypatch)           # link off: every press goes over ssh
+    try:
+        assert app.estop("blue")["ssh"] == ["blue"]                     # running (the fake Pi waits for the gate)
+        t1 = app.estops["blue"]["t"]
+        assert app.estop("blue")["ssh"] == []                           # pressed again meanwhile
+        e = app.estops["blue"]
+        assert e["t"] > t1 and e["ssh_sending"] and e["ssh_due"] == "bridge not up"
+        assert "sent over ssh" in app.state()["estop"]["blue"]["text"]
+        with app.lock:
+            app._estop_escalate(e["t"] + 30.0)                          # one fcctl estop per robot at a time
+        assert len(_estop_runs(runs)) == 1
+        app._test_estop_gate.set()
+        assert wait(lambda: not app._estop_ssh["blue"]["running"], 2)
+        assert not e["confirmed"] and "ssh" not in e and app.estops["blue"] is e   # the first result is not its own
+        with app.lock:
+            app._estop_escalate(time.monotonic())
+        assert wait(lambda: app._estop_ssh["blue"]["t"] == e["t"] and not app._estop_ssh["blue"]["running"], 2)
+        assert e["confirmed"] and e["ssh"]["ok"] and not e["ssh_sending"] and len(_estop_runs(runs)) == 2
+    finally:
+        app._test_estop_gate.set()
+        app.close()
+
+
 def test_estop_in_sim_never_uses_ssh(tmp_path, monkeypatch):
     calls = []
     monkeypatch.setattr(fcapp.subprocess, "run", lambda cmd, **kw: calls.append(cmd))
     app = App("sim", runs_root=tmp_path / "runs", presets_dir=tmp_path / "presets")
     try:
         assert app.estop("blue")["ssh"] == [] and calls == []
+        with app.lock:
+            app.estops["blue"]["confirmed"] = False
+            app._estop_escalate(time.monotonic() + 30.0)
+        assert "blue" not in app._estop_ssh and calls == []
     finally:
         app.close()
 
@@ -1050,6 +1165,34 @@ def test_link_or_camera_loss_pauses_a_match(idle):
             assert f.resume(now) and f.phase == "countdown"
             app._link_watch(lost, now + 30.0)   # still lost: no re-pause
             assert f.phase == "countdown"
+            # The link goes while the match is ALREADY paused (a Get up restarts that robot's bridge) and stays down
+            # past LINK_PAUSE_S: P reads "Resume without RED", the operator knows. Resume is not paused again one
+            # tick later (was: the first Resume re-paused, the second worked).
+            app._link_watch(ok, now + 31.0)
+            assert f.pause(now + 32.0, "Paused by the operator (P)")
+            app._link_watch(lost, now + 33.0)
+            app._link_watch(lost, now + 33.0 + LINK_PAUSE_S + 1.0)
+            assert f.phase == "paused" and f.pause_why.startswith("Paused by the operator")
+            assert app._play_action("resume", {})["ok"] and f.phase == "countdown"
+            app._link_watch(lost, now + 60.0)
+            assert f.phase == "countdown" and "red" in app.link_lost
+            # back, and a fresh drop during play pauses again after LINK_PAUSE_S
+            app._link_watch(ok, now + 61.0)
+            f._set("play", now + 61.0)
+            app._link_watch(lost, now + 62.0)
+            app._link_watch(lost, now + 62.0 + LINK_PAUSE_S)
+            assert f.phase == "paused" and f.pause_why == "RED NO LINK"
+            # a drop in a goal pause (or the kickoff walk / a restart) is not a pause yet; it is once play goes on
+            assert app._play_action("resume", {})["ok"]
+            app._link_watch(ok, now + 70.0)
+            f._set("goal", now + 70.0)
+            app._link_watch(lost, now + 71.0)
+            app._link_watch(lost, now + 71.0 + LINK_PAUSE_S + 1.0)
+            assert f.phase == "goal"
+            f._set("countdown", now + 78.0)
+            app._link_watch(lost, now + 78.1)
+            assert f.phase == "paused" and f.pause_why == "RED NO LINK"
+            assert f.resume(now) and f.phase == "countdown"
         finally:
             app.link = None
             app.link_lost.clear()

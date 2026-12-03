@@ -24,6 +24,7 @@ PROFILE_WALKER=w; PROFILE_LEG_CONTROLLERS="w"
 profile_env() { export ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-0}; }
 rosq() {  # fake graph: FAKE_TOPO=good|bad; walker state in $FC_ROOT/fake_walker; FAKE_SWITCH=refuse = latched gateway
   # FAKE_DEACT=ignore: deactivation answered ok but the walker stays active; FAKE_CTL=down: manager unreachable
+  # FAKE_DEACT=down: the deactivation alone gets no answer (rosq.py's reply then carries no controller list)
   # FAKE_CTL_DOWN_N / FAKE_SWITCH_DOWN_N=k: the first k controller lists / walker switches find no manager (a fresh
   # participant that has not discovered it yet: Dec 2 red). estop = rosq.py estop (/emergency_stop + legs off).
   local f=$FC_ROOT/fake_walker w=inactive ctl=${FAKE_CTL:-up} c n=0
@@ -42,6 +43,9 @@ rosq() {  # fake graph: FAKE_TOPO=good|bad; walker state in $FC_ROOT/fake_walker
   if [ "$1" = estop ]; then
     [ "${FAKE_DEACT:-ok}" = ignore ] || echo inactive > "$f"
     echo '{"ok":true,"emergency_stop":{"published":4,"subscribers":1},"deactivate":["w"],"controllers":{"w":"'$(cat "$f" 2>/dev/null || echo inactive)'"}}'; return
+  fi
+  if [ "$1" = switch ] && [ -z "$2" ] && [ "${FAKE_DEACT:-ok}" = down ]; then
+    echo '{"ok":false,"error":"controller_manager not reachable (no answer within 10 s)"}'; return
   fi
   if [ "$1" = switch ] && [ -z "$2" ] && [ "${FAKE_DEACT:-ok}" = ignore ]; then
     echo '{"ok":true,"deactivate":["w"],"controllers":{"w":"'$w'"}}'; return
@@ -866,6 +870,86 @@ def test_getup_after_an_operator_estop_with_the_walker_reading_active(fc):
     (fc.root / "run" / "estop.json").write_text('{"reason": "link"}')         # walker still reads active (limp)
     rc, out = fc.lines("getup")
     assert rc == 0 and phases(out) == ["begin", "rearmed", "homed", "standing_up", "standing", "bridge", "ready"], out
+
+
+def _limp_but_active(fc):
+    """After an E-STOP whose deactivation never landed: latched, the walker still reads active while limp (only a
+    deactivate -> activate cycle clears the stock walker's stop flag)."""
+    assert fc.lines("ready", "fake", "--confirm", "--stand-now")[0] == 0
+    latch = {"reason": "link", "r3": {"confirmed": False}}
+    (fc.root / "run" / "estop.json").write_text(json.dumps(latch))
+    (fc.root / "fake_rosq.log").write_text("")
+    return latch
+
+
+def _rosq_log(fc):
+    return (fc.root / "fake_rosq.log").read_text().splitlines()
+
+
+def _still_latched(fc, latch, out):
+    assert "rearmed" in phases(out) and not {"standing", "bridge", "ready"} & set(phases(out)), out
+    assert json.loads((fc.root / "run" / "estop.json").read_text()) == latch      # the same latch, put back
+    assert list((fc.root / "logs").glob("estop-*.json")) == []
+    assert _stand_switches(fc) == 0                                               # no stand request was sent
+    st = fc("status")
+    assert st["estopped"] is True and st["estop"]["reason"] == "link" and not st["bridge"]["alive"], st
+
+
+def _next_getup_cycles_the_walker(fc):
+    (fc.root / "fake_rosq.log").write_text("")
+    rc, out = fc.lines("getup")
+    assert rc == 0 and phases(out) == ["begin", "rearmed", "homed", "standing_up", "standing", "bridge", "ready"], out
+    log = _rosq_log(fc)
+    assert log.index("switch  w") < log.index("switch w w")                       # deactivate, then activate
+    assert not (fc.root / "run" / "estop.json").exists() and len(list((fc.root / "logs").glob("estop-*.json"))) == 1
+    assert fc("status")["phase"] == "ready"
+
+
+def test_getup_never_takes_an_unanswered_deactivation_for_legs_off(fc):
+    """Dec 3 audit (i): the walker cycle's deactivation got no answer, readiness.legs(None) said "active_legs":[]
+    and that passed for "legs off"; the stand request then found the limp walker already active = READY on a limp
+    robot. Now only a real answer counts, and the robot stays latched."""
+    latch = _limp_but_active(fc)
+    rc, out = fc.lines("getup", extra_env={"FAKE_DEACT": "down"})
+    assert rc == 1 and out[-1]["at"] == "rearm" and out[-1]["done"] and "still E-STOPPED" in out[-1]["msg"], out
+    _still_latched(fc, latch, out)
+    _next_getup_cycles_the_walker(fc)
+
+
+def test_a_refused_walker_cycle_keeps_the_latch_for_the_next_getup(fc):
+    """Dec 3 audit (ii): the deactivation was refused, Get up failed, but the latch was already archived: the next
+    Get up saw no latch, found the walker "active", said "already standing" and reported READY on a limp robot."""
+    latch = _limp_but_active(fc)
+    rc, out = fc.lines("getup", extra_env={"FAKE_DEACT": "ignore"})
+    assert rc == 1 and out[-1]["at"] == "rearm" and "still active" in out[-1]["msg"], out
+    _still_latched(fc, latch, out)
+    assert (fc.root / "fake_walker").read_text().strip() == "active"
+    _next_getup_cycles_the_walker(fc)
+
+
+def test_a_rearm_that_gets_no_controller_list_keeps_the_latch(fc):
+    """The same hole one step earlier: the controller list before the cycle never answers."""
+    latch = _limp_but_active(fc)
+    rc, out = fc.lines("ready", "--confirm", "--no-home", extra_env={"FAKE_CTL": "down", "FC_READY_STAND_TRIES": "1"})
+    assert rc == 1 and out[-1]["at"] == "stand" and "after 1 tries" in out[-1]["msg"], out
+    _still_latched(fc, latch, out)
+    _next_getup_cycles_the_walker(fc)
+
+
+def test_getup_after_an_operator_estop_sends_no_walker_cycle(fc):
+    """The normal path is unchanged: the bridge switched the legs off at the E-STOP, so Get up asks for the
+    controller list once, skips the cycle and activates the walker (nothing extra, nothing slower)."""
+    assert fc.lines("ready", "fake", "--confirm", "--stand-now")[0] == 0
+    r = fc("estop")
+    assert r["ok"] and r["legs"] == "off (confirmed by the bridge: no leg controller active)", r
+    (fc.root / "fake_rosq.log").write_text("")
+    rc, out = fc.lines("getup")
+    assert rc == 0 and phases(out) == ["begin", "rearmed", "homed", "standing_up", "standing", "bridge", "ready"], out
+    log = _rosq_log(fc)
+    assert log[:2] == ["controllers", "switch w w"], log
+    assert "switch  w" not in log and log.count("controllers") == 1 and _stand_switches(fc) == 1, log
+    assert not (fc.root / "run" / "estop.json").exists() and len(list((fc.root / "logs").glob("estop-*.json"))) == 1
+    assert fc("status")["phase"] == "ready"
 
 
 def test_getup_needs_a_running_stack(fc):

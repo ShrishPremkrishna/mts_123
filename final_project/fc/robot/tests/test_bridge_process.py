@@ -96,15 +96,15 @@ def free_port():
     return port
 
 
-def bridge_args(tmp, port):
-    return ["--robot-id", "blue", "--key-file", str(tmp / "link.key"), "--state-file", "", "--latch-file", "",
+def bridge_args(tmp, port, state_file=""):
+    return ["--robot-id", "blue", "--key-file", str(tmp / "link.key"), "--state-file", state_file, "--latch-file", "",
             "--port", str(port), "--bind", "127.0.0.1", "--no-mux-guard", "--imu-topic", ""]
 
 
-def start(tmp, port, script=BRIDGE, wrapper=None, stdout=subprocess.PIPE):
+def start(tmp, port, script=BRIDGE, wrapper=None, stdout=subprocess.PIPE, state_file=""):
     """wrapper: Python source run instead of the script (it gets the bridge argv as ARGV)."""
     e = {**os.environ, "PYTHONPATH": str(tmp / "stub")}
-    args = bridge_args(tmp, port)
+    args = bridge_args(tmp, port, state_file)
     if wrapper is None:
         cmd = [sys.executable, "-u", str(script), *args]
     else:
@@ -256,3 +256,64 @@ def test_exception_in_the_receive_path_exits_nonzero_with_the_traceback(env):
     assert "[bridge] FATAL udp thread died: RuntimeError('injected ack failure')" in out, out
     assert "Traceback (most recent call last)" in out and "in boom" in out
     assert "[bridge] FATAL udp receiver gone" in out and "[bridge] exit {" in out   # the normal shutdown ran
+
+
+def test_a_slow_disk_never_stalls_the_main_loop_and_the_exit_save_is_last(env):
+    """Dec 2 floor: the 1 Hz replay-state save (fsync on the SD card) ran on the main thread and stalled spin, the
+    guards and the 50 Hz publish for 0.6-1.9 s. Here every write takes 1 s: the main loop's longest gap between
+    spins stays short, the writes never overlap (same tmp file), and the last one is the synchronous save at exit
+    with the newest state."""
+    port, state = free_port(), env / "bridge_state.json"
+    p = start(env, port, state_file=str(state), wrapper=textwrap.dedent("""
+        import json, os, signal, threading, time
+        import rclpy
+        import drive_bridge as db
+        real, busy, gap, n = db.save_replay_state, [], [None, 0.0], [0]
+        marks = os.path.dirname(ARGV[ARGV.index("--state-file") + 1])
+        def slow(path, state):
+            who = threading.current_thread().name
+            if busy:
+                print("[test] OVERLAP", flush=True)
+            busy.append(who)
+            try:
+                if who != "MainThread":
+                    n[0] += 1
+                    open(os.path.join(marks, "writing%d" % n[0]), "w").close()
+                time.sleep(1.0)
+                real(path, state)
+                print("[test] wrote " + json.dumps({"by": who, "seq": state["last_seq"]}), flush=True)
+            finally:
+                busy.pop()
+        spin = rclpy.spin_once
+        def spin_once(node, timeout_sec=None):
+            now = time.monotonic()
+            if gap[0] is not None:
+                gap[1] = max(gap[1], now - gap[0])
+            gap[0] = now
+            spin(node, timeout_sec=timeout_sec)
+        db.save_replay_state, rclpy.spin_once = slow, spin_once
+        signal.signal(signal.SIGTERM, db._sigterm)
+        rc = db.main(ARGV)
+        print("[test] worst_gap %.3f" % gap[1], flush=True)
+        sys.exit(rc)
+    """))
+    snd = Sender(port)
+    try:
+        end = time.monotonic() + 20
+        while time.monotonic() < end and p.poll() is None and not (env / "writing3").exists():
+            time.sleep(0.01)
+        assert (env / "writing3").exists() and p.poll() is None
+        p.terminate()                  # during the writer's third write: the exit save must wait for it
+        out, _ = p.communicate(timeout=15)
+    finally:
+        snd.close()
+        stop(p)
+    assert p.returncode == 0 and "OVERLAP" not in out and "save failed" not in out, out
+    wrote = [json.loads(l.split("wrote ", 1)[1]) for l in out.splitlines() if l.startswith("[test] wrote ")]
+    who, seqs = [w["by"] for w in wrote], [w["seq"] for w in wrote]
+    assert who[0] == "MainThread" and who[-1] == "MainThread" and set(who[1:-1]) == {"state-saver"}, out
+    assert len(wrote) == 5 and seqs == sorted(seqs) and seqs[-1] > seqs[-2] > 0, out   # startup, 3 periodic, exit
+    assert db.load_replay_state(str(state))["last_seq"] == seqs[-1]                    # the exit save is on the disk
+    assert [f for f in os.listdir(env) if f.startswith("bridge_state")] == ["bridge_state.json"]
+    gap = float(out.split("[test] worst_gap ", 1)[1].split()[0])
+    assert gap < 0.5, out                                      # the old in-loop save: >= 1.0

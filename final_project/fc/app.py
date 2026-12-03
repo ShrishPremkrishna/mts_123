@@ -154,6 +154,7 @@ STACK_HEADING_HOLD = ("on", "off")
 STOCK_SPEED_CAP = 0.49                             # walker cap without --speed-cap
 STACK_BACK_CAP = (0.30, 0.60)                      # = robot/stack_overlay.py BACK_CAP_RANGE (walker max_vx_backward)
 ESTOP_RESEND_S = 3.0                               # after the burst, resend e-stop each tick until an ack confirms it
+ESTOP_SSH_AFTER_S = 1.0                            # an operator E-STOP no ack confirmed by then also goes over ssh
 KICKOFF_ABSENT_S = 3.0     # a playing robot not seen this long is gone (a tag blip is shorter): the kickoff stops
                            # waiting for it; no playing robot seen this long pauses a match (camera lost)
 
@@ -1051,6 +1052,7 @@ class App:
                 self._ball_track.append((b.t, b.x, b.y))
             lstat = self._lstat = self.link_status()
             self._health_watch(lstat)
+            self._estop_escalate(now)
             self._link_watch(lstat, now)
             cmds, debug = {}, {}
             self.tasks = self._coach_tasks(world)
@@ -1289,9 +1291,12 @@ class App:
 
     def _estop_pending(self, now: float) -> set[str]:
         """Robots that get an e-stop packet this tick: operator presses not yet confirmed by an ack, for
-        ESTOP_RESEND_S after the press, and for as long as a Ready / Get up restarts that robot's bridge."""
+        ESTOP_RESEND_S after the press, and, for a press made after the operator confirmed a Ready / Get up, for as
+        long as that op restarts the robot's bridge. An older unconfirmed press is what that op re-arms (_stream_body
+        clears it by the same t_confirm rule): resent, it would latch the new bridge and drop the robot again."""
         return {rid for rid, e in self.estops.items() if not e["confirmed"] and e["by"] == "operator"
-                and (now - e["t"] < ESTOP_RESEND_S or self._rearming(rid, now))}
+                and (now - e["t"] < ESTOP_RESEND_S or (self._rearming(rid, now)
+                                                     and e["t"] >= self.ops[rid].get("t_confirm", -math.inf)))}
 
     def _rearming(self, rid: str, now: float) -> bool:
         """A Ready / Get up for rid is running or ended < ESTOP_RESEND_S ago: its bridge is restarted on the way, so
@@ -2351,6 +2356,8 @@ class App:
             out = {r: why for r, why in out.items() if why}
             if not f.resume(now):
                 return {"ok": False, "error": "not paused"}
+            for r in f.cfg:   # a link already down at this Resume is known to the operator (P's label names the
+                self.link_lost_t.pop(r, None)   # robot): only a drop after it pauses the match again (_link_watch)
             if out:
                 self.say("Resumed without " + "; ".join(out.values()))
             return {"ok": True, "phase": f.phase, "without": sorted(out)}
@@ -2644,10 +2651,11 @@ class App:
         via = self._estop_ssh_fire(ssh, t_press) if ssh else []
         return {"ok": True, "robots": targets, "sent": sent, "ssh": via}
 
-    def _estop_ssh_plan(self, targets: list[str]) -> list[tuple[str, str, dict | None]]:
+    def _estop_ssh_plan(self, targets: list[str], late: str = "") -> list[tuple[str, str, dict | None]]:
         """Robots whose E-STOP must also go over ssh (fcctl estop), as (rid, why, op to cancel): no bridge acks (the
         bridge starts only at the end of Ready, Dec 2 red: ~15 presses did nothing) or a Home / Ready / Get up /
-        start in flight (it would stand the robot after the press). Caller holds the lock."""
+        start in flight (it would stand the robot after the press). late (_estop_escalate): every target, with this
+        reason when neither holds. Caller holds the lock."""
         plan = []
         for rid in targets:
             r = self.cfg.get(rid)
@@ -2656,10 +2664,27 @@ class App:
             op = self.ops.get(rid) or {}
             inflight = op if op.get("running") and op.get("op") in ESTOP_SSH_OPS else None
             linked = self.link is not None and bool((self._lstat.get(rid) or {}).get("connected"))
-            if inflight is not None or not linked:
-                why = "bridge not up" if not linked else f"{self._op_name(inflight)} in flight"
+            if inflight is not None or not linked or late:
+                why = "bridge not up" if not linked else f"{self._op_name(inflight)} in flight" if inflight else late
                 plan.append((rid, why, inflight))
         return plan
+
+    def _estop_escalate(self, now: float) -> None:
+        """The loop's E-STOP backstop: an operator press also goes over ssh (fcctl estop, once per press) when no ack
+        confirmed it within ESTOP_SSH_AFTER_S and the press sent none (a bridge that died < CONNECTED_AGE_S before
+        the press still looked linked: a burst, ESTOP_RESEND_S of resends, then nothing), or when its own fcctl estop
+        had to wait for an earlier press's (_estop_ssh_fire). Never for a press the operator has since confirmed a
+        Home / Ready / Get up over (that op re-arms it). Only adds a stop path. Caller holds the lock."""
+        if self.sim is not None or self.dry_run_ops:
+            return
+        for rid, e in list(self.estops.items()):
+            cur, op = self._estop_ssh.get(rid) or {}, self.ops.get(rid) or {}
+            if (e["by"] != "operator" or cur.get("running") or cur.get("t") == e["t"]
+                    or (op.get("op") in ESTOP_SSH_OPS and op.get("t_confirm", -math.inf) > e["t"])):
+                continue
+            if e.get("ssh_due") or (not e["confirmed"] and now - e["t"] >= ESTOP_SSH_AFTER_S):
+                plan = self._estop_ssh_plan([rid], late=e.get("ssh_due") or "not confirmed by the bridge")
+                self._estop_ssh_fire(plan, e["t"])
 
     def _op_name(self, op: dict | None) -> str:
         o = (op or {}).get("op")
@@ -2682,15 +2707,19 @@ class App:
                     except (OSError, AttributeError):
                         pass
                 cancelled = f", {self._op_name(op)} cancelled"
-            cur = self._estop_ssh.get(rid)
-            if cur is not None and cur.get("running"):
-                self.say(f"E-STOP {rid}: {why}{cancelled}; fcctl estop over ssh already running", robot=rid)
-                continue
-            self._estop_ssh[rid] = {"running": True, "t": t_press, "why": why, "msg": None}
-            with self.lock:
-                e = self.estops.get(rid)
-                if e is not None:
+            with self.lock:   # (one fcctl estop per robot at a time: the press and the loop both come here)
+                cur, e = self._estop_ssh.get(rid), self.estops.get(rid)
+                busy = cur is not None and bool(cur.get("running"))
+                if not busy:
+                    self._estop_ssh[rid] = {"running": True, "t": t_press, "why": why, "msg": None}
+                if e is not None and e["t"] == t_press:
                     e["ssh_sending"] = True
+                    if busy:   # the running one was sent for an earlier press: this press gets its own when that
+                        e["ssh_due"] = why   # one ends (_estop_escalate), and only its own result confirms it
+            if busy:
+                self.say(f"E-STOP {rid}: {why}{cancelled}; fcctl estop over ssh already running, this press follows it",
+                         robot=rid)
+                continue
             self.say(f"E-STOP {rid}: {why}, sending fcctl estop over ssh{cancelled}", robot=rid)
             threading.Thread(target=self._estop_ssh_run, args=(rid, why, cancelled, t_press), daemon=True,
                              name=f"fc-estop-ssh-{rid}").start()
@@ -2722,7 +2751,7 @@ class App:
         with self.lock:
             state.update(running=False, ok=ok, msg=msg, rc=rc, t_end=time.monotonic())
             e = self.estops.get(rid)
-            if e is not None and e["t"] >= t_press:   # the latch of this press (or a later press), not cleared since
+            if e is not None and e["t"] == t_press:   # the latch of this press only (a later press gets its own ssh)
                 e["ssh"], e["ssh_sending"] = {"ok": ok, "msg": msg}, False
                 if ok:
                     e["confirmed"] = True

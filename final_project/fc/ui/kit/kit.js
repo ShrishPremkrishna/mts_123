@@ -4,6 +4,7 @@
 //                  the DOM in place, so a button under the pointer survives a text change and its click lands
 //   pulse()        restart a one-shot animation attribute (role flip, score pop)
 //   createStore()  one /state poller; screens subscribe
+//   createSlots(), stepGrid()   the guard for a button whose action changes by itself; a step on a grid of choices
 //   createOps()    the operations, from GET /api/ops plus screen-local view actions. Buttons, the key bar and
 //                  the keyboard all come from it; enabled/label/next-args come from /state avail[op], so a key
 //                  can never do something different from its button or from `fc.ctl op`.
@@ -78,25 +79,32 @@ document.body.insertAdjacentHTML("afterbegin", ICONS);
 // ---- store: one poller, many subscribers ----
 // poke(): poll now (after an op, so its effect shows without waiting for the next tick; a poll in flight is followed
 // by one more at once). stats: the last 50 polls' fetch and render times in ms (window.__fcStore.stats, for QA).
-export function createStore(url = "/state?lite=1", hz = 10) {
+// No answer: a poll that fails (app quit, JSON that does not parse) or is not answered within timeoutMs (app hung: the
+// fetch is aborted; without this a hung app looked alive, its clock still counting). `online` goes false at the SECOND
+// such poll in a row, so one slow or dropped poll of a healthy app shows nothing. stop(): end the polling (tests).
+const FAILS_OFFLINE = 2;
+export function createStore(url = "/state?lite=1", hz = 10, timeoutMs = 2000) {
   const subs = new Set(), stats = [];
-  let state = null, at = 0, online = true, timer = 0, inflight = false, again = false;
+  let state = null, at = 0, online = true, fails = 0, timer = 0, inflight = false, again = false, stopped = false;
   const tick = async () => {
     clearTimeout(timer);
+    if (stopped) return;
     if (inflight) { again = true; return; }
     inflight = true;
-    const t0 = performance.now();
-    try { state = await (await fetch(url, { cache: "no-store" })).json(); at = performance.now(); online = true; }
-    catch { online = false; }
+    const t0 = performance.now(), ac = new AbortController(), late = setTimeout(() => ac.abort(), timeoutMs);
+    try { state = await (await fetch(url, { cache: "no-store", signal: ac.signal })).json(); at = performance.now(); fails = 0; online = true; }
+    catch { online = ++fails < FAILS_OFFLINE; }
+    clearTimeout(late);
     const t1 = performance.now();
     for (const f of subs) { try { f(state, online); } catch (e) { console.error("render", e); } }   // a render bug must not look like a dead app
     stats.push({ fetch: t1 - t0, render: performance.now() - t1 }); if (stats.length > 50) stats.shift();
     inflight = false;
-    timer = setTimeout(tick, again ? 0 : online ? 1000 / hz : 300); again = false;
+    if (!stopped) timer = setTimeout(tick, again ? 0 : online ? 1000 / hz : 300);
+    again = false;
   };
   tick();
   const api = { subscribe: (f) => (subs.add(f), () => subs.delete(f)), get: () => state, at: () => at, online: () => online,
-                poke: () => { tick(); }, stats };
+                poke: () => { tick(); }, stop: () => { stopped = true; clearTimeout(timer); }, stats };
   if (typeof window !== "undefined") window.__fcStore = api;
   return api;
 }
@@ -117,6 +125,43 @@ export async function press(k, fn, sent = "Sent") {
   else presses.set(k, { text: r.ok ? sent : "Not sent", level: r.ok ? "ok" : "bad", until: performance.now() + 2500 });
   repaint(); setTimeout(() => repaint(), 2600);
   return r;
+}
+
+// ---- a button whose action changes with the state (the operator screen's PAUSE / RESUME / GO NOW slot) ----
+// Each action has its own data-k, so a press that straddles the change is dropped by the browser instead of landing
+// on the other action (morph). take(slot) guards the click that lands just AFTER a change; it returns
+//   "double"   a press was taken on this slot less than debounceMs ago (the second click of a double click lands on
+//              the next action and would undo the first): ignore it
+//   "changed"  the slot's action changed BY ITSELF (a fall paused the match, the countdown began) less than changedMs
+//              ago, so the operator aimed at the old action: ignore it and say "press again"
+//   null       take it. A slot that has been stable is never delayed, and the change the operator's own press causes
+//              (PAUSE became RESUME) is not "by itself": only the debounce holds their next press.
+// show(slot, k): every render says which action the slot shows. done(slot, ok): the taken press got its reply (its
+// change lands with the next poll, within ownMs).
+export function createSlots({ debounceMs = 700, changedMs = 500, ownMs = 1500, now = () => performance.now() } = {}) {
+  const shown = new Map(), taken = new Map(), own = new Map();   // slot -> {k, at} / when / until when the next change is the operator's
+  return {
+    show(slot, k) {
+      const was = shown.get(slot);
+      if (was && was.k === k) return;
+      const mine = now() < (own.get(slot) ?? -Infinity); own.delete(slot);
+      shown.set(slot, { k, at: was && !mine ? now() : -Infinity });
+    },
+    take(slot) {
+      const t = now(), s = shown.get(slot);
+      if (t - (taken.get(slot) ?? -Infinity) < debounceMs) return "double";
+      if (s && t - s.at < changedMs) return "changed";
+      taken.set(slot, t); own.set(slot, Infinity);
+      return null;
+    },
+    done(slot, ok = true) { if (own.get(slot) === Infinity) own.set(slot, ok ? now() + ownMs : -Infinity); },
+  };
+}
+// One step on a grid of choices from v (on the grid or not): d < 0 the largest value below v, d > 0 the smallest above
+// it; v itself at the ends.
+export function stepGrid(grid, v, d) {
+  const c = grid.filter((x) => d < 0 ? x < v : x > v);
+  return c.length ? (d < 0 ? Math.max(...c) : Math.min(...c)) : v;
 }
 
 export function post(path, body) {
@@ -237,7 +282,7 @@ export async function createOps(store, toast) {
     bindKeys(extra = {}) {
       if (window.FC_SAFETY_KEYS) window.FC_SAFETY_KEYS.done = (k, r) => {
         const o = extra.opts && extra.opts[k === "Space" ? "stop" : "estop"];
-        if (!r || !r.ok) toast((r && r.error) || "app not reachable: robots stop by themselves in 0.25 s", "bad");
+        if (!r || !r.ok) toast((r && r.error) || "NOT SENT: no answer from the app. If it quit, the robots zero their speed within 0.25 s (legs stay on)", "bad");
         else if (o && o.done) toast(o.done, o.level);
       };
       const name = (e) => e.code === "Space" ? "Space" : e.key === "Escape" ? "Esc" : e.key === "Tab" ? "Tab"

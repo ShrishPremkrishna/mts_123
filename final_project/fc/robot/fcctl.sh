@@ -915,6 +915,18 @@ _ready_estop_check() {
   ready_fail estop "E-STOP latched during $([ -n "${GETUP:-}" ] && echo 'Get up' || echo 'Ready') ($(_estop_why)): stopped, nothing more sent; legs off by the E-STOP. Check the robot, then Ready / Get up re-arms" 9
 }
 
+# _relatch : a re-arm (step 0 archived the latch) that ends before step 2 saw the legs off puts the latch back: the
+# robot stays E-STOPPED and the next Ready / Get up cycles the walker again. Without it the next press found no
+# latch and a walker still reading "active" while limp, said "already standing" and ended READY (Dec 3 audit).
+# A newer latch (an E-STOP during this Ready) is kept. Reads cmd_ready's rearmed / rearm_arch / why.
+_relatch() {
+  [ "$rearmed" = 1 ] || return 0
+  _estopped && return 0
+  mv -f "$rearm_arch" "$FC_RUN/estop.json" 2> /dev/null ||
+    ( umask 077; printf '{"reason":"%s","by":"fcctl ready: re-arm not finished"}\n' "$(jesc "${why:-unknown}")" > "$FC_RUN/estop.json" )
+  fc_log "re-arm not finished: e-stop latch (${why:-unknown}) put back"
+}
+
 # _stand_why SWITCH_JSON : the stand refusal in words for the progress line
 _stand_why() {
   local why; why=$(_json_field "$1" error)
@@ -932,7 +944,7 @@ cmd_getup() {
 }
 
 cmd_ready() {
-  local name="" confirm="" stand_now="" bridge=1 a rearmed=0 skip_imu="" no_home=""
+  local name="" confirm="" stand_now="" bridge=1 a rearmed=0 rearm_arch="" skip_imu="" no_home=""
   UPRIGHT_DONE=""
   READY_T0=$(_now)
   while [ $# -gt 0 ]; do
@@ -991,7 +1003,8 @@ cmd_ready() {
     if fc_alive bridge; then
       bash "$HERE/fcctl.sh" bridge stop > /dev/null 2>> "$FC_LOGS/ready.log" 8>&- || ready_fail rearm "latched bridge did not stop; see ~/fc-v1/logs/bridge.log" 1
     fi
-    mv -f "$FC_RUN/estop.json" "$FC_LOGS/estop-$(date -u +%Y%m%dT%H%M%SZ).json" 2>/dev/null || rm -f "$FC_RUN/estop.json"
+    rearm_arch=$FC_LOGS/estop-$(date -u +%Y%m%dT%H%M%SZ).json
+    mv -f "$FC_RUN/estop.json" "$rearm_arch" 2>/dev/null || rm -f "$FC_RUN/estop.json"
     rearmed=1
     emit rearmed true "e-stop (${why:-unknown}) cleared by the operator; standing up again" ",\"estop\":\"$(jesc "${why:-unknown}")\""
   fi
@@ -1078,13 +1091,16 @@ print("|".join(f(k) for k in ("speed_cap_effective","back_cap_effective","headin
     st=$(_legs "$(rosq controllers 2>> "$FC_LOGS/ready.log")")
     [[ "$st" == *'"reachable":true'* ]] && break
     n=$((n + 1))
-    [ "$n" -lt "$tries" ] || ready_fail stand "controller manager not answering after $n tries (fcctl.sh status: is the stack healthy?)" 1
+    [ "$n" -lt "$tries" ] || { _relatch; ready_fail stand "controller manager not answering after $n tries (fcctl.sh status: is the stack healthy?)" 1; }
     emit standing_up true "controller list retry $((n + 1))/$tries: controller manager not answering yet"
   done
   if [ "$rearmed" = 1 ] && [[ "$st" != *'"active_legs":[]'* ]]; then
     # after an e-stop a leg controller may still read active while limp (its estop flag clears only on activation)
     st=$(_legs "$(rosq switch "" "$PROFILE_LEG_CONTROLLERS" 2>> "$FC_LOGS/ready.log")")
-    [[ "$st" == *'"active_legs":[]'* ]] || ready_fail rearm "could not deactivate the e-stopped leg controllers: R3, then fcctl.sh down" 1
+    # legs off counts only on a real answer: with none, _legs also says "active_legs":[], and the stand below then
+    # found the limp walker "already active" = READY on a limp robot. Not confirmed: stay latched (_relatch).
+    [[ "$st" == *'"reachable":true'* && "$st" == *'"active_legs":[]'* ]] ||
+      { _relatch; ready_fail rearm "could not deactivate the e-stopped leg controllers (no answer, or still active): still E-STOPPED, press Get up / Ready again; if it repeats, fcctl.sh down" 1; }
   fi
   if [[ "$st" == *'"walker_active":true'* ]]; then
     emit standing true "already standing on $PROFILE_WALKER"

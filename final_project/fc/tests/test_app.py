@@ -1275,7 +1275,8 @@ def test_presets_never_stack(server):
 def test_show_settings_are_plain_params():
     from fc.core import load_params
     p = load_params()       # the show runs with whatever brain preset is loaded (play)
-    assert p["match_s"] == 90 and p["celebrate_style"] != "none" and p["restart_mode"] == "kickoff"
+    # celebrate_style none for the show (Dec 3): the scorer's spin is an unguarded turn right next to the goal
+    assert p["match_s"] == 90 and p["celebrate_style"] == "none" and p["restart_mode"] == "kickoff"
     assert {"kickoff_x_frac", "countdown_s", "celebrate_s", "celebrate_other"} <= set(p)
 
 

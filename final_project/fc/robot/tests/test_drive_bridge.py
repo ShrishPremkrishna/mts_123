@@ -3,6 +3,8 @@ import json
 import math
 import os
 import sys
+import threading
+import time
 
 import pytest
 
@@ -650,6 +652,136 @@ def test_replay_state_overwrite_keeps_0600(tmp_path):
     assert os.stat(path).st_mode & 0o777 == 0o600 and db.load_replay_state(str(path))["last_seq"] == -1
 
 
+class SlowDisk:
+    """save_replay_state stand-in: every write waits for release(); records (thread, state) when a write ends
+    and flags two writes at once."""
+
+    def __init__(self, fail_first=False):
+        self.started, self.gate = threading.Semaphore(0), threading.Semaphore(0)
+        self.done, self.active, self.overlap, self.fail = [], 0, False, fail_first
+
+    def __call__(self, path, state):
+        self.overlap = self.overlap or self.active > 0
+        self.active += 1
+        self.started.release()
+        try:
+            assert self.gate.acquire(timeout=10)
+            if self.fail:
+                self.fail = False
+                raise OSError(28, "No space left on device")
+            self.done.append((threading.current_thread().name, state, path))
+        finally:
+            self.active -= 1
+
+    def wait_started(self):
+        assert self.started.acquire(timeout=10)
+
+    def release(self):
+        self.gate.release()
+
+
+def test_state_saver_never_blocks_the_caller_and_the_latest_state_wins():
+    """Dec 2: the 1 Hz fsync'd save ran on the control thread and stalled it 0.6-1.9 s. Now the loop only hands the
+    state over: submit() returns at once whatever the disk does, and states that arrive during a write collapse
+    to the newest one (never a queue)."""
+    disk = SlowDisk()
+    saver = db.StateSaver("/x/state.json", write=disk)
+    saver.submit({"last_seq": 1})
+    disk.wait_started()                                       # the write of seq 1 is now stuck in the "disk"
+    t0 = time.monotonic()
+    for seq in (2, 3, 4):
+        saver.submit({"last_seq": seq})                      # the main loop's call: returns while the write hangs
+    assert time.monotonic() - t0 < 0.2 and disk.done == [] and disk.active == 1
+    disk.release()
+    disk.wait_started()                                       # second write: the newest state only
+    disk.release()
+    saver.close()
+    assert [(who, st["last_seq"], path) for who, st, path in disk.done] == [
+        ("state-saver", 1, "/x/state.json"), ("state-saver", 4, "/x/state.json")]
+    assert not disk.overlap and not saver._thread.is_alive()
+
+
+def test_state_saver_close_waits_for_the_write_so_the_final_save_is_last_and_whole(tmp_path):
+    """Shutdown order in main(): saver.close(), then the synchronous save. Both use the same tmp file, so the
+    final save must start only after the writer's write ended, and must be the one left on the disk."""
+    path = str(tmp_path / "state.json")
+    disk = SlowDisk()
+
+    def write(p, state):
+        disk(p, state)
+        db.save_replay_state(p, state)
+
+    saver = db.StateSaver(path, write=write)
+    saver.submit({"newest_t": 1.0, "sid": "s", "last_seq": 5, "retired": []})
+    disk.wait_started()
+    saver.submit({"newest_t": 2.0, "sid": "s", "last_seq": 6, "retired": []})   # pending at shutdown: dropped
+    final = {"newest_t": 3.0, "sid": "s", "last_seq": 7, "retired": []}
+    order = []
+
+    def shutdown():                                           # what main()'s finally does
+        saver.close()
+        order.append(("closed", disk.active, list(disk.done)))
+        write(path, final)
+
+    t = threading.Thread(target=shutdown, name="main-shutdown")
+    t.start()
+    t.join(timeout=0.3)
+    assert t.is_alive() and order == []                       # close() waits: the writer is still in its write
+    disk.release()                                            # the writer's write ends
+    disk.wait_started()                                       # only now the final save starts
+    assert order[0][0] == "closed" and order[0][1] == 0 and [d[1]["last_seq"] for d in order[0][2]] == [5]
+    disk.release()
+    t.join(timeout=10)
+    assert not t.is_alive() and not disk.overlap and not saver._thread.is_alive()
+    assert [(who, st["last_seq"]) for who, st, _ in disk.done] == [("state-saver", 5), ("main-shutdown", 7)]
+    assert db.load_replay_state(path) == final                # complete, and the newest
+    assert os.listdir(tmp_path) == ["state.json"]             # no tmp file left behind
+
+
+def test_state_saver_reports_a_failed_write_and_keeps_saving(tmp_path, capsys):
+    disk = SlowDisk(fail_first=True)
+    saver = db.StateSaver(str(tmp_path / "s.json"), write=disk)
+    saver.submit({"last_seq": 1})
+    disk.wait_started()
+    disk.release()                                            # this write raises OSError(ENOSPC)
+    saver.submit({"last_seq": 2})
+    disk.wait_started()
+    disk.release()
+    saver.close()
+    assert [st["last_seq"] for _, st, _ in disk.done] == [2]  # the writer survived the failure
+    err = capsys.readouterr().err
+    assert "[bridge] replay state save failed: OSError(28, 'No space left on device')" in err
+
+    def boom(path, state):                                    # not an OSError either: reported, never fatal
+        raise ValueError("Out of range float values are not JSON compliant")
+
+    saver = db.StateSaver("/x", write=boom)
+    saver.submit({"last_seq": 3})
+    saver.close()                                             # close right after submit may drop it: both are fine
+    saver = db.StateSaver("/x", write=boom)
+    saver.submit({"last_seq": 3})
+    end = time.monotonic() + 10
+    while "ValueError" not in (err := err + capsys.readouterr().err) and time.monotonic() < end:
+        time.sleep(0.01)
+    assert "[bridge] replay state save failed: ValueError(" in err and saver._thread.is_alive()
+    saver.close()
+
+
+def test_state_saver_default_write_is_the_durable_one_and_idle_close_returns(tmp_path):
+    path = tmp_path / "s.json"
+    saver = db.StateSaver(str(path))
+    st = core().replay_state()
+    saver.submit(st)
+    end = time.monotonic() + 10
+    while not path.exists() and time.monotonic() < end:
+        time.sleep(0.01)
+    saver.close()
+    assert db.load_replay_state(str(path)) == st and os.stat(path).st_mode & 0o777 == 0o600
+    idle = db.StateSaver(str(path))                           # nothing ever submitted (a silent link)
+    idle.close()
+    assert not idle._thread.is_alive()
+
+
 # ---------------------------------------------------------------- SPEC v1.1: e-stop, fallen cutoff, vx ceiling
 
 def test_estop_packet_parses_with_zero_motion_whatever_it_says():
@@ -748,6 +880,23 @@ def test_r3_tracker_sends_once_retries_and_confirms():
     t2 = db.R3Tracker(["w"], retry_s=0.1, max_tries=2)
     t2.fire(0.0); t2.sent(0.0); t2.sent(0.2)
     assert not t2.due(9.0)                                       # gives up after max tries (logged by the caller)
+
+
+def test_r3_latency_survives_a_key_added_while_it_is_read():
+    """r3_fire (UDP thread) adds "emergency_stop" to times while the main loop builds the latch record: iterating
+    the live dict raised "dictionary changed size during iteration", which the main loop's save_latch does not
+    catch (mid E-STOP). Made deterministic: a value that adds a key the moment it is read."""
+    t = db.R3Tracker(["w"])
+    t.fire(1.0)
+
+    class Racing(float):
+        def __sub__(self, other):
+            t.times["emergency_stop"] = 1.004               # what the other thread does
+            return float(self) - other
+
+    t.times["switch_sent"] = Racing(1.002)
+    assert t.latency_ms() == {"switch_sent": 2.0}
+    assert t.latency_ms() == {"switch_sent": 2.0, "emergency_stop": 4.0}
 
 
 def test_latch_file_roundtrip_and_fail_closed(tmp_path):

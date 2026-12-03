@@ -117,7 +117,7 @@
     const b = document.querySelector(`[data-safety="${k === "Space" ? "stop" : "estop"}"]`);
     if (b) { clearTimeout(b.fcT); b.dataset.pressed = "SENDING"; }
     return fetch("/action", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
-      .then((r) => r.json()).catch(() => ({ ok: false, error: "app not reachable: robots stop by themselves in 0.25 s (legs on)" }))
+      .then((r) => r.json()).catch(() => ({ ok: false, error: "NOT SENT: no answer from the app. If it quit, the robots zero their speed within 0.25 s (legs stay on)" }))
       .then((r) => {
         if (b) { b.dataset.pressed = r && r.ok ? "SENT" : "NOT SENT"; b.fcT = setTimeout(() => { delete b.dataset.pressed; }, 2500); }
         if (keys.done) keys.done(k, r);
@@ -164,11 +164,11 @@
   <section class="strip" id="strip" aria-label="Robots"></section>
 </div>
 <div class="switching" id="switching"><div class="plate display"><span id="switchingT"></span></div></div>
-<div class="offline" id="offline"><b>App not reachable</b><span>Robots stop by themselves within 0.25 s. Restart fc/run.sh.</span></div>
+<div class="offline" id="offline"><b>App not reachable</b><span>No answer from the app. If it quit, the robots zero their speed within 0.25 s (legs stay on).</span><span>If they still move: STOP ALL / E-STOP ALL, top right. If the app quit: start fc/run.sh again.</span></div>
 <script type="module">
-import { h, patch, pulse, keyOf, NAME, cap, clock, createStore, createOps, createToast, press, pressOf, setRepaint } from "/kit/kit.js";
+import { h, patch, pulse, keyOf, NAME, cap, clock, createStore, createOps, createToast, press, pressOf, setRepaint, createSlots, stepGrid } from "/kit/kit.js";
 import { createPitch, fieldKeys, fieldUi, FIELD_SHIFT } from "/kit/pitch.js";
-import { robotCard, cameraCard, setupAllBar, goalsRow } from "/kit/robots.js";
+import { robotCard, cameraCard, setupAllBar, goalsRow, downNext } from "/kit/robots.js";
 const $ = (id) => document.getElementById(id);
 const store = createStore(), toast = createToast();
 const ops = await createOps(store, toast);
@@ -262,15 +262,15 @@ function renderCenter(s) {
   const items = s.play.ticker.slice(-3).reverse();
   patch($("ticker"), items.map((x) => x.n).join(), () => items.map((x) => h("div", { class: "tick", "data-team": x.team || null, "data-kind": x.kind }, x.text)));
 }
-// paused match: why (a robot DOWN pauses it), who is down (the steps are on its card), the auto-end countdown (param
+// paused match: why (a robot DOWN pauses it), who is down and its card's own next button (robots.downNext: Get up,
+// Home with the stack off, Re-arm), the auto-end countdown (param
 // pause_end_s; the server ends it, this only shows the time; it waits while a Get up runs). Resume / End: right.
 function pausePanel(s, f) {
   const down = f.playing.filter((rid) => s.estop[rid]), why = f.pause_why || "Paused", bad = down.length > 0 || why.startsWith("E-STOP");
   return h("div", { class: "pausebox", "data-level": bad ? "bad" : null },
     h("div", { class: "plate title display" }, h("span", null, "PAUSED")),
     h("div", { class: "why" }, why.replace(" (P)", "")),
-    h("div", { class: "next" }, down.length ? `${down.map(NAME).join(" + ")} down: Get up on ${down.length > 1 ? "their cards" : "its card"} below, then Resume`
-      : "Resume or End: right"),
+    h("div", { class: "next" }, down.length ? downNext(s, down) : "Resume or End: right"),
     f.pause_end_left == null ? null : h("div", { class: "auto num" }, f.pause_held
       ? ["A robot is getting up: auto-end waits (", h("b", null, clock(f.pause_end_left)), " after it)"]
       : ["No resume: the match ends by itself in ", h("b", null, clock(pauseLeft(f)))]));
@@ -279,16 +279,20 @@ function pausePanel(s, f) {
 // ---- game controls: Start, Pause / Resume, Restart, End; who plays; match length ----
 const LENGTHS = [60, 90, 120, 150, 180, 240, 300];
 const avail = (name) => ops.get(name) ? ops.avail(name) : { enabled: false, reason: "not in this app yet" };
-// one big button: title, one-line state, pending -> sent / not sent at once (kit.press). A double click is one press:
-// PAUSE / RESUME / GO NOW are one button whose action changes with the match, so the second click of a double click
-// landed on the next action and undid the first (Dec 3 audit). The stops and the robot cards are not held back.
-const gbtnAt = new Map();        // k -> when its last press was taken
-function gbtn(k, title, line, { tone, enabled, run }) {
-  const p = pressOf(k);
+// one big button: title, one-line state, pending -> sent / not sent at once (kit.press). PAUSE / RESUME / GO NOW share
+// one place (slot "toggle") whose action changes with the match; each has its own data-k, and kit.createSlots holds
+// back the two clicks that would run the wrong one (Dec 3 audit): the second click of a double click (it landed on
+// the next action and undid the first), and a click within 0.5 s of the button changing by itself (a fall paused the
+// match, the countdown began). A stable button is never delayed. The stops and the robot cards are not held back.
+const slots = createSlots();
+function gbtn(k, title, line, { tone, enabled, run, slot = k }) {
+  slots.show(slot, k);
+  const p = pressOf(slot);
   return h("button", { class: "gbtn", type: "button", "data-k": k, "data-tone": enabled ? tone || null : null, "aria-disabled": String(!enabled),
     title: line, onclick: (e) => { e.currentTarget.blur(); if (!enabled) { toast(line, "bad"); return; }
-      const now = performance.now(); if (now - (gbtnAt.get(k) ?? -1e9) < 700) return;
-      gbtnAt.set(k, now); press(k, run); } },
+      const no = slots.take(slot);
+      if (no) { if (no === "changed") toast("The button just changed: press again", "bad"); return; }
+      press(slot, run).then((r) => slots.done(slot, !!(r && r.ok))); } },
     h("b", null, title, p ? h("em", { "data-level": p.level }, p.text) : null), h("small", null, line));
 }
 const opRun = (name, args = {}, opts = {}) => () => ops.run(name, args, opts);
@@ -298,16 +302,17 @@ function controls(s) {
   const st = avail("match.play_here");
   out.push(gbtn("start", "START", f ? "A match is on: Restart or End it" : st.enabled ? "Countdown, then play from where robots and ball are" : st.reason,
     { tone: "go", enabled: st.enabled && !f, run: opRun("match.play_here") }));
-  // Pause / Resume: one toggle. Waiting for the ball after a goal: Go now (the ball is never seen still)
+  // Pause / Resume: one place (slot "toggle"), a data-k per action. Waiting for the ball after a goal: Go now (the
+  // ball is never seen still)
   if (ph === "paused") {
     const r = avail("match.resume");
-    out.push(gbtn("pause", r.label ? r.label.toUpperCase() : "RESUME", r.enabled ? "Countdown, then play goes on" : r.reason, { tone: "go", enabled: r.enabled, run: opRun("match.resume") }));
+    out.push(gbtn("resume", r.label ? r.label.toUpperCase() : "RESUME", r.enabled ? "Countdown, then play goes on" : r.reason, { slot: "toggle", tone: "go", enabled: r.enabled, run: opRun("match.resume") }));
   } else if (ph === "restart" || ph === "kickoff") {
     const g = avail("match.start_now");
-    out.push(gbtn("pause", "GO NOW", g.enabled ? "Ball placed but play has not gone on? Countdown now" : g.reason, { tone: "hold", enabled: g.enabled, run: opRun("match.start_now") }));
+    out.push(gbtn("gonow", "GO NOW", g.enabled ? "Ball placed but play has not gone on? Countdown now" : g.reason, { slot: "toggle", tone: "hold", enabled: g.enabled, run: opRun("match.start_now") }));
   } else {
     const p = avail("match.pause");
-    out.push(gbtn("pause", "PAUSE", p.enabled ? "Everyone holds still, the clock stops" : f ? p.reason : "No match running", { tone: "hold", enabled: p.enabled, run: opRun("match.pause") }));
+    out.push(gbtn("pause", "PAUSE", p.enabled ? "Everyone holds still, the clock stops" : f ? p.reason : "No match running", { slot: "toggle", tone: "hold", enabled: p.enabled, run: opRun("match.pause") }));
   }
   const rs = avail("match.restart");
   out.push(gbtn("restart", "RESTART", rs.enabled ? "New match at 0–0 (asks first)" : `Restart: ${rs.reason}`, { enabled: rs.enabled, run: opRun("match.restart") }));
@@ -322,9 +327,9 @@ function controls(s) {
         onclick: () => { if (!on) press("players", opRun("match.players", { robots: v }, { done: v.length > 1 ? "Both robots play" : `${NAME(v[0])} plays alone` })); } }, label);
     }))));
   // match length (param match_s): between matches
-  const len = s.params.match_s, i = LENGTHS.indexOf(len);
-  const setLen = (d) => { const j = i < 0 ? LENGTHS.findIndex((x) => x >= len) : Math.max(0, Math.min(LENGTHS.length - 1, i + d));
-    const v = LENGTHS[Math.max(0, j)]; if (v !== len) ops.run("params.set", { values: { match_s: v } }); };
+  // − the largest choice below it, + the smallest above it (a value off the list too); nothing at the ends
+  const len = s.params.match_s;
+  const setLen = (d) => { const v = stepGrid(LENGTHS, len, d); if (v !== len) ops.run("params.set", { values: { match_s: v } }); };
   out.push(h("div", { class: "opt" }, h("span", null, free ? "Match length" : "Match length (between matches)"),
     h("div", { class: "stepper" },
       h("button", { class: "btn", type: "button", "data-k": "shorter", "aria-disabled": String(!free), onclick: () => setLen(-1) }, "−"),

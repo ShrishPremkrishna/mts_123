@@ -74,6 +74,11 @@ constant in TUNE, measured or found in the sim; notes/brain.md has the experimen
                     aim (the dribble, the push frame, the fast-gait gate, the fence-ball aim) goes to the goal line
                     aim_open_m inside the post on the side away from it; the side is kept until the keeper is
                     aim_switch_m over onto it (_open_side, _aim)
+  aim_cone_deg      close to the attacked mouth, deg (0 = off): no aim more than this off straight-in, measured from the
+                    mouth's nearest point: a ball by a post just in front of the line is pushed in, not along the
+                    goal line to the far side (_aim)
+  end_along_deg     the attacked end fence beside the mouth, deg (0 = off: aim straight at the goal): the ball is pushed
+                    along that fence toward the mouth, this many deg off the fence (_wall_aim)
   gk_lag_s          keeper reaction delay, s (0 = off): the guard-line target (_gk_target) follows the ball as it was
                     gk_lag_s ago, so a quick change of direction beats it; the clear / sweep / block decisions, the
                     sweep's goal guard and the safety guards stay on the current ball (_gk_ball)
@@ -135,6 +140,10 @@ DEFAULTS = {
     # shoot past the keeper (_open_side, _aim), m, 0 = off: aim this far inside the post on the side away from the
     # keeper of the attacked goal
     "aim_open_m": 0.0,
+    # close to the attacked mouth, deg, 0 = off: the aim is never more than this off straight-in (measured from the
+    # nearest point of the mouth). A ball by a post just in front of the line was aimed at the far side of the mouth:
+    # a push along the goal line into the keeper, from a stage point outside the post against the end fence
+    "aim_cone_deg": 0.0,
     # keeper reaction delay (_gk_ball), s, 0 = off: the guard-line target follows the ball as it was this long ago
     "gk_lag_s": 0.0,
     # the gait as a decision (_gallop): "auto" = today (the gait follows the wanted vx), "trot" = never the fast gait
@@ -248,6 +257,10 @@ TUNE = {
     # (_feasible_dir steepens it as the stage needs: ~20 deg into the fence for a ball touching it); our own end
     # fence: along it away from the mouth, this far into the field (Dec 2 run 20261202T081924Z t 58-61 s)
     "wall_along_deg": 15.0,
+    # the attacked end fence beside the mouth, deg, 0 = off (aim straight at the goal: a ball a little off that fence
+    # beside the post was pressed 41-74 deg into it, Dec 3 audit): pushed along the fence toward the mouth, this
+    # many deg off the fence, like the side-fence rule; once it is in front of the mouth the normal aim takes over
+    "end_along_deg": 0.0,
     # corner ball (_corner_ball): the ball surface within corner_gap_m of both fences (the ball held >= ball_radius
     # off each, _ball_in) is not pressed: the attacker stands corner_off_m (centres) off it toward the field centre,
     # facing it (a referee frees it), until the ball has moved corner_release_m from where it was caught
@@ -1110,14 +1123,20 @@ class Brain:
             return None
         if len(near) == 2:   # near two fences, not in the corner (_corner_ball): never into the corner
             if B[0] * self.att_x > 0:
-                return None  # the attacked end: toward the goal, along the end fence into the mouth
-            near = ["y"]     # our own end: along the side fence toward the attack end
+                if p["end_along_deg"] <= 0:
+                    return None  # the attacked end: toward the goal, along the end fence into the mouth
+                near = ["x"]     # ... end_along_deg on: along the end fence toward the mouth (below)
+            else:
+                near = ["y"]     # our own end: along the side fence toward the attack end
         if near[0] == "y":
             a = math.radians(p["wall_along_deg"])
             return math.copysign(math.cos(a), aim[0] - B[0]), -math.copysign(math.sin(a), B[1])
         if B[0] * self.own_x > 0:   # our own end fence: along it away from our mouth, toward the side fence and the
             a = math.radians(p["wall_along_deg"])   # field (never toward our goal line)
             return math.copysign(math.sin(a), self.att_x), math.copysign(math.cos(a), B[1])
+        if p["end_along_deg"] > 0:   # the attacked end fence beside the mouth: along it toward the mouth, off the fence
+            a = math.radians(p["end_along_deg"])
+            return -math.copysign(math.sin(a), self.att_x), -math.copysign(math.cos(a), B[1])
         return None  # the attacked end fence: the goal is in that fence, aim straight (it slides along into the mouth)
 
     def _corner_ball(self, B, p: dict) -> bool:
@@ -1278,8 +1297,11 @@ class Brain:
         db = math.radians(p["goto_db_deg"] if db_deg is None else db_deg)
         if db <= 0:
             return wz
-        self.head_on = abs(err) > (db if self.head_on else 2 * db)
-        if not self.head_on or wz == 0.0:
+        # a law whose own wz is 0 has finished its turn: the latch goes with it. Only the dribble's line mode gets
+        # here with an error above the band (its own dribble_db_deg deadband, 7 deg, sits above goto_db_deg 6): the
+        # latch held on from 7 down to 6 deg sent the wz floor every time tag noise crossed 7 (wz 0.15, 0, 0.15, ...)
+        self.head_on = wz != 0.0 and abs(err) > (db if self.head_on else 2 * db)
+        if not self.head_on:
             return 0.0
         return math.copysign(max(abs(wz), p["wz_floor"]), wz)
 
@@ -1299,13 +1321,19 @@ class Brain:
     def _aim(self, B, p: dict, x: float):
         """Aim point in the attacked mouth for ball B: past its keeper (aim_side, aim_open_m on) on the goal line
         aim_open_m inside the far post (never closer than a ball radius); else at x the Coach's coach_aim_y, or the
-        ball's y times aim_y_frac."""
+        ball's y times aim_y_frac. aim_cone_deg on: at most that angle off straight-in from the mouth's nearest point."""
         f = self.f
         hw = f.goal_width / 2 - f.ball_radius
         if self.aim_side:
-            return self.att_x, self.aim_side * min(hw, f.goal_width / 2 - p["aim_open_m"])
-        ay = p.get("coach_aim_y")  # coach: the side of the mouth away from the opponent
-        return x, clamp(B[1] * p["aim_y_frac"] if ay is None else ay, -hw, hw)
+            x, y = self.att_x, self.aim_side * min(hw, f.goal_width / 2 - p["aim_open_m"])
+        else:
+            ay = p.get("coach_aim_y")  # coach: the side of the mouth away from the opponent
+            y = clamp(B[1] * p["aim_y_frac"] if ay is None else ay, -hw, hw)
+        if p["aim_cone_deg"] > 0:   # close to the mouth: straight in beats across it (aim_cone_deg)
+            lim = abs(x - B[0]) * math.tan(math.radians(p["aim_cone_deg"]))
+            yb = clamp(B[1], -hw, hw)
+            y = clamp(y, yb - lim, yb + lim)
+        return x, y
 
     def _frame(self, pose: Pose, B, p: dict, u0=None):
         """Push frame at ball B: u (toward the attack goal, or u0 as given), n, a, l, phi (module doc)."""

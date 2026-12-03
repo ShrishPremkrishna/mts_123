@@ -834,10 +834,12 @@ def run_op(c: Client, rid: str, body: dict, timeout: float, stream: bool = False
             continue
         res = c.post("/robot", {"robot": rid, **body})
     res = need_ok(res, f"{body.get('op')} {rid}")
-    cmd, printed, end = res.get("cmd"), set(), time.monotonic() + timeout
+    # this op is told from a later one by its seq, not its cmd text: the app rewrites cmd when the robots.json host
+    # does not answer and it goes via a fallback host (app._ssh_via), and every command here then "was replaced"
+    seq, printed, end = res.get("seq"), set(), time.monotonic() + timeout
     while True:
         op = (c.state().get("ops") or {}).get(rid)
-        if not op or op.get("cmd") != cmd:
+        if not op or op.get("seq") != seq:
             raise Fail(f"{body.get('op')} {rid}: replaced by another op ({(op or {}).get('op')})")
         if stream:
             for raw, obj in json_lines(op.get("out", "")):

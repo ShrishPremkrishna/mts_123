@@ -1236,6 +1236,29 @@ def test_jockey_heading_has_hysteresis_no_turn_bursts_on_tag_noise():
         assert not [x for x in wz if 0.0 < abs(x) < TUNE["wz_floor"] - 1e-9]
 
 
+def test_dribble_line_heading_does_not_twitch_at_its_own_deadband():
+    """Carrying the ball in line mode the heading law has its own deadband (dribble_db_deg 7: wz 0 below it) and then
+    passes through _head_db, whose latch let go only below goto_db_deg 6: after one real turn, an error hovering at
+    7 deg (tag noise) sent wz_floor, 0, wz_floor, ... every tick (floor: 2-4 weak turn bursts a minute of carrying).
+    A law whose own wz is 0 drops the latch: one turn above 12 deg, off once below 7, off until 12 again."""
+    q = {**COACH, "coach_task": "attack", "goto_db_deg": 6.0, "dribble_side_m": 0.0, "max_vx": 0.8}
+    assert TUNE["dribble_db_deg"] > q["goto_db_deg"]   # the two bands this test is about
+    b = Brain(BLUE, WF)
+    degs = [14.0] * 6 + [7.3, 6.7] * 27 + [14.0] * 3 + [3.0] * 8   # a real turn, the hover, a real turn again, done
+    wz = []
+    for i, deg in enumerate(degs):
+        t = i / 30
+        w = World(t, Ball(0.0, 0.0, 0.3, 0.0, t), {"blue": RobotObs("blue", Pose(-0.32, 0.0, -math.radians(deg)), t)})
+        c, d = b.decide(w, q)
+        b.sent(c)
+        assert d["phase"] == "dr_carry" and b.dr_line
+        wz.append(c.wz)
+    on = [x != 0.0 for x in wz]
+    assert all(on[:6]) and all(on[60:63]) and not any(on[-4:])           # both real turns turn, then let go
+    assert sum(a != z for a, z in zip(on[6:60], on[7:60])) <= 1, wz      # the hover: at most the one let-go (was 53)
+    assert not [x for x in wz if 0.0 < abs(x) < TUNE["wz_floor"] - 1e-9]
+
+
 def test_opp_guard_brakes_before_the_other_robot():
     b = Brain(BLUE, WF)
     q = {**COACH, "coach_task": "defend", "aggression": 0.0}
@@ -1655,3 +1678,50 @@ def test_shot_strikes_and_releases_in_decide_and_the_guard_keeps_the_body_gap():
         # crawls once a guard trims it, so the body reaches the floor at real speed)
         assert dmin > floor - 0.015, dmin
         assert ({"strike", "release"} <= seen) if on else (seen == {None})
+
+
+def test_end_fence_ball_beside_the_attacked_mouth_is_pushed_along_the_fence_toward_the_mouth():
+    """Dec 3 audit: a ball a little off the attacked end fence beside the post was aimed straight at the goal, 41-74
+    deg into that fence (pinned). end_along_deg: along the fence toward the mouth, angled off it (the side-fence
+    rule); 0 = the old aim. Our own end and the side fences are unchanged."""
+    b = Brain(BLUE, WF)   # blue attacks +x
+    gx, hw = WF.length / 2, WF.goal_width / 2
+    on, aim = {**P, "end_along_deg": 15.0}, (gx, 0.0)
+    for sy in (1.0, -1.0):
+        B = (gx - 0.25, sy * (hw + 0.10))            # 0.25 m off the end fence, 0.10 m outside the post
+        assert b._wall_aim(B, aim, P) is None        # off: straight at the goal ...
+        old = unit(aim[0] - B[0], aim[1] - B[1])
+        assert old[0] > math.sin(math.radians(15))   # ... which is well into the fence here
+        u = b._wall_aim(B, aim, on)
+        assert u[0] < 0 and u[1] * sy < 0 and abs(abs(u[1]) - math.cos(math.radians(15))) < 1e-9
+        ud = b._dr_dir(B, on)                        # the direction the dribble uses: reachable, toward the mouth
+        assert ud[1] * sy < -0.5 and b._out(B[0] - ud[0] * 0.3, B[1] - ud[1] * 0.3, on, ud) == 0.0
+        Bc = (gx - 0.25, sy * (WF.width / 2 - 0.25))  # near the end and the side fence, not yet a corner ball
+        uc = b._wall_aim(Bc, aim, on)
+        assert uc[0] < 0 and uc[1] * sy < 0          # out of the corner, toward the mouth
+        Bo = (-gx + 0.25, sy * (hw + 0.10))          # our own end fence: as before, away from our mouth
+        assert b._wall_aim(Bo, aim, on) == b._wall_aim(Bo, aim, P)
+        Bs = (0.0, sy * (WF.width / 2 - 0.1))        # side fence: as before
+        assert b._wall_aim(Bs, aim, on) == b._wall_aim(Bs, aim, P)
+    assert b._wall_aim((gx - 0.25, 0.3), aim, on) is None   # in front of the mouth: not a fence ball
+
+
+def test_aim_cone_pushes_a_ball_by_the_post_in_instead_of_across_the_mouth():
+    """A ball just in front of the attacked line by a post, the keeper on the other side: the far-side aim was a push
+    along the goal line. aim_cone_deg: never more than that angle off straight-in; a ball far out is unchanged."""
+    b = Brain(BLUE, WF)
+    gx, hw = WF.length / 2, WF.goal_width / 2 - WF.ball_radius
+    on = {**P, "aim_open_m": 0.2, "aim_cone_deg": 45.0}
+    off = {**on, "aim_cone_deg": 0.0}
+    b.aim_side = -1.0                                 # the keeper stands on +y: aim at the -y side
+    B = (gx - 0.10, hw)                               # against the +y post, 0.10 m in front of the line
+    ax, ay = b._aim(B, off, gx)
+    assert ay < 0 and abs(ay - B[1]) > 5 * abs(ax - B[0])        # off: nearly along the goal line
+    ax, ay = b._aim(B, on, gx)
+    assert abs(abs(ay - B[1]) - abs(ax - B[0])) < 1e-9           # on: 45 deg, the ball crosses the line by the post
+    far = (gx - 1.5, 0.3)
+    assert b._aim(far, on, gx) == b._aim(far, off, gx)           # far out: the same aim
+    out = (gx - 0.4, hw + 0.5)                                    # outside the mouth: measured from its near edge
+    assert abs(b._aim(out, on, gx)[1] - (hw - 0.4)) < 1e-9
+    b.aim_side = 0.0
+    assert abs(b._aim(B, on, gx + 0.3)[1] - (B[1] - 0.4)) < 1e-9  # no keeper (aim at the centre): the same cone

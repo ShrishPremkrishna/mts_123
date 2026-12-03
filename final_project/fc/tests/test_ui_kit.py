@@ -1,6 +1,7 @@
 """The UI kit's dialog rules, run in node with a tiny DOM stand-in (tests/js/ask_test.mjs): Enter presses the focused
 button, one question at a time (a second is not asked, never replaces the open one), and a card press that meets an
-open question ends instead of sticking."""
+open question ends instead of sticking. Also there: the Dec 3 operator-screen fixes (no answer from the app, the
+PAUSE / RESUME / GO NOW slot, a failed Home's error, the pause panel's line, a ball error, the match-length steps)."""
 import shutil
 import subprocess
 from pathlib import Path

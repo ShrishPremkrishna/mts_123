@@ -21,7 +21,7 @@
   "countdown_s": 3.0,
   "ball_centre_tol_m": 0.15,
   "restart_mode": "kickoff",
-  "celebrate_style": "spin",
+  "celebrate_style": "none",
   "celebrate_s": 2.0,
   "celebrate_wz": 1.8,
   "celebrate_other": "walk",

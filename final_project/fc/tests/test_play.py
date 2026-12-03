@@ -314,6 +314,9 @@ def test_robot_state_table_one_primary_per_state_and_home_only_when_off():
 def test_robot_state_more_menu_and_busy_words():
     ready = _rs("ready", linked=True)
     assert [m["k"] for m in ready["more"]] == ["fell", "down-keep", "stack-off", "battery"]
+    lie = ready["more"][1]                      # Lie down asks first (one misclick mid-match took the robot out)
+    assert lie["op"] == "robot.down" and lie["args"] == {"keep_stack": True}
+    assert "Ready stands it up" in lie["ask"] and "match" in lie["ask"] and all(m["ask"] for m in ready["more"][:3])
     fell = ready["more"][0]
     assert fell["op"] == "estop" and fell["args"] == {"fell": True} and fell["label"] == "Mark fallen"
     assert [m["op"] for m in _rs("ready", latch={"by": "robot"})["more"]] == ["robot.down"]

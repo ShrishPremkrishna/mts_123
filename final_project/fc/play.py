@@ -1058,6 +1058,11 @@ FELL_ASK = ("Did it fall or go limp? Marks it down: legs off (the E-STOP drop) a
 STACK_OFF_ASK = ("Lies down (legs off if they are not already) and STOPS THE STACK. Getting back needs Home ON THE STAND, "
                  "then Ready.")
 STOP_STACK_ASK = "Stops the robot stack: legs go limp. Support the robot first."
+# READY card: one misclick mid-match took a robot out for a Ready (Dec 3 audit). The match: fcctl down stops the
+# bridge at the end, so app._link_watch pauses it LINK_PAUSE_S after the link is gone, not at the press.
+LIE_DOWN_ASK = ("Lie it down now? It lowers to its belly and its link stops. The stack stays homed: Ready stands it up "
+                "again. A running match is not paused first: it plays on without it, then pauses (NO LINK) a few "
+                "seconds later.")
 BUSY_SAY = {"getup": "{n} GETTING UP", "down": "{n} LYING DOWN", "status": "CHECKING {n}",
             "battery": "READING {n}'S BATTERY", "stop": "{n}: STOPPING THE STACK"}
 BUSY_LABEL = {"getup": "Getting up…", "down": "Lying down…", "status": "Checking…", "battery": "Battery…",
@@ -1165,7 +1170,7 @@ def robot_state(source: str, host: str, dry_run: bool, phase: str | None, age: f
     if linked:   # phase ready: bridge acks are live evidence, however old the phase is
         return {**out, "state": "READY", "say": f"{n} IS READY",
                 "more": [_act("estop", "Mark fallen", {"fell": True}, FELL_ASK, k="fell"),
-                         _act("robot.down", "Lie down", {"keep_stack": True}, k="down-keep"),
+                         _act("robot.down", "Lie down", {"keep_stack": True}, LIE_DOWN_ASK, k="down-keep"),
                          {**STACK_OFF, "label": "Lie down + stack off"}, BATTERY]}
     if o in REARM and now - (op or {}).get("t_end", -1e9) < LINK_GRACE_S and op.get("rc") == 0:
         return {**out, "state": "BUSY", "say": f"{n}: WAITING FOR ITS LINK", "label": "Linking…"}

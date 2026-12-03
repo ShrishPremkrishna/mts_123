@@ -59,7 +59,8 @@ async function runAction(ops, rid, p, seenT, quiet) {
   for (const t0 = performance.now(); performance.now() - t0 < 330000;) {
     await sleep(250);
     const s = ops.store.get(), op = s && s.ops[rid], pr = s && s.play.robots[rid];
-    if (!op || op.seq !== r.seq) return null;                     // another op took over: it reports itself
+    if (op && op.seq > r.seq) return null;                        // a NEWER op took over: it reports itself
+    if (!op || op.seq !== r.seq) continue;                        // older or none: /state has not caught up with this op yet
     if (op.running || !pr || (pr.setup || {}).state === "BUSY") continue;
     const su = pr.setup || {};
     return out(`${NAME(rid)}: ${su.fail || cap(say(pr)) || su.state}`, su.fail || ["UNKNOWN", "ERROR", "DOWN"].includes(su.state));
@@ -198,10 +199,23 @@ export function getUpOp(ops) {
     } };
 }
 
-// The first time a page sees a real robot with no known phase, it checks it once (fcctl status only reads).
+// The pause panel's line for the robots that are down (latched): each card's REAL next step, by its big button's name
+// (Get up after a fall or the operator's E-STOP, Home with the stack off, Re-arm for an IMU latch; no primary, as in
+// the sim: Get up).
+export function downNext(s, down) {
+  const next = down.map((rid) => ((((s.play.robots[rid] || {}).setup || {}).primary) || {}).label || "Get up");
+  const cards = down.length > 1 ? "their cards" : "its card";
+  if (next.every((l) => l === next[0])) return `${down.map(NAME).join(" + ")} down: ${next[0]} on ${cards} below, then Resume`;
+  return `${down.map((rid, i) => `${NAME(rid)} down: ${next[i]}`).join(" · ")}, on ${cards} below, then Resume`;
+}
+
+// The first time a page sees a real robot with no known phase, it checks it once (fcctl status only reads). Never
+// while the card carries a failure (su.fail: a Home / Ready that just failed leaves the phase unknown): that status
+// would replace the failed op, and with it the press's error toast and the card's "Last error" line. The operator's
+// own Check (the UNKNOWN card's big button, setupPress) still runs.
 function autoCheck(s, r, ops) {
   const pr = s.play.robots[r.id] || {}, su = pr.setup || {};
-  if (checked.has(r.id) || su.state !== "UNKNOWN" || pr.phase || (s.ops[r.id] || {}).running) return;
+  if (checked.has(r.id) || su.state !== "UNKNOWN" || su.fail || pr.phase || (s.ops[r.id] || {}).running) return;
   if (!(s.avail["robot.status"] || {}).enabled) return;
   checked.add(r.id);
   setTimeout(() => ops.run("robot.status", { robot: r.id }), 0);
@@ -318,8 +332,10 @@ export function robotCard(s, r, ops) {
 
 // It fell: the match holds at once (pause), then the robot is marked down (estop fell=true: legs off, latched; the
 // card becomes the Get-up steps). For a fall the robot did not report (its walker's own fall stop keeps fcctl "ready").
+// The pause is awaited: sent side by side the estop could land first and pause the match itself, and the pause's
+// refusal ("nothing to pause", red) then replaced the toast that says what to do.
 async function itFell(s, r, ops) {
-  if ((s.avail["match.pause"] || {}).enabled) ops.run("match.pause");
+  if ((s.avail["match.pause"] || {}).enabled) await ops.run("match.pause");
   return ops.run("estop", { robot: r.id, fell: true }, { confirmed: true, done: `${NAME(r.id)} marked fallen: follow the steps on its card`, level: "bad" });
 }
 
@@ -369,7 +385,8 @@ export function cameraCard(s, ops) {
           onclick: () => ops.run("goals.edit") }, "Edit goals"),
         h("button", { class: "btn", type: "button", "data-k": "lines", title: "Show or hide the drawn field lines", onclick: () => ops.run("field.lines") },
           fieldUi.show ? "Hide lines" : "Show lines")),
-      s.ball ? ballRow(s, ops) : null) : null);
+      // /state sends ball = {error} when its read failed: ballRow on it threw on every poll and froze the whole strip
+      !s.ball ? null : s.ball.error ? h("div", { class: "why", "data-level": "bad" }, `Ball: ${s.ball.error}`) : ballRow(s, ops)) : null);
 }
 
 // Field size (op field.size, idle only): measured between corner-tag centres, saved to field.json and live at once

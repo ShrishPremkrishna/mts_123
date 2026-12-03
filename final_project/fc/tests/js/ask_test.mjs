@@ -292,18 +292,23 @@ for (const [state, primary] of [["UNKNOWN", "check"], ["OFF", "home"], ["HOMED",
 }
 
 // It fell (a fall the robot did not report): the match pauses first (everyone holds), then the robot is marked down
-// (estop fell=true: legs off, latched), no question; without a match to pause, only the mark
+// (estop fell=true: legs off, latched), no question; without a match to pause, only the mark. The estop is sent only
+// after the pause was ANSWERED (sent side by side the estop could win, and the pause's refusal hid the useful toast).
 for (const pausable of [true, false]) {
-  const fellRuns = [];
-  const fops = { ...ops, store: { get: () => st0 }, get: () => ({ params: {} }), async run(name, args) { fellRuns.push([name, args && args.robot, args && args.fell]); return { ok: true }; } };
+  const fellRuns = [], order = [];
+  const fops = { ...ops, store: { get: () => st0 }, get: () => ({ params: {} }), async run(name, args) {
+    fellRuns.push([name, args && args.robot, args && args.fell]); order.push(name);
+    if (name === "match.pause") { await wait(20); order.push("pause answered"); }
+    return { ok: true }; } };
   const st0 = { t: 0, avail: { "match.pause": { enabled: pausable } }, estop: {}, ops: {}, battery: {},
     play: { flow: pausable ? { phase: "play" } : null, robots: { blue: { playing: true, setup: { state: "READY", say: "BLUE IS READY", primary: null,
       more: [{ k: "fell", op: "estop", label: "Mark fallen", args: { fell: true } }] }, health: { level: "ok", text: "" } } } } };
   const card = robotCard(st0, { id: "blue", team: "blue", host: "pi" }, fops);
   card.find("fell").click();
-  await wait(5);
+  await wait(40);
   assert.equal(dlg.open, false, "It fell asks nothing");
   assert.deepEqual(fellRuns, [...(pausable ? [["match.pause", undefined, undefined]] : []), ["estop", "blue", true]]);
+  assert.deepEqual(order, pausable ? ["match.pause", "pause answered", "estop"] : ["estop"], "the estop goes out after the pause's answer");
 }
 
 // ---- Dec 1: battery always shown (pulse below 50 %, red below 25 % or the swap warning; unknown / old: "–", no pulse),
@@ -359,4 +364,169 @@ assert.deepEqual(piFacts({ wifi_power_save: "off", bridge: { alive: true, last_e
 assert.deepEqual(piFacts({ wifi_power_save: "unknown" }), []);
 assert.deepEqual(piFacts({ wifi_power_save: "on", bridge: { alive: false, last_error: "[bridge] FATAL udp thread died: NameError(x)" } }).map((x) => x.level), ["warn", "bad"]);
 assert.match(piFacts({ bridge: { alive: false, last_error: "[bridge] FATAL udp thread died: NameError(x)" } })[0].text, /^Bridge stopped: \[bridge\] FATAL/);
+
+// ---- Dec 3 audit fixes on the operator screen ----
+const { readFileSync } = await import("node:fs");
+const UI = fileURLToPath(new URL("../../ui/", import.meta.url));
+const playSrc = readFileSync(UI + "play.html", "utf8"), cssSrc = readFileSync(KIT + "ui.css", "utf8"), pitchSrc = readFileSync(KIT + "pitch.js", "utf8");
+
+// 1. No answer from the app. A HUNG app (the fetch never answers) is aborted after the timeout and counts like a
+// refused poll; `online` goes false at the second failed poll in a row, so one slow poll of a healthy app shows
+// nothing; an answer brings it back.
+{
+  const fetch0 = globalThis.fetch;
+  let hang = 0, refuse = false, aborted = 0, polls = 0;
+  globalThis.fetch = (url, opt) => new Promise((res, rej) => {
+    polls++;
+    if (refuse) return rej(new Error("connection refused"));
+    if (hang > 0) { hang--; opt.signal.addEventListener("abort", () => { aborted++; rej(new Error("aborted")); }); return; }
+    res({ json: async () => ({ n: polls }) });
+  });
+  const st = kit.createStore("/state?lite=1", 100, 60), seen = [];
+  st.subscribe((state, on) => seen.push(on));
+  await wait(40);
+  assert.equal(st.online(), true); assert.ok(st.get().n >= 1);
+  hang = 1;                                                 // one poll is never answered, the next ones are
+  await wait(250);
+  assert.equal(aborted, 1, "the unanswered poll was given up after the timeout");
+  assert.ok(seen.every((on) => on === true), "one slow poll of a healthy app never shows the overlay");
+  hang = Infinity;                                          // the app hangs
+  await wait(350);
+  assert.equal(st.online(), false, "a hung app counts as no answer");
+  assert.equal(seen.at(-1), false);
+  hang = 0;                                                 // it answers again
+  await wait(500);
+  assert.equal(st.online(), true, "an answer brings the page back");
+  refuse = true;                                            // the app quit: refused at once, twice in a row
+  await wait(150);
+  assert.equal(st.online(), false, "a quit app shows within a few polls");
+  st.stop();
+  await wait(80);
+  const n = polls; await wait(80); assert.equal(polls, n, "stop() ends the polling");
+  globalThis.fetch = fetch0;
+}
+// the stop pair sits above the overlay, the dialog rule still places it inside a question, and no text claims the
+// robots stop "by themselves" whatever happened (true only when the app quit)
+assert.match(cssSrc, /\n\.stopall \{[^}]*position:relative; z-index:calc\(var\(--z-dialog\) \+ 1\)/);
+assert.match(cssSrc, /\n\.offline \{[^}]*z-index:var\(--z-dialog\)/);
+assert.match(cssSrc, /\n\.dialog > \.stopall \{ position:fixed;/);
+for (const src of [playSrc, readFileSync(KIT + "kit.js", "utf8")]) assert.doesNotMatch(src, /stop by themselves/);
+assert.match(playSrc, /id="offline">.*If it quit, the robots zero their speed within 0\.25 s \(legs stay on\).*STOP ALL \/ E-STOP ALL/);
+
+// 2. PAUSE / RESUME / GO NOW: a data-k per action in one slot, and the slot's click guard (kit.createSlots)
+for (const k of ["pause", "resume", "gonow"]) {
+  const lines = playSrc.split("\n").filter((ln) => ln.includes(`gbtn("${k}"`));
+  assert.equal(lines.length, 1, `one button with data-k ${k}`);
+  assert.ok(lines[0].includes('slot: "toggle"'), `${k} is in the toggle slot`);
+}
+{
+  let now = 10000;
+  const sl = kit.createSlots({ now: () => now });
+  sl.show("toggle", "pause");
+  assert.equal(sl.take("toggle"), null, "a stable button takes the press at once (first render is no change)");
+  now += 100; sl.done("toggle");                            // the reply; PAUSE became RESUME by the operator's own press
+  now += 400; sl.show("toggle", "resume");                  // (a slow poll: the change lands 0.5 s after the press)
+  now += 100; assert.equal(sl.take("toggle"), "double", "the second click of a double click is not a second action");
+  now += 150; assert.equal(sl.take("toggle"), null, "past the 0.7 s debounce a deliberate second press is taken: their own change does not hold it");
+  now += 50; sl.done("toggle"); now += 50; sl.show("toggle", "pause");
+  // the match pauses BY ITSELF (a fall): the click that was aimed at PAUSE lands on RESUME and is not taken
+  now += 5000; sl.show("toggle", "pause"); sl.show("toggle", "resume");
+  now += 200; assert.equal(sl.take("toggle"), "changed");
+  now += 200; assert.equal(sl.take("toggle"), "changed", "a refused click is not a press: no debounce from it");
+  now += 150; assert.equal(sl.take("toggle"), null, "0.5 s after the change the button is the operator's again");
+  // only the FIRST change after a press is the operator's: a fall right after their GO NOW is "by itself"
+  now += 5000; sl.show("toggle", "gonow"); now += 5000;
+  assert.equal(sl.take("toggle"), null); now += 50; sl.done("toggle");
+  now += 50; sl.show("toggle", "pause");                    // their GO NOW landed: countdown
+  now += 800; sl.show("toggle", "resume");                  // a fall pauses it
+  now += 100; assert.equal(sl.take("toggle"), "changed");
+  // a refused press changes nothing: a change right after it is not theirs
+  now += 5000; assert.equal(sl.take("toggle"), null); now += 50; sl.done("toggle", false);
+  now += 700; sl.show("toggle", "pause");
+  now += 100; assert.equal(sl.take("toggle"), "changed");
+  // slots are separate: END is not held back by the toggle
+  sl.show("end", "end"); assert.equal(sl.take("end"), null);
+}
+
+// 3. A failed Home ends in its error, not in silence. The press's result is waited for while /state still shows the
+// robot's OLDER op (not caught up); only a NEWER op ends the wait (it reports itself).
+{
+  const failed = { phase: null, phase_age: null, setup: { state: "UNKNOWN", say: "CHECK BLUE", fail: "Home: motors did not answer",
+    primary: { k: "check", op: "robot.status", label: "Check", args: {} }, more: [] } };
+  const mk = (after) => {
+    const st = { t: 50, estop: {}, ops: { blue: { seq: 5, running: false, op: "status" } }, play: { robots: { blue: off(1) } } }, said = [], ran = [];
+    const o = { store: { get: () => st }, toast: (text) => said.push(text), get: () => ({ params: { confirm: {}, seen_t: {} } }),
+      async run(name) { ran.push(name); after(st); return { ok: true, seq: 7 }; } };
+    return { o, said, ran };
+  };
+  // /state lags: the old status op for 0.3 s, then this Home running, then failed
+  let c = mk((st) => {
+    setTimeout(() => { st.ops.blue = { seq: 7, running: true, op: "ready", home: true }; }, 300);
+    setTimeout(() => { st.ops.blue = { seq: 7, running: false, op: "ready", home: true, rc: 1 }; st.play.robots.blue = failed; }, 450);
+  });
+  press = setupPress(c.o, blue);
+  await wait(5); dlg.find("yes").click();
+  await press;
+  assert.deepEqual(c.ran, ["robot.ready"]);
+  assert.deepEqual(c.said, ["BLUE: Home: motors did not answer"], "the failure is said, though /state showed the older op first");
+  // a newer op took over: this press says nothing (that op reports itself)
+  c = mk((st) => { setTimeout(() => { st.ops.blue = { seq: 9, running: true, op: "status" }; }, 100); });
+  press = setupPress(c.o, blue);
+  await wait(5); dlg.find("yes").click();
+  await press;
+  assert.deepEqual(c.said, []);
+  await wait(5);
+  // ...and the page's own first check never runs over a card that carries a failure (it would replace the failed op:
+  // no toast, no "Last error" line); without the failure it runs once
+  const checks = [];
+  const aops = { ...ops, async run(name, args) { checks.push([name, args.robot]); return { ok: true }; } };
+  const ast = (pr) => ({ t: 0, avail: { "robot.status": { enabled: true } }, estop: {}, ops: {}, battery: {}, play: { flow: null, robots: { blue: pr } } });
+  const fcard = robotCard(ast(failed), { id: "blue", team: "blue", host: "pi" }, aops);
+  await wait(5);
+  assert.deepEqual(checks, [], "no automatic status over a failed Home");
+  assert.match(fcard.textContent, /Last error: Home: motors did not answer/);
+  assert.ok(fcard.find("primary-check"), "the operator's own Check is there");
+  for (let i = 0; i < 2; i++) robotCard(ast({ ...failed, setup: { ...failed.setup, fail: null } }), { id: "blue", team: "blue", host: "pi" }, aops);
+  await wait(5);
+  assert.deepEqual(checks, [["robot.status", "blue"]], "a robot never checked is checked once");
+}
+
+// 4. The pause panel names each down robot's REAL next button (its card's primary), Get up when there is none (sim)
+{
+  const { downNext } = await import(pathToFileURL(KIT + "robots.js").href);
+  const ps = (blueP, redP) => ({ play: { robots: { blue: { setup: { primary: blueP } }, red: { setup: { primary: redP } } } } });
+  const P = (label) => ({ k: label, label });
+  assert.equal(downNext(ps(P("Get up")), ["blue"]), "BLUE down: Get up on its card below, then Resume");
+  assert.equal(downNext(ps(P("Home")), ["blue"]), "BLUE down: Home on its card below, then Resume");
+  assert.equal(downNext(ps(P("Re-arm"), P("Re-arm")), ["blue", "red"]), "BLUE + RED down: Re-arm on their cards below, then Resume");
+  assert.equal(downNext(ps(P("Home"), P("Get up")), ["blue", "red"]), "BLUE down: Home · RED down: Get up, on their cards below, then Resume");
+  assert.equal(downNext({ play: { robots: { blue: { setup: { state: "SIM", primary: null } } } } }, ["blue"]), "BLUE down: Get up on its card below, then Resume");
+  assert.ok(playSrc.includes("downNext(s, down)") && !playSrc.includes("down: Get up on"), "the pause panel uses it");
+}
+
+// 5. /state's ball = {error} (its read failed): the Camera card says so and the strip still renders; a real ball has its row
+{
+  const bad = cameraCard({ ...cs, ball: { error: "balls.json unreadable" } }, gops);
+  assert.match(bad.textContent, /Ball: balls\.json unreadable/);
+  assert.equal(bad.find("ball-pick"), null);
+  const good = cameraCard({ ...cs, ball: { profile: "purple", profiles: ["purple", "orange"], radius: 0.05, warnings: [], unchecked: [], busy: "" } }, gops);
+  assert.ok(good.find("ball-pick") && good.find("ball-orange"));
+}
+
+// 6. Match length: − the largest choice below, + the smallest above (also from a value off the list); nothing at the ends
+{
+  const G = [60, 90, 120, 150, 180, 240, 300], step = (v, d) => kit.stepGrid(G, v, d);
+  assert.deepEqual([step(120, -1), step(120, 1)], [90, 150]);
+  assert.deepEqual([step(100, -1), step(100, 1)], [90, 120], "off the list: each way goes its own way");
+  assert.deepEqual([step(600, -1), step(600, 1)], [300, 600], "above the list: − comes down to 5:00 (it jumped to 1:00), + does nothing");
+  assert.deepEqual([step(30, -1), step(30, 1)], [30, 60]);
+  assert.deepEqual([step(60, -1), step(300, 1)], [60, 300], "nothing at the ends");
+  assert.ok(playSrc.includes("stepGrid(LENGTHS, len, d)"));
+}
+
+// 7. a card's warn line (Wi-Fi power save ON) has the warn colour; 8. the Edit-goals legend names no panel that does
+// not exist on the screen, and keeps its keys
+assert.match(cssSrc, /\.card \.why\[data-level="warn"\] \{ color:var\(--c-warn\); \}/);
+assert.doesNotMatch(pitchSrc, /FIELD CAM panel/);
+assert.match(pitchSrc, /Buttons: top right of the picture · keys: ←→↑↓ move \(Shift ×5\) · \+\/− width · X other goal · Enter save · L done/);
 console.log("ok");

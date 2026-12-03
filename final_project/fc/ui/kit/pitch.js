@@ -267,7 +267,7 @@ export function createPitch(cv, opts) {
     const team = sel === "west" ? "BLUE" : "RED", wd = (e.goal_width != null ? e.goal_width : G.default_width || 0).toFixed(2);
     const lines = [[`EDIT GOALS · ${team} GOAL (${sel})`, VOLT],
       [`line ${cm(e[sel + "_dx"])} · mouth ${cm(e[sel + "_dy"])} · width ${wd} m · ${G.saved ? "saved" : "NOT SAVED"}`, G.saved ? CHALK : "#ffb020"],
-      ["Buttons on the FIELD CAM panel · keys: ←→↑↓ move (Shift ×5) · +/− width · X other goal · Enter save · L done", "#a9b8c9"]];
+      ["Buttons: top right of the picture · keys: ←→↑↓ move (Shift ×5) · +/− width · X other goal · Enter save · L done", "#a9b8c9"]];
     const x0 = (M.img ? M.img[0] : 0) + fs * .8, y0 = (M.img ? M.img[1] : 0) + fs * 3, lh = fs * 1.4;   // below the chips
     cx.save(); cx.font = `700 ${fs}px ${DISPLAY}`; cx.textBaseline = "middle";
     const w = Math.max(...lines.map(([t]) => cx.measureText(t).width)) + fs * 1.4;

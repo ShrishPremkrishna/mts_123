@@ -444,6 +444,47 @@ def save_replay_state(path: str, state: dict) -> None:
         pass
 
 
+class StateSaver:
+    """The periodic replay-state save, off the control thread. save_replay_state() fsyncs the SD card; called from
+    the main loop it stalled spin / guards / publish for 0.6-1.9 s (Dec 2 floor: the mux-stall and IMU-stale holds
+    then zeroed the robot while the UDP thread kept acking). submit() only leaves the newest state for a daemon
+    thread and returns: latest wins, at most one pending, and the lock is never held across a syscall. close()
+    stops the thread and waits for a write in progress, so the caller's own final save cannot interleave with it
+    (same tmp file); a state still pending is dropped (that final save is newer)."""
+
+    def __init__(self, path: str, write=None):
+        self.path, self._write = path, write
+        self._cv = threading.Condition()
+        self._pending = None
+        self._closed = False
+        self._thread = threading.Thread(target=self._run, name="state-saver", daemon=True)
+        self._thread.start()
+
+    def submit(self, state: dict) -> None:
+        with self._cv:
+            self._pending = state
+            self._cv.notify()
+
+    def close(self) -> None:
+        with self._cv:
+            self._closed = True
+            self._cv.notify()
+        self._thread.join()
+
+    def _run(self) -> None:
+        while True:
+            with self._cv:
+                while self._pending is None and not self._closed:
+                    self._cv.wait()
+                if self._closed:
+                    return
+                state, self._pending = self._pending, None
+            try:
+                (self._write or save_replay_state)(self.path, state)
+            except Exception as error:   # reported like a failed save on the main thread; the next state is still saved
+                print(f"[bridge] replay state save failed: {error!r}", file=sys.stderr, flush=True)
+
+
 class ImuGuard:
     """IMU hold: set when ImuHealth is bad (IMU_LIE_CAUSES) or reports a short driver stall (stall_ms,
     cause "stall"); released only after clear_s of continuous ok/warn without a stall. Anything else
@@ -744,7 +785,8 @@ class R3Tracker:
 
     def latency_ms(self) -> dict:
         t0 = self.times.get("trip")
-        return {k: round((v - t0) * 1000.0, 1) for k, v in self.times.items()
+        # a copy: r3_fire adds keys from the UDP thread while the main loop reads this for the latch file
+        return {k: round((v - t0) * 1000.0, 1) for k, v in list(self.times.items())
                 if t0 is not None and isinstance(v, float) and k != "trip"}
 
 
@@ -1169,6 +1211,7 @@ def main(argv=None) -> int:
     graph_loop = RateLoop(5.0, time.monotonic())
     save_loop = RateLoop(1.0 / STATE_SAVE_PERIOD_S, time.monotonic())
     saved_state = core.replay_state()
+    saver = StateSaver(args.state_file) if args.state_file else None   # the periodic save never blocks this loop
     last_hold = None
     exit_code = 0
     try:
@@ -1274,7 +1317,7 @@ def main(argv=None) -> int:
                 with lock:
                     current = core.replay_state()
                 if current != saved_state:
-                    save_state()
+                    saver.submit(current)
                     saved_state = current
     except (KeyboardInterrupt, Exception) as error:
         if not isinstance(error, KeyboardInterrupt):
@@ -1291,6 +1334,8 @@ def main(argv=None) -> int:
             except Exception:
                 pass
         sock.close()
+        if saver is not None:
+            saver.close()   # a write in progress ends first: the final save below uses the same tmp file
         save_state()
         print("[bridge] exit " + json.dumps(bridge_stats(time.monotonic())), flush=True)
         try:
