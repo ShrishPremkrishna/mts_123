@@ -144,6 +144,10 @@ DEFAULTS = {
     # nearest point of the mouth). A ball by a post just in front of the line was aimed at the far side of the mouth:
     # a push along the goal line into the keeper, from a stage point outside the post against the end fence
     "aim_cone_deg": 0.0,
+    # the attacked end fence beside the mouth, deg, 0 = off (aim straight at the goal: a ball a little off that fence
+    # beside the post was pressed 41-74 deg into it, Dec 3 audit): pushed along the fence toward the mouth, this
+    # many deg off the fence, like the side-fence rule; once it is in front of the mouth the normal aim takes over
+    "end_along_deg": 0.0,
     # keeper reaction delay (_gk_ball), s, 0 = off: the guard-line target follows the ball as it was this long ago
     "gk_lag_s": 0.0,
     # the gait as a decision (_gallop): "auto" = today (the gait follows the wanted vx), "trot" = never the fast gait
@@ -257,10 +261,6 @@ TUNE = {
     # (_feasible_dir steepens it as the stage needs: ~20 deg into the fence for a ball touching it); our own end
     # fence: along it away from the mouth, this far into the field (Dec 2 run 20261202T081924Z t 58-61 s)
     "wall_along_deg": 15.0,
-    # the attacked end fence beside the mouth, deg, 0 = off (aim straight at the goal: a ball a little off that fence
-    # beside the post was pressed 41-74 deg into it, Dec 3 audit): pushed along the fence toward the mouth, this
-    # many deg off the fence, like the side-fence rule; once it is in front of the mouth the normal aim takes over
-    "end_along_deg": 0.0,
     # corner ball (_corner_ball): the ball surface within corner_gap_m of both fences (the ball held >= ball_radius
     # off each, _ball_in) is not pressed: the attacker stands corner_off_m (centres) off it toward the field centre,
     # facing it (a referee frees it), until the ball has moved corner_release_m from where it was caught

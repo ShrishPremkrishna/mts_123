@@ -161,7 +161,14 @@ Settled Dec 1 (see "Decided Dec 1" above). Still open:
    NOT CONFIRMED: press again); `fcctl ready` is not detached from ssh (a ≥ 20 s stall mid-Ready can leave a robot
    standing without a bridge: E-STOP, Get up); no way to correct the score by hand; a bumped gamepad stick outranks
    the laptop at the mux (check `mux.log`).
-10. **Test pruning** (deferred): move ~117 off-demo tests (overhead_perception appearance / approach / net and pipeline
+10. **Dec 3 second audit round** (Codex, Gemini; replies in [notes/audit-reply-codex.md](notes/audit-reply-codex.md),
+   [notes/audit-reply-gemini.md](notes/audit-reply-gemini.md)), left open: the celebration (off: its retreat can
+   fail and still spin; the step-in stops 5 mm short of its own test); the fence guard counts on sideways speed that
+   `shape` removes in the fast gait, and ignores turning (trot avoids the first); the corner pocket (`corner_gap_m`
+   0.05: try 0.23 from the bench if a robot circles a ball near a corner); a bridge-side ramp after its own ttl
+   zero; the keeper standing at zero by a dead ball the Coach gave to a blocked attacker (item 6); a goal edit
+   moves the end fence with the goal line; `App.robot_op` has no sim guard (`/ops` in sim reaches the real robot).
+11. **Test pruning** (deferred): move ~117 off-demo tests (overhead_perception appearance / approach / net and pipeline
    off-path groups, robot clone_live / provision, sim_eval smokes, rollcal_live) behind an opt-in marker.
 
 ## Failures on stage
