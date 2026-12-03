@@ -838,6 +838,7 @@ class App:
         self.ball_color_path = CONFIG / "ball_color.json"
         self.ball_profiles_path = CONFIG / "ball_profiles.json"   # purple / orange side by side (ballcal.py)
         self._ball_profiles: dict | None = None                    # loaded on first use (_balls)
+        self._ball_notes = self._ball_radius_from_profile()        # before the Eye / sim read field.ball_radius
         self.all_robots, cfg_udp = load_robot_config()
         self.udp_hosts = {**cfg_udp, **(udp_hosts or {})}
         self.ssh_probe = ssh_port_open   # tests swap in a fake
@@ -953,6 +954,9 @@ class App:
         self.say(f"started: source={source}, robots={[r.id for r in self.active]}"
                  + (f" ({', '.join(self.skipped)} not active: no host in robots.json; --robots to add)" if self.skipped else "")
                  + (", LINK OFF (nothing sent)" if source != "sim" and self.link is None else ""))
+        self._ball_colors_from_profile()
+        for note in self._ball_notes:
+            self.say(note)
 
     # ---- small utilities -----------------------------------------------------
     def say(self, text: str, **extra) -> None:
@@ -1685,10 +1689,19 @@ class App:
                     raise ValueError("no camera frame yet")
                 x, y = float(body["u"]) * frame.shape[1], float(body["v"]) * frame.shape[0]
             k = float(body.get("k", 3.0))
+            prev, prev_src = self.eye.ball_colors(), self.eye.ball_color_source
             res = self.eye.ball_calibrate(None if x is None else float(x), None if y is None else float(y), k)
             if getattr(self.eye, "synthetic", False):   # never overwrite the floor calibration from a rendered ball
                 return {"ok": True, **res, "saved": None, "warnings": ["synthetic video: range not saved"]}
             from . import ballcal
+            with self.lock:
+                b = self._balls()
+                other = ballcal.other_ball(res["colors"], b)
+                if other:   # never turn one saved ball into another (its radius would stay the old ball's)
+                    self.eye.set_ball_colors(prev)
+                    self.eye.ball_color_source = prev_src
+                    return {"ok": False, "error": f"that colour is the {other} ball's, but the active ball is "
+                                                  f"{b['active']}: switch Ball to {other.title()} first, then pick"}
             stamp = time.strftime("%Y-%m-%d %H:%M:%S")
             ballcal.save(self.ball_color_path, res["colors"], how=res["how"], u=res["u"], v=res["v"], k=k, saved=stamp)
             res["saved"] = str(self.ball_color_path)
@@ -1710,7 +1723,7 @@ class App:
         except (ValueError, TypeError) as e:
             return {"ok": False, "error": str(e)}
 
-    # ---- ball profiles: purple / orange saved side by side (ballcal.py), switched on the Home camera card ----
+    # ---- ball profiles: purple / orange saved side by side (ballcal.py), switched on the camera card ----
     def _balls(self) -> dict:
         """The ball profiles (loaded once; a missing file starts from the ball in use now). Caller holds the lock."""
         if self._ball_profiles is None:
@@ -1718,6 +1731,32 @@ class App:
             cols = self.eye.ball_colors() if self.eye is not None else ballcal.load(self.ball_color_path)
             self._ball_profiles = ballcal.load_profiles(self.ball_profiles_path, cols, self.field.ball_radius)
         return self._ball_profiles
+
+    def _ball_radius_from_profile(self) -> list[str]:
+        """At start, before the Eye and sim read it: the active ball profile (ball_profiles.json) is the one source of
+        the ball's radius; field.json "ball_radius" is a copy for whatever reads field.json alone. A copy that
+        disagrees (a hand edit) loses, and the returned note says so."""
+        from . import ballcal
+        b = ballcal.load_profiles(self.ball_profiles_path, ballcal.load(self.ball_color_path), self.field.ball_radius)
+        r = float(b["profiles"][b["active"]]["radius"])
+        if abs(r - self.field.ball_radius) < 5e-4:
+            return []
+        old, self.field.ball_radius = self.field.ball_radius, r
+        return [f"ball: field.json ball_radius {old:.3f} m differs from the active ball ({b['active']}, {r:.3f} m): "
+                f"using {r:.3f} m (set the size on the camera card, not in field.json)"]
+
+    def _ball_colors_from_profile(self) -> None:
+        """At start, once the Eye exists: the active profile's colours, if ball_color.json (the Eye's copy) differs."""
+        if self.eye is None or getattr(self.eye, "synthetic", False):
+            return
+        with self.lock:
+            b = self._balls()
+            name, cols = b["active"], b["profiles"][b["active"]]["colors"]
+            if cols and cols != self.eye.ball_colors():
+                self.eye.set_ball_colors(cols)
+                self.eye.ball_color_source = f"ball profile {name}"
+                self._ball_notes.append(f"ball: ball_color.json differs from the active ball ({name}): using {name}'s "
+                                        f"colours {cols}")
 
     def ball_busy(self) -> str | None:
         """Why the ball cannot be switched now (None = it can). Caller holds the lock."""

@@ -174,3 +174,40 @@ def test_state_carries_the_ball(app):
     s = app.state(lite=True)
     assert s["ball"]["profile"] in ballcal.PROFILES and s["ball"]["radius"] == app.field.ball_radius
     assert s["avail"]["ball.use"]["enabled"] and not s["avail"]["ball.pick"]["enabled"]
+
+
+def test_other_ball_names_the_saved_ball_a_pick_belongs_to():
+    purple = [{"lo": [151, 151, 191], "hi": [163, 255, 255]}]
+    prof = {"active": "purple", "profiles": {"purple": {"colors": purple}, "orange": {"colors": ORANGE}}}
+    assert ballcal.other_ball(ORANGE, prof) == "orange"                    # Dec 2: orange picked while purple active
+    assert ballcal.other_ball([{"lo": [148, 120, 150], "hi": [160, 255, 255]}], prof) is None   # purple, re-lit
+    assert ballcal.other_ball(ORANGE, {**prof, "active": "orange"}) is None
+    assert ballcal.other_ball(ORANGE, {"active": "purple", "profiles": {"purple": {"colors": []},
+                                                                        "orange": {"colors": ORANGE}}}) is None
+    red_wrap = [{"lo": [0, 120, 120], "hi": [6, 255, 255]}, {"lo": [174, 120, 120], "hi": [179, 255, 255]}]
+    assert min(ballcal.hue_centre(red_wrap), 180 - ballcal.hue_centre(red_wrap)) < 2   # wraps 179 -> 0
+    assert ballcal.other_ball(red_wrap, {**prof, "active": "orange"}) is None        # nearer orange than purple
+
+
+def test_pick_refuses_the_other_balls_colour_and_changes_nothing(app, tmp_path):
+    """Dec 2 floor: the orange ball was picked while purple was active, so purple got orange colours and kept its
+    0.089 m radius (the eye then expected a ball 15 % too small). Now the pick is refused and nothing changes."""
+    purple = [{"lo": [151, 151, 191], "hi": [163, 255, 255]}]
+    eye = app.eye = FakeEye(0.089, purple)
+    with app.lock:
+        assert app._balls()["active"] == "purple"
+    r = ops.call(app, "ball.pick", {"u": .25, "v": .5})
+    assert not r["ok"] and "orange ball" in r["error"] and "switch Ball to Orange" in r["error"]
+    assert eye.ball_colors() == purple and eye.ball_color_source == "file"            # live colours put back
+    assert not (tmp_path / "ball_profiles.json").exists()                             # nothing saved
+    assert ballcal.load(tmp_path / "ball_color.json") == ballcal.load(CONFIG / "ball_color.json")
+
+
+def test_start_takes_the_ball_radius_from_the_active_profile(app, tmp_path):
+    """One source: a field.json ball_radius that differs from the active profile (a hand edit) loses, with a note."""
+    ballcal.save_profiles(tmp_path / "ball_profiles.json", {"active": "orange", "profiles": {
+        "purple": {"colors": [], "radius": 0.089}, "orange": {"colors": ORANGE, "radius": 0.103}}})
+    app.field.ball_radius = 0.089
+    notes = app._ball_radius_from_profile()
+    assert app.field.ball_radius == pytest.approx(0.103) and "differs from the active ball (orange" in notes[0]
+    assert app._ball_radius_from_profile() == []                                      # agreeing copies: silent

@@ -133,7 +133,7 @@ def save(path: Path, colors: list[dict], **meta) -> None:
 
 
 # ---- ball profiles: several balls saved side by side (config/ball_profiles.json) --------------------------------
-# The app switches between them (ops ball.use / ball.radius / ball.pick, Home camera card). The ACTIVE ball is also
+# The app switches between them (ops ball.use / ball.radius / ball.pick, the camera card). The ACTIVE ball is also
 # written to ball_color.json (colours) and field.json "ball_radius", the files the Eye, brain and sim read at startup,
 # so a restart comes back with the ball that was active.
 PROFILES = ("purple", "orange")
@@ -193,6 +193,39 @@ def save_profiles(path: Path, data: dict) -> None:
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(json.dumps(data, indent=1) + "\n")
     tmp.replace(path)
+
+
+OTHER_BALL_DH = 20   # OpenCV hue (0..179): a pick this far from the active ball's hue and nearer another's is that ball
+
+
+def hue_centre(colors: list[dict]) -> float | None:
+    """Circular mean hue (OpenCV 0..179) of the ranges' hues (a range wrapping 179 -> 0 comes as two boxes)."""
+    hs = [h for c in colors or [] for h in range(int(c["lo"][0]), int(c["hi"][0]) + 1)]
+    if not hs:
+        return None
+    a = [h * math.pi / 90.0 for h in hs]
+    return (math.degrees(math.atan2(sum(map(math.sin, a)), sum(map(math.cos, a)))) / 2.0) % 180.0
+
+
+def _dh(a: float, b: float) -> float:
+    d = abs(a - b) % 180.0
+    return min(d, 180.0 - d)
+
+
+def other_ball(colors: list[dict], profiles: dict) -> str | None:
+    """The saved ball a picked colour belongs to when it is not the active one (Dec 2 floor: the orange ball was
+    played and picked while purple was active, so the purple profile got orange colours and kept purple's radius):
+    the pick's hue is more than OTHER_BALL_DH from the active ball's and nearer another profile's. None = fine
+    (or the active ball has no colour yet)."""
+    h = hue_centre(colors)
+    prof = profiles["profiles"]
+    mine = hue_centre(prof[profiles["active"]].get("colors"))
+    if h is None or mine is None or _dh(h, mine) <= OTHER_BALL_DH:
+        return None
+    near = [(_dh(h, c), name) for name, p in prof.items()
+            if name != profiles["active"] and (c := hue_centre(p.get("colors"))) is not None]
+    best = min(near, default=None)
+    return best[1] if best and best[0] < _dh(h, mine) else None
 
 
 def save_field_radius(path: Path, radius: float) -> None:

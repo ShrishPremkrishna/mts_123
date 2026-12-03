@@ -24,21 +24,21 @@
    "colors": [
     {
      "lo": [
-      8,
-      198,
-      203
+      6,
+      150,
+      120
      ],
      "hi": [
-      20,
+      21,
       255,
       255
      ]
     }
    ],
    "radius": 0.103,
-   "how": "picked (pixel at 639,150)",
-   "saved": "2026-12-01 23:13:46"
+   "how": "Dec 2 floor (Tej): hand-widened to cover 91 % of the ball (S floor 130 took in a floor patch)",
+   "saved": "2026-12-02 17:00:00"
   }
  },
- "_note": "Saved balls (fc/ballcal.py). Switch on the Home camera card (Ball: Purple / Orange, Pick colour, r cm) or `ctl op ball.use profile=orange`; the active ball is also written to ball_color.json and field.json ball_radius."
+ "_note": "Saved balls (fc/ballcal.py). Switch on the camera card (Ball: Purple / Orange, Pick colour, r cm) or `ctl op ball.use profile=orange`; the active ball is also written to ball_color.json and field.json ball_radius."
 }
