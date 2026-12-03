@@ -1749,8 +1749,8 @@ class App:
 
     def _ball_colors_from_profile(self) -> None:
         """At start, once the Eye exists: the active profile's colours, if ball_color.json (the Eye's copy) differs."""
-        if self.eye is None or getattr(self.eye, "synthetic", False):
-            return
+        if self.eye is None or getattr(self.eye, "synthetic", False) or not hasattr(self.eye, "set_ball_colors"):
+            return   # (a replay or test eye without live colours)
         with self.lock:
             b = self._balls()
             name, cols = b["active"], b["profiles"][b["active"]]["colors"]
