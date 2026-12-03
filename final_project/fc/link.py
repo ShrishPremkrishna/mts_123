@@ -3,8 +3,11 @@
 Stdlib only. One socket for all robots; a listener thread matches acks to robots by
 the sender's address. Hard speed ceilings apply here no matter what params say.
 Each robot has candidate addresses, best first (candidate_hosts). Packets go to the best one that acked in the
-last NOACK_S; when none has, every resolved candidate gets the same packet ("probing": the bridge accepts the first
-copy of a seq and drops the rest as replays) until one acks. FC_LINK_PROBE=0: the first candidate only.
+last NOACK_S and to every better-ranked one (so a better address that comes back wins again); when none has acked,
+every resolved candidate gets the same packet ("probing") until one acks. The bridge admits the first copy of a seq
+and drops the rest as replays; a copy reaching the other robot's bridge is dropped as the wrong robot. An address
+may belong to more than one robot's candidates (a stale robots.json udp_host the router gave to the other robot):
+the signed ack names its robot. FC_LINK_PROBE=0: the first candidate only.
 Packets and acks are HMAC-signed with the shared key in config/link.key
 (`python -m fc.robot.keygen`); without a key nothing is sent.
 """
@@ -159,7 +162,7 @@ class Link:
                            "imu": None, "profile": None, "bridge_ok": None, "bridge": None, "last_cmd": [0.0, 0.0, 0.0],
                            "gz": deque(maxlen=GYRO_KEEP), "gz_n": -1} for r in robots}
         self._sent_t: dict[str, dict[int, list]] = {r.id: {} for r in robots}   # seq -> [t_sent, acked]
-        self._by_addr: dict[str, str] = {}
+        self._by_addr: dict[str, set[str]] = {}   # address -> the robots with a candidate there
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.bind(("0.0.0.0", 0))
         self.sock.settimeout(0.2)
@@ -183,16 +186,15 @@ class Link:
         with self._lock:
             self._resolving.discard((rid, i))
             st = self._st[rid]
-            owner = self._by_addr.get(ip) if ip else None
-            if owner not in (None, rid):   # never take another robot's acks (a config typo)
-                c["error"] = f"{ip} is {owner}'s address"
-            elif ip:
+            if ip:
                 old = c["ip"]
                 if old != ip:
                     c["ip"], c["ack_t"] = ip, None
-                    self._by_addr[ip] = rid
-                    if old and self._by_addr.get(old) == rid and not any(x["ip"] == old for x in st["cands"]):
-                        del self._by_addr[old]
+                    self._by_addr.setdefault(ip, set()).add(rid)
+                    if old and not any(x["ip"] == old for x in st["cands"]):
+                        self._by_addr.get(old, set()).discard(rid)
+                        if not self._by_addr.get(old):
+                            self._by_addr.pop(old, None)
                 c["error"], st["error"] = None, None
             else:
                 c["error"] = "cannot resolve"
@@ -215,18 +217,20 @@ class Link:
                              name=f"link-resolve-{rid}-{i}").start()
 
     @staticmethod
-    def _pick(st: dict, now: float, probe: bool) -> tuple[list[dict], list[dict], bool]:
-        """(resolved candidates deduplicated by address, the ones to send to, probing). Caller holds the lock."""
+    def _pick(st: dict, now: float, probe: bool) -> tuple[list[dict], list[dict], bool, dict | None]:
+        """(resolved candidates deduplicated by address, best first; the ones to send to; probing; the one in use:
+        the best that acked in NOACK_S, else the first resolved). Answering: it and every better-ranked one get the
+        packet. Caller holds the lock."""
         up: list[dict] = []
         for c in st["cands"]:
             if c["ip"] and all(c["ip"] != u["ip"] for u in up):
                 up.append(c)
-        live = [c for c in up if c["ack_t"] is not None and now - c["ack_t"] < NOACK_S]
-        if live:
-            return up, live[:1], False
+        for i, c in enumerate(up):
+            if c["ack_t"] is not None and now - c["ack_t"] < NOACK_S:
+                return up, up[:i + 1], False, c
         if not probe or st["t0"] is None or now - st["t0"] < NOACK_S:
-            return up, up[:1], False
-        return up, up, True
+            return up, up[:1], False, (up[0] if up else None)
+        return up, up, True, (up[0] if up else None)
 
     # ---- sending -----------------------------------------------------------
     def send(self, cmds: dict[str, Cmd], estop: set[str] | frozenset = frozenset()) -> None:
@@ -241,10 +245,12 @@ class Link:
                 continue
             stop = rid in estop
             with self._lock:
-                up, to, probing = self._pick(st, now, self.probe)
+                up, to, probing, _cur = self._pick(st, now, self.probe)
                 if stop:
                     to = to + [c for c in up if c not in to]
-                unresolved = any(c["ip"] is None for c in st["cands"])
+                # lookups only for names ranked above the last address sent to (none settled: all of them)
+                top = st["cands"].index(to[-1]) if to else len(st["cands"])
+                unresolved = any(c["ip"] is None for c in st["cands"][:top])
                 if to:
                     if st["t0"] is None:
                         st["t0"] = now
@@ -314,9 +320,9 @@ class Link:
             self.handle_ack(data, ip, time.monotonic())
 
     def handle_ack(self, data: bytes, ip: str, now: float) -> str | None:
-        """Verify and parse one reply; returns the robot id it belonged to (or None)."""
-        rid = self._by_addr.get(ip)
-        if rid is None or self.key is None:
+        """Verify and parse one reply; returns the robot id it belonged to (or None). The robot is the one the
+        signed reply names, if it has a candidate at this address (an address can be more than one robot's)."""
+        if self.key is None:
             return None
         try:
             msg = json.loads(data)
@@ -324,6 +330,10 @@ class Link:
         except (ValueError, KeyError, TypeError):
             return None
         with self._lock:
+            rids = self._by_addr.get(ip) or set()
+            rid = msg.get("robot") if msg.get("robot") in rids else (next(iter(rids)) if len(rids) == 1 else None)
+            if rid is None:
+                return None
             st = self._st[rid]
             if not (verify(self.key, msg) and msg.get("robot") == rid and msg.get("sid") == self.sid):
                 st["bad_acks"] += 1
@@ -410,8 +420,8 @@ class Link:
                 bridge = st["bridge"] if isinstance(st["bridge"], dict) else {}
                 extra = st["extra"]
                 hold = extra.get("hold", bridge.get("hold"))
-                _up, to, probing = self._pick(st, now, self.probe)
-                use = to[0] if to else (st["cands"] or [{"via": "ssh", "host": "", "ip": None}])[0]
+                _up, _to, probing, cur = self._pick(st, now, self.probe)
+                use = cur or (st["cands"] or [{"via": "ssh", "host": "", "ip": None}])[0]
                 out[rid] = {"host": use["host"], "via": use["via"], "addr": use["ip"], "error": st["error"],
                             "tailscale": is_tailscale(use["ip"]), "probing": probing,
                             "candidates": [{"via": c["via"], "host": c["host"], "ip": c["ip"], "error": c["error"],

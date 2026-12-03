@@ -433,7 +433,7 @@ def test_dec2_dead_tailscale_first_locks_onto_the_lan_address(key_file):
     from fc.link import NOACK_S
     link = _probe_link(key_file, {"blue": DEC2}, DEC2_DNS, dead={TS})
     try:
-        assert link._by_addr == {TS: "blue", LAN: "blue"}
+        assert link._by_addr == {TS: {"blue"}, LAN: {"blue"}}
         link.send({"blue": Cmd()})                              # first NOACK_S: the first candidate alone
         st = link.status()["blue"]
         assert link.sock.to() == [] and st["addr"] == TS and st["tailscale"] and not st["probing"]
@@ -483,12 +483,12 @@ def test_acks_stop_back_to_probe_then_a_better_candidate_wins(key_file):
         _age(link, "blue", NOACK_S + 0.05)
         link.send({"blue": Cmd()})
         assert link.sock.to() == [A, A, B]
-        _ack(link, "blue", B)                                   # only the worse one answers: use it
-        link.send({"blue": Cmd()})
-        assert link.sock.to() == [B]
+        _ack(link, "blue", B)                                   # only the worse one answers: use it, and keep
+        link.send({"blue": Cmd()})                              # trying the better one (it may come back)
+        assert link.sock.to() == [A, B] and link.status()["blue"]["addr"] == B
         _age(link, "blue", 1.5)                                 # a short gap: keep the address
         link.send({"blue": Cmd()})
-        assert link.sock.to() == [B] and not link.status()["blue"]["probing"]
+        assert link.sock.to() == [A, B] and not link.status()["blue"]["probing"]
         _age(link, "blue", NOACK_S)                             # acks stopped NOACK_S ago: probe again
         link.send({"blue": Cmd()})
         link.send({"blue": Cmd()})
@@ -499,6 +499,9 @@ def test_acks_stop_back_to_probe_then_a_better_candidate_wins(key_file):
         link.send({"blue": Cmd()})
         assert link.sock.to() == [A]                            # ... the better-ranked one wins
         assert link.status()["blue"]["addr"] == A
+        _ack(link, "blue", B)                                   # the worse one still answering: A stays
+        link.send({"blue": Cmd()})
+        assert link.sock.to() == [A]
     finally:
         link.close()
 
@@ -520,11 +523,12 @@ def test_estop_reaches_every_candidate_probing_or_locked(key_file):
         link.sock.to()
         _ack(link, "blue", B)
         link.send({"blue": Cmd()})
-        assert link.sock.to() == [B]                            # locked: ordinary packets to B only
+        assert link.sock.to() == [A, B]                         # on B: ordinary packets to B and the better A
         link.estop(burst=1)
-        assert link.sock.to() == [B, A]                         # e-stop: the live address first, then the rest
+        assert link.sock.to() == [A, B]                         # e-stop: every resolved one (TS raises)
+        assert link.status()["blue"]["estop_sent"] == 6
         link.stop_all(burst=1)
-        assert link.sock.to() == [B]                            # a stop goes where the robot answers
+        assert link.sock.to() == [A, B]
     finally:
         link.close()
 
@@ -547,7 +551,7 @@ def test_probe_off_is_the_single_address_link(key_file, monkeypatch):
         assert _wait(lambda: not link._resolving)
         st = link.status()["blue"]
         assert link.sock.to() == [] and not st["probing"] and st["addr"] == TS and len(st["candidates"]) == 1
-        assert set(asked) == {TS} and link._by_addr == {TS: "blue"}
+        assert set(asked) == {TS} and link._by_addr == {TS: {"blue"}}
     finally:
         link.close()
 
@@ -599,22 +603,38 @@ def test_probe_re_resolves_a_changed_address(key_file):
         _age(link, "blue", NOACK_S + RESOLVE_RETRY_S)
         link.send({"blue": Cmd()})
         assert _wait(lambda: link.status()["blue"]["candidates"][1]["ip"] == "10.5.6.200")
-        assert link._by_addr == {LAN: "blue", "10.5.6.200": "blue"}
+        assert link._by_addr == {LAN: {"blue"}, "10.5.6.200": {"blue"}}
         link.sock.to()
         _ack(link, "blue", "10.5.6.200")
         link.send({"blue": Cmd()})
-        assert link.sock.to() == ["10.5.6.200"] and link.status()["blue"]["via"] == "mdns"
+        assert link.sock.to() == [LAN, "10.5.6.200"] and link.status()["blue"]["via"] == "mdns"
     finally:
         link.close()
 
 
-def test_a_candidate_never_takes_another_robots_address(key_file):
-    hosts = {"blue": [("udp_host", LAN)], "red": [("udp_host", "10.5.6.37"), ("tailscale", "typo")]}
-    link = _probe_link(key_file, hosts, {LAN: LAN, "10.5.6.37": "10.5.6.37", "typo": LAN})
+def test_an_address_two_robots_list_goes_by_the_signed_robot_name(key_file):
+    """Review Dec 3: the router gave red blue's recorded address (robots.json udp_host 10.5.6.112), fcnet passed it as
+    red's --udp-host. Both robots list it; the ack's signed robot name decides, so neither blocks the other. Blue's
+    copies there reach red's bridge, which drops them as the wrong robot (no ack)."""
+    from fc.link import NOACK_S
+    BLUE_NOW = "10.5.6.50"
+    hosts = {"blue": [("udp_host", LAN), ("mdns", "mts.local")], "red": [("udp_host", LAN), ("udp_host", "10.5.6.37")]}
+    link = _probe_link(key_file, hosts, {LAN: LAN, "mts.local": BLUE_NOW, "10.5.6.37": "10.5.6.37"})
     try:
-        assert link._by_addr == {LAN: "blue", "10.5.6.37": "red"}
-        red = link.status()["red"]["candidates"]
-        assert red[1]["ip"] is None and red[1]["error"] == f"{LAN} is blue's address"
+        assert link._by_addr == {LAN: {"blue", "red"}, BLUE_NOW: {"blue"}, "10.5.6.37": {"red"}}
+        link.send({"blue": Cmd(), "red": Cmd()})
+        assert _ack(link, "red", LAN) == "red"                  # red answers at the shared address
+        _age(link, "blue", NOACK_S + 0.05)
+        link.sock.to()
+        link.send({"blue": Cmd()})
+        assert link.sock.to() == [LAN, BLUE_NOW]                # blue probes; only its mDNS address answers
+        assert _ack(link, "blue", BLUE_NOW) == "blue"
+        link.send({"blue": Cmd(), "red": Cmd()})
+        assert link.sock.to() == [LAN, BLUE_NOW, LAN]           # blue: its live one and the better LAN; red: LAN
+        st = link.status()
+        assert st["blue"]["addr"] == BLUE_NOW and st["red"]["addr"] == LAN and st["red"]["connected"]
+        assert link.handle_ack(db.sign(KEY, {"v": 2, "robot": "green", "sid": link.sid, "ack": 99}), LAN,
+                               time.monotonic()) is None        # a robot with no candidate there: ignored
     finally:
         link.close()
 
@@ -642,3 +662,30 @@ def test_bridge_drops_probe_duplicates():
     stop = packet(KEY, "blue", "s1", 4, Cmd(), {}, t=100.1, estop=True)
     assert core.on_packet(stop, 1.1, LAN)[0] and core.estopped and core.stats["estop"] == 1
     assert not core.on_packet(stop, 1.11, TS)[0] and core.stats["estop"] == 1
+
+
+def test_settled_on_the_best_address_stops_looking_up_worse_names(key_file):
+    """Review Dec 3: an mDNS name the venue never resolves was looked up (ssh -G + DNS) every RESOLVE_RETRY_S for the
+    whole session. Settled on a better address, names ranked below it are left alone."""
+    from fc.link import RESOLVE_RETRY_S
+    calls = []
+    dns = {LAN: LAN}
+
+    def resolve(h):
+        calls.append(h)
+        return dns.get(h)
+    link = Link([RobotCfg("blue", "blue", 10, "", "stock")], {}, resolve=resolve, key_file=key_file,
+                hosts={"blue": [("udp_host", LAN), ("mdns", "mts.local")]})
+    link.sock.close()
+    link.sock = FakeSock()
+    try:
+        assert _wait(lambda: not link._resolving) and sorted(calls) == [LAN, "mts.local"]
+        link.send({"blue": Cmd()})
+        _ack(link, "blue", LAN)
+        for _ in range(3):   # acks keep coming; each send is past the lookup throttle
+            link._resolve_t["blue"] -= RESOLVE_RETRY_S + 0.1
+            link.send({"blue": Cmd()})
+            _ack(link, "blue", LAN)
+        assert _wait(lambda: not link._resolving) and calls.count("mts.local") == 1
+    finally:
+        link.close()

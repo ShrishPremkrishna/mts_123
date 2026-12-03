@@ -415,7 +415,7 @@ def test_link_re_resolves_after_a_failure(tmp_path):
         link._resolve_t["blue"] -= 10                           # past the retry throttle
         link.send({"blue": fcapp.Cmd.stop()})                   # no address: schedules a re-resolve
         assert wait(lambda: link.status()["blue"]["addr"] == "127.0.0.1", 2)
-        assert link.status()["blue"]["error"] is None and link._by_addr["127.0.0.1"] == "blue"
+        assert link.status()["blue"]["error"] is None and link._by_addr["127.0.0.1"] == {"blue"}
         n = len(asked)
         link._st["blue"]["addr"] = None
         link.send({"blue": fcapp.Cmd.stop()})                   # within RESOLVE_RETRY_S: throttled
