@@ -22,21 +22,26 @@ if [ ! -x "$VENV/bin/python" ]; then
   echo "creating $VENV with $base" >&2
   "$base" -m venv "$VENV"
 fi
-# install/repair when a pinned package is missing or at another version
+# install/repair when a pinned package is missing or at another version. A line may carry a platform marker
+# (`pkg==1.0; sys_platform == "darwin"`): skipped on other platforms. A failed install (offline) warns and starts
+# with what is installed: a missing package then fails at import with its own name.
 if ! "$VENV/bin/python" - "$REQ" <<'PY'
-import importlib.metadata as m, sys
+import importlib.metadata as m, re, sys
 for line in open(sys.argv[1]):
-    line = line.split("#")[0].strip()
-    if "==" in line:
-        name, ver = line.split("==")
-        try:
-            assert m.version(name) == ver
-        except Exception:
-            sys.exit(1)
+    spec, _, marker = line.split("#")[0].partition(";")
+    plat = re.search(r"""sys_platform\s*==\s*["']([^"']+)["']""", marker)
+    if "==" not in spec or (plat and plat.group(1) != sys.platform):
+        continue
+    name, ver = (s.strip() for s in spec.split("==", 1))
+    try:
+        assert m.version(name) == ver
+    except Exception:
+        sys.exit(1)
 PY
 then
   echo "installing $REQ into $VENV" >&2
-  "$VENV/bin/python" -m pip install --disable-pip-version-check -q -r "$REQ"
+  "$VENV/bin/python" -m pip install --disable-pip-version-check -q -r "$REQ" ||
+    echo "fc/run.sh: WARNING: pip install failed (offline?); starting with the installed packages" >&2
 fi
 
 cd "$PROJECT"
