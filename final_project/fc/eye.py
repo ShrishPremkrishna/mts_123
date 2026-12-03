@@ -709,6 +709,41 @@ def find_device(source: str, lock: str | None = None, cameras: list[dict] | None
     return (found, "") if found else (None, f"no camera matches {source!r}.{seen} {HELP}")
 
 
+# Phone lens (Dec 2). The field camera is the phone's 0.5x ultra-wide (RUNBOOK step 3, lens ~101 deg). macOS keeps the
+# lens choice per app (Video menu: Main / Ultra Wide), and that menu shows nothing for Terminal's Python. AVFoundation's
+# private per-app setting does the same thing: manual framing device type 2 = ultra-wide, 1 = main (macOS 27.2, read
+# Dec 2: the MacBook camera, ultra-wide only, reports 2; the phone on Main reported 1; setting 2 switched the running
+# app's picture to the ultra-wide at once, and a new process still read 2). Manual zoom 1.0 = the lens's full view.
+# Center Stage (crops and pans, Dec 2 test) stays off under app control. FC_CAM_LENS=0: camera left as macOS has it.
+LENS_ENV = "FC_CAM_LENS"
+ULTRA_WIDE = 2
+
+
+def set_ultra_wide(name: str) -> dict:
+    """Put the camera called `name` on its ultra-wide lens, full view, Center Stage off. Before the open, so the first
+    picture is already the ultra-wide. Returns what the camera then reports (for the log); never raises."""
+    if sys.platform != "darwin" or os.environ.get(LENS_ENV, "1") == "0":
+        return {}
+    try:
+        import AVFoundation as AV   # pyobjc-framework-AVFoundation
+        dev = AV.AVCaptureDevice
+        d = next((x for x in dev.devicesWithMediaType_(AV.AVMediaTypeVideo)
+                  if _plain(str(x.localizedName())) == _plain(name)), None)
+        if d is None or not d.hasUltraWideCamera():
+            return {"lens": "unchanged (no ultra-wide)" if d is not None else f"unchanged ({name} not found)"}
+        uid = d.uniqueID()
+        dev.setCenterStageControlMode_(AV.AVCaptureCenterStageControlModeApp)
+        dev.setCenterStageEnabled_(False)
+        if dev.manualFramingDeviceTypeForDeviceID_(uid) != ULTRA_WIDE:
+            dev.setManualFramingDeviceType_deviceID_(ULTRA_WIDE, uid)
+        kind = dev.manualFramingDeviceTypeForDeviceID_(uid)
+        return {"lens": "ultra-wide" if kind == ULTRA_WIDE else f"type {kind} (not ultra-wide)",
+                "zoom": round(float(dev.manualFramingVideoZoomFactorForDeviceID_(uid)), 3),
+                "center_stage": bool(dev.isCenterStageEnabled())}
+    except Exception as e:  # noqa: BLE001 - private API: a missing method must not stop the camera
+        return {"lens": f"unchanged ({type(e).__name__}: {e})"[:200]}
+
+
 DESKVIEW_SIZE = (1920, 1440)   # the Desk View camera's only format (4:3)
 
 
@@ -898,6 +933,10 @@ def _capture_run(spec: dict, shm) -> None:
         say(state="absent", why=why)
         sys.exit(2)
     say(state="opening", device=dev["name"], index=dev["index"] if isinstance(dev["index"], int) else None)
+    if "fake" not in dev and isinstance(dev["index"], int):
+        lens = set_ultra_wide(dev["name"])
+        if lens:
+            say(lens=lens)
     cap = _open_device(dev, W, H, spec["fps"])
     if cap is None:
         say(state="open_failed", device=dev["name"], why=f"could not open {dev['name']}")
@@ -969,6 +1008,7 @@ class LiveSource:
         self.reconnects = self.respawns = self.fails = 0
         self.camera_size: list | None = None
         self.child_stats: dict = {}
+        self.lens: dict | None = None       # the child's set_ultra_wide() report
         self.t_down: float | None = None
         self.last_down_s: float | None = None
         self._why = ""                      # the current child's own reason (not connected, wrong size, ...)
@@ -1034,6 +1074,10 @@ class LiveSource:
         with self._mu:
             if "stats" in msg:
                 self.child_stats = msg["stats"]
+            elif "lens" in msg:
+                if msg["lens"] != self.lens:
+                    self._say("camera lens: " + ", ".join(f"{k} {v}" for k, v in msg["lens"].items()))
+                self.lens = msg["lens"]
             elif st == "streaming":
                 self._live = True
                 self.device, self.camera_size = msg.get("device"), msg.get("size")
@@ -1224,7 +1268,7 @@ class LiveSource:
                 "respawns": self.respawns, "last_reason": self.reason,
                 "down_s": round(now - self.t_down, 1) if self.t_down is not None else 0.0,
                 "last_down_s": None if self.last_down_s is None else round(self.last_down_s, 1),
-                "pid": p.pid if p is not None else None, "child": dict(self.child_stats)}
+                "pid": p.pid if p is not None else None, "child": dict(self.child_stats), "lens": self.lens}
 
     def close(self) -> None:
         if self._closed:
