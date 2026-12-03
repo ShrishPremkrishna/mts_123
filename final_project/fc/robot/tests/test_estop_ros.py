@@ -97,14 +97,19 @@ def env(tmp_path):
     return tmp_path
 
 
-def start_bridge(tmp, port, extra=()):
-    log = open(tmp / ("bridge-%d.log" % port), "w")
+def start_bridge(tmp, port, extra=(), stdout=None, wrapper=None):
+    """stdout: default bridge-<port>.log in tmp. wrapper: Python source run instead of drive_bridge.py (ARGV =
+    the bridge argv)."""
+    log = stdout if stdout is not None else open(tmp / ("bridge-%d.log" % port), "w")
     e = {**os.environ, "ROS_DOMAIN_ID": DOMAIN, "ROS_LOCALHOST_ONLY": "1"}
-    p = subprocess.Popen([sys.executable, "-u", os.path.join(ROBOT, "drive_bridge.py"), "--robot-id", "blue",
-                          "--key-file", str(tmp / "link.key"), "--state-file", "", "--port", str(port),
-                          "--bind", "127.0.0.1", "--no-mux-guard", "--imu-topic", "/imu_test",
-                          "--walker", "neural_controller_default", "--legs", LEGS, "--latch-file", str(tmp / "estop.json"),
-                          *extra], env=e, stdout=log, stderr=subprocess.STDOUT)
+    args = ["--robot-id", "blue", "--key-file", str(tmp / "link.key"), "--state-file", "", "--port", str(port),
+            "--bind", "127.0.0.1", "--no-mux-guard", "--imu-topic", "/imu_test",
+            "--walker", "neural_controller_default", "--legs", LEGS, "--latch-file", str(tmp / "estop.json"), *extra]
+    if wrapper is None:
+        cmd = [sys.executable, "-u", os.path.join(ROBOT, "drive_bridge.py"), *args]
+    else:
+        cmd = [sys.executable, "-u", "-c", f"ARGV = {args!r}\nimport sys\nsys.path.insert(0, {ROBOT!r})\n{wrapper}"]
+    p = subprocess.Popen(cmd, env=e, stdout=log, stderr=subprocess.STDOUT)
     return p
 
 
@@ -381,3 +386,79 @@ def test_imu_freeze_without_liedown_does_r3_at_once(mgr, env):
         p.wait(timeout=10)
         if os.path.exists(env / "estop.json"):
             os.remove(env / "estop.json")
+
+
+class Laptop:
+    """Signed packets at 30 Hz in a thread, from before the bridge exists (Ready starts it into a live link)."""
+
+    def __init__(self, port):
+        self.snd = Sender(port)
+        self.snd.s.settimeout(0.01)
+        self.acks, self.run = 0, True
+        self.thread = threading.Thread(target=self.loop, daemon=True)
+        self.thread.start()
+
+    def loop(self):
+        while self.run:
+            try:
+                self.snd.send(0.0)
+            except OSError:
+                pass   # nothing bound yet
+            end = time.monotonic() + 1 / 30
+            while time.monotonic() < end:
+                try:
+                    if self.snd.ack() is not None:
+                        self.acks += 1
+                except (OSError, ValueError):
+                    pass
+
+    def close(self):
+        self.run = False
+        self.thread.join(timeout=2)
+
+
+def test_bridge_started_into_a_live_sender_acks_and_stays_up(mgr, env):
+    """Dec 2 (8e47eaf): the first queued packet's ack raised NameError and the UDP thread died silently. The log is
+    stalled for 1 s (test_bridge_process.StalledLog) so main() is slow after thread.start(), as on the Pi."""
+    from test_bridge_process import StalledLog
+    laptop = Laptop(19899)
+    log = StalledLog(1.0)
+    p = None
+    try:
+        time.sleep(0.3)
+        p = start_bridge(env, 19899, stdout=log.w)
+        os.close(log.w)
+        assert wait(lambda: laptop.acks >= 10 or p.poll() is not None, 15)
+        time.sleep(0.5)
+        alive = p.poll() is None
+    finally:
+        laptop.close()
+        if p is not None:
+            p.terminate()
+            p.wait(timeout=10)
+    out = log.text()
+    assert laptop.acks >= 10 and alive, out
+    assert "FATAL" not in out, out
+
+
+def test_exception_in_the_receive_path_exits_nonzero_with_the_traceback(mgr, env):
+    log_path = env / "bridge-19900.log"
+    p = start_bridge(env, 19900, wrapper="""
+import drive_bridge as db
+def boom(*a, **k):
+    raise RuntimeError("injected ack failure")
+db.BridgeCore.make_ack = boom
+sys.exit(db.main(ARGV))
+""")
+    laptop = Laptop(19900)
+    try:
+        p.wait(timeout=20)                       # exits on its own once a packet arrives
+    finally:
+        laptop.close()
+        if p.poll() is None:
+            p.kill()
+            p.wait()
+    out = open(log_path).read()
+    assert p.returncode == 1, out
+    assert "[bridge] FATAL udp thread died: RuntimeError('injected ack failure')" in out, out
+    assert "Traceback (most recent call last)" in out and "[bridge] FATAL udp receiver gone" in out

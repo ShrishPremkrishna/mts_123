@@ -77,6 +77,7 @@ import stat
 import sys
 import threading
 import time
+import traceback
 from dataclasses import dataclass
 
 # Hard ceilings (softer caps live in the laptop params). vx follows the stack's walker speed cap
@@ -1026,7 +1027,9 @@ def main(argv=None) -> int:
             except socket.timeout:
                 continue
             except OSError:
-                break
+                if not running.is_set():
+                    break               # the socket was closed at exit
+                raise
             now = time.monotonic()
             with lock:
                 was, sid, stopped = core.publishing, core.sid, core.estopped
@@ -1071,7 +1074,15 @@ def main(argv=None) -> int:
         states = ctl["states"]
         return bool(r3.confirmed or (states is not None and not any(states.get(c) == "active" for c in legs)))
 
-    thread = threading.Thread(target=udp_loop, daemon=True)
+    def udp_thread():
+        # A dead receiver must not leave a live-looking deaf bridge (Dec 2: a NameError in the first ack killed this
+        # thread silently, "READY RAN, NO LINK"). Say why here; the main loop sees the thread gone and exits nonzero.
+        try:
+            udp_loop()
+        except BaseException as error:
+            print(f"[bridge] FATAL udp thread died: {error!r}\n{traceback.format_exc()}", file=sys.stderr, flush=True)
+
+    thread = threading.Thread(target=udp_thread, daemon=True)
     thread.start()
     print(f"[bridge] udp {args.bind}:{args.port} -> {args.topic} @ {args.rate:g} Hz, ttl {args.default_ttl}s, "
           f"robot {args.robot_id}, allow {','.join(sorted(allow)) if allow else 'any'}, profile {args.profile}, "
@@ -1159,8 +1170,14 @@ def main(argv=None) -> int:
     save_loop = RateLoop(1.0 / STATE_SAVE_PERIOD_S, time.monotonic())
     saved_state = core.replay_state()
     last_hold = None
+    exit_code = 0
     try:
         while rclpy.ok():
+            if not thread.is_alive():   # no receiver = no link and no link E-STOP: exit so status shows it
+                print("[bridge] FATAL udp receiver gone; exiting (the mux timeout zeroes the walker)",
+                      file=sys.stderr, flush=True)
+                exit_code = 1
+                break
             rclpy.spin_once(node, timeout_sec=min(0.005, rate.period / 4))
             now = time.monotonic()
             if park_req.is_set():
@@ -1261,7 +1278,8 @@ def main(argv=None) -> int:
                     saved_state = current
     except (KeyboardInterrupt, Exception) as error:
         if not isinstance(error, KeyboardInterrupt):
-            print(f"[bridge] spin error {error!r}", file=sys.stderr, flush=True)
+            print(f"[bridge] spin error {error!r}\n{traceback.format_exc()}", file=sys.stderr, flush=True)
+            exit_code = 1
     finally:
         running.clear()
         with lock:
@@ -1280,7 +1298,7 @@ def main(argv=None) -> int:
             rclpy.try_shutdown()
         except Exception:
             pass
-    return 0
+    return exit_code
 
 
 def _sigterm(*_):
