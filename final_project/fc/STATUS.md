@@ -40,7 +40,7 @@ evening run in California is named after the next day). Run folders stay on the 
 
 How to check each on the floor and where to look when one fails: [RUNBOOK "Untested on the floor"](RUNBOOK.md#untested-on-the-floor-built-dec-2-night-check-on-first-use).
 All of it is on fc-v1. The robot side changed on Dec 3 (bridge exit, power save, eduroam login in `net.sh`, the bridge's state save on its own thread, Get up / Ready staying latched without a controller answer): **both robots restaged Dec 3 ~14:45 at `ca99460`**
-(`sha_check` MATCH on both, 50 files; Ready passed on both at 14:55, red played ~4 min). `fcctl.sh` changed again after that (the re-latch in `ready_fail`): **both restaged again Dec 3 15:36** (`sha_check` MATCH on both, 50 files; no Ready since). The app picks up the rest on its next start.
+(`sha_check` MATCH on both, 50 files; Ready passed on both at 14:55, red played ~4 min). `fcctl.sh` changed again after that (the re-latch in `ready_fail`): both restaged Dec 3 15:36 (`sha_check` MATCH, 50 files). **Then at 15:50 another session (branch `claude/pupper-fc-free-kick-65e391`) staged its own robot files to both robots**: fc-v1's, the `ready_fail` re-latch included, plus a leg-kick option (off unless the stack starts with `--kick on`). Against fc-v1 `sha_check` now differs in `drive_bridge.py`, `fcctl.sh`, `stack_overlay.py`, `profiles/stock.sh`, `policies/leg_kick.json`, README and three test files; no Ready since. Owner decides which set runs the demo; `bash fc/robot/stage.sh <host>` from this checkout puts fc-v1 back. The app picks up the rest on its next start.
 
 | Change | Verified by |
 |---|---|
