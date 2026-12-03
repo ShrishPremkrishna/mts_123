@@ -76,6 +76,7 @@ Open threads, physical tasks and decisions before Dec 3: **[DEMO.md → Open thr
 | App, UI, presets, CLI (`fc.ctl`), network commands | [README.md](README.md) |
 | Robot side (fcctl, bridge, IMU driver, staging) | [robot/README.md](robot/README.md) |
 | Design notes and sim numbers | [notes/](notes/) (brain.md, imu-filter.md, …) |
+| Troubleshooting a link drop, bridge death, ball offset, goal stall or strong keeper: Tej's Dec 2 findings, his fixes (incl. unmerged ones on `tej/fc-floor-dec2`) and what fc-v1 did with each | [notes/tej-dec2.md](notes/tej-dec2.md) |
 | Dated checkpoint: owners, access (points back here) | `python3 foundation/scripts/session_status.py` |
 | Code | `brain.py` (decisions, `shape()` limits), `app.py` (loop, ops, show flow), `eye.py` (camera), `ui/`, `robot/` |
 

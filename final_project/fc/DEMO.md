@@ -144,7 +144,7 @@ Settled Dec 1 (see "Decided Dec 1" above). Still open:
 6. **Ball dead at a post, keeper beside it** (Tej's Dec 2 logs: the longest stall, ~12 s; also holds the attacker
    0.28-0.35 m off the keeper): the keeper clears a dead ball near its own goal approaching from the goal side (extend
    `gk_sweep`). Needs floor evidence that it still happens after the Dec 3 link and blind-goal fixes. Not Tej's spin
-   clear (rejected: a 2 rad/s spin by the goal, 12 settings, and it skips this case on purpose).
+   clear (rejected: a 2 rad/s spin by the goal, 12 settings, and it skips this case on purpose); details: [notes/tej-dec2.md](notes/tej-dec2.md) section 6).
 7. **Robots' power save, permanent**: `provision.sh --apply-os` on each robot (owner types the hostname) writes the
    NetworkManager drop-in; until then Ready turns power save off at every start.
 8. **Flaky test**: `test_estop_ros.py::test_imu_freeze_lies_down_then_legs_off_and_latches` fails ~3 in 5 in Docker
