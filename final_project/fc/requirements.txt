@@ -3,5 +3,6 @@
 opencv-python==5.1.0.95
 numpy==2.5.5
 PyYAML==6.0.3
+pyobjc-framework-AVFoundation==13.1; sys_platform == "darwin"   # phone ultra-wide lens (eye.set_ultra_wide)
 # tests
 pytest==9.2.0
