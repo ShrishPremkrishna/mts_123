@@ -233,6 +233,56 @@ def test_eye_keeps_its_calibration_across_a_reconnect(tmp_path):
         eye.close()
 
 
+def test_lens_choice_and_which_saved_fit_is_for_the_other_lens(monkeypatch):
+    """Dec 3: the phone lens is a launch choice (run.sh camera --lens ultra|main|keep -> FC_CAM_LENS). A saved fit is
+    dropped only when the camera itself reports the other lens; an old fit without a lens is judged by its angle."""
+    from fc import eye as E
+    for v, want in ((None, "ultra"), ("1", "ultra"), ("ultra", "ultra"), ("main", "main"), ("1x", "main"), ("0", None),
+                    ("keep", None)):
+        monkeypatch.delenv(E.LENS_ENV, raising=False) if v is None else monkeypatch.setenv(E.LENS_ENV, v)
+        assert E.lens_choice() == want, v
+    assert E.lens_kind({"lens": "ultra-wide"}) == "ultra" and E.lens_kind({"lens": "main (1x)"}) == "main"
+    assert E.lens_kind({"lens": "unchanged (no ultra-wide)"}) is None and E.lens_kind(None) is None   # webcam, file
+    assert E.lens_kind({"lens": "ultra-wide (asked for main: not switched)"}) is None
+    assert "0.5x" in E.lens_mismatch(None, 103.0, "main") and "1x" in E.lens_mismatch(None, 67.0, "ultra")
+    for cal_lens, hfov, now in ((None, 103.0, "ultra"), (None, 84.5, "ultra"), (None, 122.5, "ultra"), (None, 67.0, "main"),
+                                (None, 85.0, "main"), ("main", 67.0, "main"), (None, 103.0, None), (None, None, "main")):
+        assert E.lens_mismatch(cal_lens, hfov, now) == "", (cal_lens, hfov, now)
+    assert E.lens_mismatch("ultra", 84.5, "main") and E.lens_mismatch("main", None, "ultra")   # the recorded lens wins
+
+
+def test_eye_fits_again_when_the_camera_reports_the_other_lens(tmp_path):
+    """A calibration made on the 0.5x lens, the camera now on 1x: dropped and fitted again from the corner tags (not
+    served as CAL SUSPECT), and the new fit records the lens. The same report again changes nothing."""
+    import dataclasses
+
+    import cv2
+    field = load_field(TEST_FIELD)
+    syn = Eye(field, [BLUE], {}, source="synthetic")
+    frame, _ = SyntheticSource(syn.cfg, field, [BLUE], 1920, 1080).read()
+    cv2.imwrite(str(tmp_path / "field.png"), frame)
+    ctl = Ctl(tmp_path / "cam.json", image=str(tmp_path / "field.png"))
+    params = {"eye_tag_height": 0.18, "eye_tag_offset_x": 0.0, "eye_yaw_offset_deg": 0.0, "eye_floor_size": 0.15}
+    eye = Eye(field, [BLUE], params, source=ctl.source, cal_path=tmp_path / "eye_cal.json", ball_color_path=None,
+              robot_colors_path=None, robots_dir=None)
+    eye.start()
+    try:
+        assert until(lambda: eye.calmon["state"] == "ok", 15.0), eye.message
+        assert eye.cal.lens is None                      # a fake camera reports no lens: nothing recorded or judged
+        eye.cal = dataclasses.replace(eye.cal, lens="ultra")
+        eye.src.lens = {"lens": "main (1x)", "zoom": 1.0}
+        assert until(lambda: eye.cal is not None and eye.cal.lens == "main" and eye.calmon["state"] == "ok", 10.0), eye.message
+        events = " | ".join(e[1] for e in eye.calmon["events"])
+        assert "made on the 0.5x (ultra-wide) lens" in events and "fitting again from the four corner tags" in events, events
+        assert json.loads((tmp_path / "eye_cal.json").read_text())["lens"] == "main"
+        n = len(eye.calmon["events"])
+        eye.src.lens = {"lens": "main (1x)", "zoom": 1.0}
+        time.sleep(0.5)
+        assert len(eye.calmon["events"]) == n and eye.cal.lens == "main"
+    finally:
+        eye.close()
+
+
 def test_eye_default_cal_path_is_used_for_a_fake_live_camera_only_when_given(tmp_path):
     """Guard for the tests above: a fake camera is a live source, so without cal_path it would write the
     site's config/eye_cal.json."""

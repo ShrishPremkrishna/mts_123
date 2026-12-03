@@ -94,6 +94,10 @@ Untested changes to check on first use, with troubleshooting: [RUNBOOK "Untested
 8. Projector check (adapter; Play screen readable at its resolution).
 9. Transport list: 2 robots, 2 stands, 2 gamepads, goals, fence, tags, spare balls, stick, tape, chargers, TP-Link + Ethernet adapter.
 10. Laptop: wall power, enough ports. Config backup (Dec 2): `~/fc-config-backup-20261202` holds everything but `link.key`; site calibration is in git. Still to copy somewhere safe: `config/link.key` and the ssh config (a second laptop cannot drive the robots without them).
+11. **Red lost all power mid-match** (Dec 3 15:19, run `231544Z` at 199.4 s; **robot**): face screen black within one video
+    frame, Pi journal cut with no shutdown lines, bridge healthy to the last write, pack read 100 % afterwards. A hard cut
+    upstream of the Pi, not Wi-Fi, software or a protective stop. Not known: loose pack contact or the pack's own
+    protection under load. Check: on the stand, press and wiggle the pack; if the screen blinks, it is the contact.
 
 ### (c) Decisions (owner)
 
@@ -102,6 +106,11 @@ Settled Dec 1 (see "Decided Dec 1" above). Still open:
    show: plain NetworkManager priorities plus the manual `net up <name>`; a link gap now pauses a match only after 5 s.
 2. **Gait for the show** (`gait_mode`): auto (today, default), trot (safest), or gallop, after test 13. Sim: gallop is
    fast only a few % of the time on this field, so it buys little speed; trot costs little in goals.
+   **Robot**, Dec 3 `231544Z` (red against the owner on foot, auto, 123 s of play): 9 fast bursts, 7.8 s in all, about 1.9 m further than
+   trot would have gone; 8 of the 9 were cut short ("forced", 0.03-1.6 s) the burst starts while carrying,
+   the ball leaves the nose (knocked ahead, or taken by the owner) and the robot must brake, then turn on the spot
+   (18.8 s of the 123 s) to line up again.
+   Evidence says trot; one two-robot match in trot decides.
 3. **Shot** (`shot_vx`, off): leave off unless a floor run shows it scores without stalling at the keeper.
 4. **Which ball for the show**: purple (active, 0.089 m) or orange (Tej's Dec 2 range, 0.103 m). Switch with Ball on
    the camera card, then Pick colour on the still ball under the show lights.

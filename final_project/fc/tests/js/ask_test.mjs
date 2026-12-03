@@ -291,9 +291,8 @@ for (const [state, primary] of [["UNKNOWN", "check"], ["OFF", "home"], ["HOMED",
   assert.equal(all(el, (n) => n.getAttribute("data-k") === "battery").length, 1, `${state}: the battery line is always there`);
 }
 
-// It fell (a fall the robot did not report): the match pauses first (everyone holds), then the robot is marked down
-// (estop fell=true: legs off, latched), no question; without a match to pause, only the mark. The estop is sent only
-// after the pause was ANSWERED (sent side by side the estop could win, and the pause's refusal hid the useful toast).
+// It fell (a fall the robot did not report): one estop (fell=true: legs off, latched), at once, no question. The app's
+// latch pauses the match by itself; a pause sent first held the legs-off behind an HTTP answer (Dec 3 review).
 for (const pausable of [true, false]) {
   const fellRuns = [], order = [];
   const fops = { ...ops, store: { get: () => st0 }, get: () => ({ params: {} }), async run(name, args) {
@@ -307,8 +306,8 @@ for (const pausable of [true, false]) {
   card.find("fell").click();
   await wait(40);
   assert.equal(dlg.open, false, "It fell asks nothing");
-  assert.deepEqual(fellRuns, [...(pausable ? [["match.pause", undefined, undefined]] : []), ["estop", "blue", true]]);
-  assert.deepEqual(order, pausable ? ["match.pause", "pause answered", "estop"] : ["estop"], "the estop goes out after the pause's answer");
+  assert.deepEqual(fellRuns, [["estop", "blue", true]]);
+  assert.deepEqual(order, ["estop"], "the estop goes out alone, waiting on nothing");
 }
 
 // ---- Dec 1: battery always shown (pulse below 50 %, red below 25 % or the swap warning; unknown / old: "–", no pulse),

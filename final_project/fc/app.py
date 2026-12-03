@@ -96,7 +96,7 @@ LIMITS = {
     "spin_deg": (0.0, 175.0), "vy_vx_max": (0.0, 1.5), "carrot_blend_deg": (0.0, 60.0),
     "fast_gate_deg": (0.0, 90.0),
     "gk_sweep_v": (0.0, 0.5), "opp_gap_m": (-0.1, 0.3), "opp_push_v": (0.0, 0.4), "opp_ball_gap_m": (-0.2, 0.1),
-    "aim_open_m": (0.0, 0.4), "gk_lag_s": (0.0, 1.0), "end_along_deg": (0.0, 45.0), "aim_cone_deg": (0.0, 80.0),
+    "aim_open_m": (0.0, 0.4), "gk_lag_s": (0.0, 1.0), "end_along": (0.0, 1.0), "aim_cone_deg": (0.0, 80.0),
     "shot_vx": (0.0, 0.45),   # trot only: at most gait_lo (brain._shot)
 }
 LIMITS.update(FLOW_LIMITS, record=(0, 1), rec_fps=(2, 30))
@@ -2907,6 +2907,13 @@ class App:
         cur = self.ops.get(rid)
         if cur and cur.get("running") and op not in ALWAYS_OPS:   # stop/down are never refused here
             return {"ok": False, "error": f"{cur['op']} still running on {rid}"}
+        with self.lock:
+            stopping = bool((self._estop_ssh.get(rid) or {}).get("running"))
+        if stopping and op in ESTOP_SSH_OPS:
+            # an fcctl estop still on its way (a slow or fallback ssh) would land on this op's robot seconds later and
+            # drop it mid-stand: its result decides nothing about ordering, so the stand waits for it (Dec 3 review)
+            return {"ok": False, "error": f"E-STOP to {rid.upper()} is still on its way over ssh: nothing moved. "
+                    "Wait for its result on the card, then press again"}
         host = r.host  # only ever from robots.json, never from the request
         if not HOST_RE.fullmatch(host) or host.startswith("-"):
             return {"ok": False, "error": f"{rid}: bad host {host!r} in robots.json"}
@@ -3792,6 +3799,8 @@ def main(argv=None) -> None:
     ap.add_argument("--video", default=None, help="camera source: video file, image folder, or 'synthetic'")
     ap.add_argument("--camera", default="phone", help="live camera name or index (fieldcam capture)")
     ap.add_argument("--capture", choices=["child", "inproc"], default=None, help="live camera capture: child process (default) or inproc (the old in-process grabber; sets FC_CAPTURE)")
+    ap.add_argument("--lens", choices=["ultra", "main", "keep"], default=None,
+                    help="phone lens: ultra (0.5x, default), main (1x), keep (leave the camera as macOS has it); sets FC_CAM_LENS")
     ap.add_argument("--dry-run-ops", action="store_true", help="robot ops print their ssh command instead of running it")
     ap.add_argument("--no-link", action="store_true", help="camera source: compute commands but send nothing")
     ap.add_argument("--udp-host", action="append", type=_udp_arg, default=[], metavar="ID=ADDR",
@@ -3803,6 +3812,8 @@ def main(argv=None) -> None:
     a = ap.parse_args(argv)
     if a.capture:
         os.environ["FC_CAPTURE"] = a.capture   # read by fc.eye.Eye
+    if a.lens:
+        os.environ["FC_CAM_LENS"] = a.lens     # read by fc.eye (lens_choice), also in the capture child
     app = App(a.source, a.robots.split(",") if a.robots else None, video=a.video, camera=a.camera,
               dry_run_ops=a.dry_run_ops, seed=a.seed, no_link=a.no_link, udp_hosts=dict(a.udp_host))
     preset = start_preset(a.preset, app.presets())

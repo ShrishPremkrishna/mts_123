@@ -1,3 +1,4 @@
+import json
 import shutil
 from pathlib import Path
 
@@ -20,6 +21,13 @@ def _test_config(tmp_path_factory):
     d = tmp_path_factory.mktemp("site") / "config"
     shutil.copytree(CONFIG, d, ignore=shutil.ignore_patterns("eye_cal*.json", "link.key"))
     shutil.copy(TEST_FIELD, d / "field.json")
+    bp = d / "ball_profiles.json"   # which ball is in use is per site too: tests start on purple (data/field.json's radius)
+    if bp.exists():
+        b = json.loads(bp.read_text())
+        b["active"] = "purple"
+        bp.write_text(json.dumps(b))
+        (d / "ball_color.json").write_text(json.dumps({"colors": b["profiles"]["purple"]["colors"], "profile": "purple",
+                                                       "how": "test copy", "saved": ""}))
     return d
 
 

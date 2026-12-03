@@ -4,6 +4,7 @@
 #   fc/run.sh                         # sim: the operator screen http://127.0.0.1:8800/, test bench /ops
 #   fc/run.sh camera --robots blue --udp-host blue=10.19.203.20
 #   fc/run.sh camera                  # asks each robot its address (venue "auto"; --venue NAME adds Wi-Fi checks)
+#   fc/run.sh camera --lens main      # phone on its 1x lens (default: 0.5x ultra-wide; RUNBOOK "Camera lens")
 #   fc/run.sh net status coda         # robots' Wi-Fi over ssh (fc/tools/fcnet.py; RUNBOOK "Network on demo day")
 #   fc/run.sh camera --video synthetic --no-link --dry-run-ops    # offline rehearsal
 #

@@ -48,3 +48,25 @@ floor logs is how often each thing happens; that is what the "Evidence" column a
 
 Adopted, with one change of order: network first (nothing else can be tested without it), and the goalpost gate
 (your item 7) is run as "observe and time", not pass / fail (RUNBOOK U32, U33).
+
+## After your review of this reply (Dec 3, later)
+
+Checked against the code; fixed on `fc-v1` the same day (device-free, tests):
+
+- **`end_along_deg` never pushed "15° off the fence"**: right. `_feasible_dir` rejects every push away from the
+  attacked goal line, so any value gave the same push: parallel, or 10-20° into the fence for a ball too close to
+  stand beside (old aim at the same spots: 32-37°). Now an honest switch, `end_along` 0 / 1, and the test checks the
+  final direction for both teams.
+- **It fell waited for a pause before the stop**: right, our regression. It sends the stop alone; the app's latch
+  pauses the match.
+- **The re-latch was incomplete**: right. `ready_fail` now puts the latch back on every exit between the latch archive
+  and the confirmed legs-off (needs a restage).
+- **An E-STOP still travelling over ssh could land on a newer Get up** (Codex): right. Get up / Ready is refused
+  until that stop has ended.
+- **Command timeout**: right on substance. After a 0.25-1.0 s gap the robot stops, then steps straight back to
+  speed; `ttl_s` 0.4 is a trade-off, `params.json` still says 0.25, and the screen's "0.25 s" is fixed text. The
+  root fix is a ramp on the robot after its own timeout: open.
+- **Our "wrong" verdicts**: the 4:3 webcam is retried forever with a backoff (the app stays up; not "refused
+  cleanly", not a crash); the orphan-bridge race is very narrow, not impossible. The "tilt <= 7.5°" figures are
+  samples about 0.5 s apart (not re-checked), not a peak bound.
+- **Owner's calls, not ours**: entering the window READY, "observe and time" at the posts, trot, `ttl_s`.

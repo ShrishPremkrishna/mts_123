@@ -35,7 +35,7 @@ set -uo pipefail
 PROFILE_WALKER=w; PROFILE_LEG_CONTROLLERS="w x"
 fc_log() { echo "LOG $*"; }
 emit() { echo "EMIT $1 $3"; }
-ready_fail() { echo "FAIL at=$1 exit=$3 $2"; exit "$3"; }
+ready_fail() { _relatch; echo "FAIL at=$1 exit=$3 $2"; exit "$3"; }   # as the real one: _relatch first (checked below)
 _ready_estop_check() { :; }
 rosq() {  # LIST_JSON / DEACT_JSON: the answers; NEW_LATCH: an E-STOP lands while the query runs
   echo "$*" >> "$FC_RUN/rosq.log"
@@ -49,7 +49,9 @@ step() {
 @STEP0@
   fi
   [ -z "${NO_ARCHIVE:-}" ] || rm -f "$rearm_arch"   # as after step 0's "|| rm -f": nothing was archived
+  [ -z "${FAIL_STEP1:-}" ] || ready_fail profile "running stack has speed cap 0.49, requested 1.5" 1   # a step 1 exit
 @STEP2@
+  [ -z "${FAIL_LATE:-}" ] || ready_fail stand "nothing moved, press Ready again" 1   # an exit after the legs-off
   echo "CONTINUES $st"
 }
 step
@@ -90,7 +92,9 @@ def relatched(step):
 
 
 def test_the_layout_this_file_cuts_from_is_still_there():
-    assert "_relatch; ready_fail rearm" in STEP2 and "_relatch; ready_fail stand" in STEP2
+    assert "ready_fail rearm" in STEP2 and "ready_fail stand" in STEP2 and STEP2.rstrip().endswith("put back from here")
+    real = cut("ready_fail() {", "\n}\n").splitlines()
+    assert real[1].strip() == "_relatch" and real[2].strip().startswith("emit error")   # every failed Ready re-latches
     assert STEP0.count("\n") == 3 and "rearm_arch" in FUNCS
 
 
@@ -157,3 +161,18 @@ def test_a_newer_latch_is_never_overwritten(step):
     assert rc == 1 and "FAIL at=stand" in out and "put back" not in out, out
     assert json.loads(step.latch.read_text()) == {"reason": "operator_ssh"}
     assert len(step.archives()) == 1 and json.loads(step.archives()[0].read_text()) == LATCH
+
+
+def test_a_failure_between_the_archive_and_the_legs_off_keeps_the_robot_e_stopped(step):
+    """Dec 3 review: step 1's exits (a stack option mismatch, a start that never got READY) ran after the latch was
+    archived and left none; the next press then took the limp walker for standing. ready_fail puts it back."""
+    rc, out, log = step(FAIL_STEP1="1")
+    assert rc == 1 and "FAIL at=profile" in out and log == [], out
+    assert relatched(step) and "e-stop latch (link) put back" in out, out
+
+
+def test_a_failure_after_the_legs_are_confirmed_off_leaves_no_latch(step):
+    """From there the robot is an ordinary lying robot (controllers inactive): the next Ready stands it, no cycle."""
+    rc, out, log = step(FAIL_LATE="1")
+    assert rc == 1 and "FAIL at=stand" in out and "put back" not in out, out
+    assert log == ["controllers", "switch  w x"] and not step.latch.exists() and len(step.archives()) == 1

@@ -251,6 +251,7 @@ class FieldCal:
     saved: str = ""
     tag_heights: dict = dataclasses.field(default_factory=dict)   # {id: m} the floor tags' heights used (missing: 0)
     size_check: dict | None = None   # measured fit only: field.json vs the tags' own size (see size_check())
+    lens: str | None = None          # "ultra" / "main": the phone lens the fit was made on (None: unknown / no phone)
 
     def tag_height(self, i: int) -> float:
         return float(self.tag_heights.get(i, 0.0))
@@ -276,7 +277,7 @@ class FieldCal:
         _, np = _fieldcam()
         r = lambda v: [round(float(x), 9) for x in np.asarray(v, float).ravel()]   # noqa: E731
         return {"version": 1, "saved": self.saved, "how": self.how, "width": self.size[0], "height": self.size[1],
-                "K": np.asarray(self.K, float).round(9).tolist(), "dist": r(self.dist), "hfov_deg": self.hfov,
+                "K": np.asarray(self.K, float).round(9).tolist(), "dist": r(self.dist), "hfov_deg": self.hfov, "lens": self.lens,
                 "rvec": r(self.rvec), "tvec": r(self.tvec), "fit_err_px": round(float(self.err), 3),
                 "field": {"length": round(self.length, 4), "width": round(self.width, 4)}, "floor_size": self.floor_size,
                 "tags": {str(i): [round(float(v), 5) for v in p] for i, p in sorted(self.tags.items())},
@@ -296,7 +297,7 @@ class FieldCal:
                         size=(int(d["width"]), int(d["height"])), hfov=d.get("hfov_deg"),
                         err=float(d.get("fit_err_px", 0.0)), how=str(d.get("how", "")), saved=str(d.get("saved", "")),
                         tag_heights={int(i): float(v) for i, v in d.get("tag_heights_m", {}).items()},
-                        size_check=d.get("size_check"))
+                        size_check=d.get("size_check"), lens=d.get("lens"))
 
 
 def load_cal(path: Path, w: int, h: int, floor_size: float) -> tuple[FieldCal | None, str]:
@@ -712,16 +713,55 @@ def find_device(source: str, lock: str | None = None, cameras: list[dict] | None
 # private per-app setting does the same thing: manual framing device type 2 = ultra-wide, 1 = main (macOS 27.2, read
 # Dec 2: the MacBook camera, ultra-wide only, reports 2; the phone on Main reported 1; setting 2 switched the running
 # app's picture to the ultra-wide at once, and a new process still read 2). Manual zoom 1.0 = the lens's full view.
-# Center Stage (crops and pans, Dec 2 test) stays off under app control. FC_CAM_LENS=0: camera left as macOS has it.
+# Center Stage (crops and pans, Dec 2 test) stays off under app control.
+# Which lens (Dec 3): FC_CAM_LENS, set by `fc/run.sh camera --lens ultra|main|keep`. ultra (default) = the phone's
+# 0.5x, main = its 1x, keep (or 0) = camera left as macOS has it. Nothing else in the eye knows the lens: Fit field
+# sweeps the lens angle 30-120 deg (ultra fits ~101-103, main ~65-70), and a saved fit made on the other lens is
+# dropped when the camera reports its lens (lens_mismatch, Eye._lens_check) so the app fits again from the corner
+# tags. RUNBOOK "Camera lens" has the steps.
 LENS_ENV = "FC_CAM_LENS"
-ULTRA_WIDE = 2
+ULTRA_WIDE, MAIN_LENS = 2, 1
+LENS_SAID = {ULTRA_WIDE: "ultra-wide", MAIN_LENS: "main (1x)"}
+LENS_NAMES = {"ultra": "0.5x (ultra-wide)", "main": "1x (main)"}
+
+
+def lens_choice() -> str | None:
+    """The lens the app puts the phone on: "ultra" (default), "main", or None (leave the camera alone)."""
+    v = os.environ.get(LENS_ENV, "ultra").strip().lower()
+    if v in ("0", "keep", "off", "none"):
+        return None
+    return "main" if v in ("main", "1x", "wide") else "ultra"
+
+
+def lens_kind(report: dict | None) -> str | None:
+    """"ultra" / "main" when the camera itself reported being on that lens (set_ultra_wide), else None: a webcam,
+    a video file, the switch off, or a switch that did not take."""
+    said = str((report or {}).get("lens", ""))
+    return next((k for k, v in (("ultra", LENS_SAID[ULTRA_WIDE]), ("main", LENS_SAID[MAIN_LENS])) if said == v), None)
+
+
+def lens_mismatch(cal_lens: str | None, hfov: float | None, now: str | None) -> str:
+    """Why a fit cannot be for the lens the camera is on now ("" = it can, or nothing to judge). cal_lens: the lens
+    the fit was made on; a fit saved before Dec 3 has none and is judged by its lens angle, only when that is far
+    from the lens in use (ultra fits ~101-103 deg, main ~65-70; a mis-sized field has fitted 84-122 on the ultra)."""
+    if now is None:
+        return ""
+    made = cal_lens or (None if not hfov else "ultra" if now == "main" and hfov > 90 else
+                        "main" if now == "ultra" and hfov < 78 else None)
+    if made is None or made == now:
+        return ""
+    return (f"the saved fit was made on the {LENS_NAMES[made]} lens" + (f" ({hfov:.0f} deg)" if hfov else "")
+            + f" and the camera is now on the {LENS_NAMES[now]} lens")
 
 
 def set_ultra_wide(name: str) -> dict:
-    """Put the camera called `name` on its ultra-wide lens, full view, Center Stage off. Before the open, so the first
-    picture is already the ultra-wide. Returns what the camera then reports (for the log); never raises."""
-    if sys.platform != "darwin" or os.environ.get(LENS_ENV, "1") == "0":
+    """Put the camera called `name` on the chosen lens (lens_choice: ultra-wide unless told otherwise), full view,
+    Center Stage off. Before the open, so the first picture is already that lens. Returns what the camera then
+    reports (for the log); never raises. A camera without an ultra-wide lens (a webcam) is left alone."""
+    want = lens_choice()
+    if sys.platform != "darwin" or want is None:
         return {}
+    kind_want = ULTRA_WIDE if want == "ultra" else MAIN_LENS
     try:
         import AVFoundation as AV   # pyobjc-framework-AVFoundation
         dev = AV.AVCaptureDevice
@@ -732,10 +772,11 @@ def set_ultra_wide(name: str) -> dict:
         uid = d.uniqueID()
         dev.setCenterStageControlMode_(AV.AVCaptureCenterStageControlModeApp)
         dev.setCenterStageEnabled_(False)
-        if dev.manualFramingDeviceTypeForDeviceID_(uid) != ULTRA_WIDE:
-            dev.setManualFramingDeviceType_deviceID_(ULTRA_WIDE, uid)
+        if dev.manualFramingDeviceTypeForDeviceID_(uid) != kind_want:
+            dev.setManualFramingDeviceType_deviceID_(kind_want, uid)
         kind = dev.manualFramingDeviceTypeForDeviceID_(uid)
-        return {"lens": "ultra-wide" if kind == ULTRA_WIDE else f"type {kind} (not ultra-wide)",
+        said = LENS_SAID.get(kind, f"type {kind}")
+        return {"lens": said if kind == kind_want else f"{said} (asked for {want}: not switched)",
                 "zoom": round(float(dev.manualFramingVideoZoomFactorForDeviceID_(uid)), 3),
                 "center_stage": bool(dev.isCenterStageEnabled())}
     except Exception as e:  # noqa: BLE001 - private API: a missing method must not stop the camera
@@ -1448,6 +1489,7 @@ class Eye:
         self.trace: collections.deque = collections.deque(maxlen=900)  # per-frame timing records
         self.src_size = (width, height)
         self._src_reconnects = 0                      # live camera reconnects seen (see _after_reconnect)
+        self._lens_seen: dict | None = None           # the camera's last lens report looked at (see _lens_check)
         self._frame, self._frame_n = None, 0          # latest raw frame (recorder, Play view)
         self._view: tuple | None = None              # (frame_n, width, jpeg, t) cache for view_jpeg
         self._overlay: tuple | None = None           # (cam id, tag height, homographies) cache
@@ -1985,7 +2027,7 @@ class Eye:
         if cal is None:
             return False, why
         old = self.cal
-        cal.how = how
+        cal.how, cal.lens = how, lens_kind(getattr(self.src, "lens", None))
         self._install(cal)
         self._save_cal()
         m = self.calmon
@@ -2400,6 +2442,7 @@ class Eye:
                 continue
             self._tm = {"wait": time.perf_counter() - t_wait}
             self._after_reconnect()
+            self._lens_check()
             if self._same_picture(frame, t_recv):
                 continue   # nothing new: the last World keeps its capture times, so it goes stale
             t0 = time.perf_counter()
@@ -2432,6 +2475,21 @@ class Eye:
                 self.stage_ms[k] = round(v if k not in self.stage_ms else 0.9 * self.stage_ms[k] + 0.1 * v, 2)
             rec["t"], rec["seen"] = now, self._seen   # what this frame measured (for eye_bench)
             self.trace.append(rec)
+
+    def _lens_check(self) -> None:
+        """The camera said which lens it is on (once per connection): a calibration made on the other lens is no
+        use (every tag is somewhere else in the picture), so drop it and fit again from the four corner tags instead
+        of serving it as CAL SUSPECT. A fit made now records the lens."""
+        rep = getattr(self.src, "lens", None)
+        if rep is None or rep == self._lens_seen:
+            return
+        self._lens_seen = rep
+        why = lens_mismatch(self.cal.lens, self.cal.hfov, lens_kind(rep)) if self.cal is not None else ""
+        if why:
+            self.perc.invalidate_calibration("camera lens changed")
+            self._next_cal = 0.0
+            self.cal = None
+            self._cal_state("none", f"{why}: fitting again from the four corner tags", log=True)
 
     def _after_reconnect(self) -> None:
         """The live camera came back (new capture process): the same calibration serves at once (same pinned

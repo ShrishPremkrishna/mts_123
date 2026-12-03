@@ -1681,29 +1681,36 @@ def test_shot_strikes_and_releases_in_decide_and_the_guard_keeps_the_body_gap():
 
 
 def test_end_fence_ball_beside_the_attacked_mouth_is_pushed_along_the_fence_toward_the_mouth():
-    """Dec 3 audit: a ball a little off the attacked end fence beside the post was aimed straight at the goal, 41-74
-    deg into that fence (pinned). end_along_deg: along the fence toward the mouth, angled off it (the side-fence
-    rule); 0 = the old aim. Our own end and the side fences are unchanged."""
-    b = Brain(BLUE, WF)   # blue attacks +x
+    """Dec 3 audit: a ball a little off the attacked end fence beside the post was aimed straight at the goal, 30-70
+    deg into that fence (pinned). end_along: the push the robot really makes (_dr_dir, after _feasible_dir) runs along
+    the fence toward the mouth: parallel where the robot can stand beside the ball, at most 20 deg into the fence for
+    a ball touching it, never away from the attacked goal line. Both teams. 0 = the old aim; our own end and the side
+    fences are unchanged."""
     gx, hw = WF.length / 2, WF.goal_width / 2
-    on, aim = {**P, "end_along_deg": 15.0}, (gx, 0.0)
-    for sy in (1.0, -1.0):
-        B = (gx - 0.25, sy * (hw + 0.10))            # 0.25 m off the end fence, 0.10 m outside the post
-        assert b._wall_aim(B, aim, P) is None        # off: straight at the goal ...
-        old = unit(aim[0] - B[0], aim[1] - B[1])
-        assert old[0] > math.sin(math.radians(15))   # ... which is well into the fence here
-        u = b._wall_aim(B, aim, on)
-        assert u[0] < 0 and u[1] * sy < 0 and abs(abs(u[1]) - math.cos(math.radians(15))) < 1e-9
-        ud = b._dr_dir(B, on)                        # the direction the dribble uses: reachable, toward the mouth
-        assert ud[1] * sy < -0.5 and b._out(B[0] - ud[0] * 0.3, B[1] - ud[1] * 0.3, on, ud) == 0.0
-        Bc = (gx - 0.25, sy * (WF.width / 2 - 0.25))  # near the end and the side fence, not yet a corner ball
-        uc = b._wall_aim(Bc, aim, on)
-        assert uc[0] < 0 and uc[1] * sy < 0          # out of the corner, toward the mouth
-        Bo = (-gx + 0.25, sy * (hw + 0.10))          # our own end fence: as before, away from our mouth
-        assert b._wall_aim(Bo, aim, on) == b._wall_aim(Bo, aim, P)
-        Bs = (0.0, sy * (WF.width / 2 - 0.1))        # side fence: as before
-        assert b._wall_aim(Bs, aim, on) == b._wall_aim(Bs, aim, P)
-    assert b._wall_aim((gx - 0.25, 0.3), aim, on) is None   # in front of the mouth: not a fence ball
+    on = {**P, "end_along": 1.0}
+    for cfg, att in ((BLUE, 1.0), (RED, -1.0)):
+        b = Brain(cfg, WF)
+        assert math.copysign(1.0, b.att_x) == att
+        aim = (att * gx, 0.0)
+        for sy in (1.0, -1.0):
+            for off, into_max in ((WF.ball_radius, 20.0), (0.12, 10.0), (0.16, 0.0), (0.25, 0.0), (0.30, 0.0)):
+                B = (att * (gx - off), sy * (hw + 0.15))
+                assert b._wall_aim(B, aim, P) is None                         # off: straight at the goal ...
+                old = b._dr_dir(B, P)
+                assert math.degrees(math.atan2(old[0] * att, -old[1] * sy)) > 25.0   # ... 25+ deg into the fence
+                assert b._wall_aim(B, aim, on) == (0.0, -sy)
+                u = b._dr_dir(B, on)
+                into = math.degrees(math.atan2(u[0] * att, -u[1] * sy))       # + = into the fence, 0 = parallel
+                assert -1e-6 <= into <= into_max + 1e-6, (cfg.id, sy, off, into)
+                assert u[1] * sy < -0.9 and b._out(B[0] - u[0] * 0.3, B[1] - u[1] * 0.3, on, u) == 0.0
+            Bc = (att * (gx - 0.25), sy * (WF.width / 2 - 0.25))   # near the end and the side fence, not yet a corner ball
+            uc = b._dr_dir(Bc, on)
+            assert uc[1] * sy < 0 and uc[0] * att <= 1e-9           # toward the mouth, never into the corner
+            Bo = (-att * (gx - 0.25), sy * (hw + 0.10))            # our own end fence: as before, away from our mouth
+            assert b._wall_aim(Bo, aim, on) == b._wall_aim(Bo, aim, P)
+            Bs = (0.0, sy * (WF.width / 2 - 0.1))                  # side fence: as before
+            assert b._wall_aim(Bs, aim, on) == b._wall_aim(Bs, aim, P)
+        assert b._wall_aim((att * (gx - 0.25), 0.3), aim, on) is None   # in front of the mouth: not a fence ball
 
 
 def test_aim_cone_pushes_a_ball_by_the_post_in_instead_of_across_the_mouth():

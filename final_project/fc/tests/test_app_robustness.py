@@ -1001,6 +1001,25 @@ def test_estop_over_ssh_failure_says_press_again(tmp_path, monkeypatch):
         app.close()
 
 
+def test_get_up_waits_for_an_estop_still_on_its_way_over_ssh(tmp_path, monkeypatch):
+    """Dec 3 review: an fcctl estop still connecting (a slow or fallback ssh) when the operator confirmed Get up landed
+    on the robot seconds later and dropped it mid-stand. The stand is refused until that stop has ended."""
+    app, runs, procs = _real_robot_app(tmp_path, monkeypatch)
+    try:
+        assert app.estop("blue")["ssh"] == ["blue"]                     # held by the gate: still on its way
+        assert app._estop_ssh["blue"]["running"]
+        for op in ("getup", "ready"):
+            r = app.robot_op({"robot": "blue", "op": op, "confirm": True})
+            assert not r["ok"] and "still on its way over ssh" in r["error"] and "nothing moved" in r["error"], r
+        assert not (app.ops.get("blue") or {}).get("running")
+        app._test_estop_gate.set()
+        assert wait(lambda: not app._estop_ssh["blue"]["running"], 2)
+        r = app.robot_op({"robot": "blue", "op": "getup", "confirm": True})
+        assert "on its way" not in str(r.get("error", "")), r           # the stop has landed: the usual rules decide
+    finally:
+        app.close()
+
+
 def test_estop_ssh_plan_only_without_acks_or_with_an_op_in_flight(tmp_path, monkeypatch):
     app, runs, procs = _real_robot_app(tmp_path, monkeypatch)
     try:
