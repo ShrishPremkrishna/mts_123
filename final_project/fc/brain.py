@@ -37,7 +37,7 @@ constant in TUNE, measured or found in the sim; notes/brain.md has the experimen
   act_lag_s         command -> motion delay, s (pose prediction, fence braking)
   fast_yaw_bias_deg the fast gait walks this far off its tag heading, deg (step test; floor: -8 = to the right)
   wall_margin_m     robot centre keeps this far from every fence segment, m (owner Dec 1: 0.20). Goal mouths and goal
-                    interiors are open; posts and nets keep the body goal_clear_m (0.08) away
+                    interiors are open; posts and nets keep the body goal_clear_m (0.05) away
   wall_brake        deceleration the fence guard allows for, m/s^2 (lower = brakes earlier)
   aggression        Coach, 0..1: how close the ball player may come to the other robot (stop at 0.45 - 0.09a m,
                     never under 2 robot_radius + opp_gap_m = 0.42 m)
@@ -77,6 +77,9 @@ constant in TUNE, measured or found in the sim; notes/brain.md has the experimen
   gk_lag_s          keeper reaction delay, s (0 = off): the guard-line target (_gk_target) follows the ball as it was
                     gk_lag_s ago, so a quick change of direction beats it; the clear / sweep / block decisions, the
                     sweep's goal guard and the safety guards stay on the current ball (_gk_ball)
+  own_goal_slow_m, own_goal_vmax   slower at our own goal, m (0 = off) and m/s: within own_goal_slow_m of our own
+                    goal line, any role, walking speed <= own_goal_vmax (braked down to it before the zone; the zone
+                    trots) (_own_goal_cap; dbg own_goal)
   gait_mode         the gait as a decision, per match (auto = today: the gait follows the vx a phase happens to want):
                     trot = never the fast gait (max_vx capped at gait_lo: the clean max_vx 0.45); gallop = the fast
                     gait wherever there is room: a running phase (dribble route / chase, goto, return) that wants
@@ -91,6 +94,13 @@ constant in TUNE, measured or found in the sim; notes/brain.md has the experimen
                     through the ball at shot_vx; then release (stop pushing, shot_hold_s at most) once the ball runs
                     ahead or another robot is within the guard floor + shot_rel_m, instead of following it into the
                     keeper. The guards stay on the body unchanged (_shot; dbg shot strike / release)
+  stall_s, stall_wz stalemate clear, s (0 = off) and rad/s: the ball within stall_goal_m in front of a goal line and
+                    both robots within stall_ball_m of it, the robot defending that goal not field-side of the ball,
+                    with room to turn, and nobody moving stall_move_m for stall_s -> the other robot backs off (task
+                    yield), the defender steps to its turning reach, waits until the other is clear of its swept
+                    circle, then turns on the spot at stall_wz (task clear; shape caps it at max_wz, the Pi bridge at
+                    2.0) the way its body sweeps the ball away from its goal; until the ball has moved or stall_spin_s,
+                    then normal tasks (Coach._stall, Brain._stall_move; dbg phase stall_*)
 """
 from __future__ import annotations
 
@@ -137,12 +147,18 @@ DEFAULTS = {
     "aim_open_m": 0.0,
     # keeper reaction delay (_gk_ball), s, 0 = off: the guard-line target follows the ball as it was this long ago
     "gk_lag_s": 0.0,
+    # slower at our own goal (_own_goal_cap), m, 0 = off: within own_goal_slow_m of our own goal line, any role, the
+    # walking speed is capped at own_goal_vmax (m/s)
+    "own_goal_slow_m": 0.0,
     # the gait as a decision (_gallop): "auto" = today (the gait follows the wanted vx), "trot" = never the fast gait
     # (max_vx capped at gait_lo), "gallop" = the fast gait wherever there is room (app CHOICES)
     "gait_mode": "auto",
     # the shot (_shot), m/s, 0 = off: lined up near the attacked goal with a clear path past its keeper, walk through
     # the ball at this speed (absolute), then release it instead of following it into the keeper
     "shot_vx": 0.0,
+    # stalemate clear (Coach._stall), s, 0 = off: the ball and both robots still by one goal this long -> the robot
+    # defending that goal turns on the spot at stall_wz (rad/s) so its body sweeps the ball out; the other backs off
+    "stall_s": 0.0, "stall_wz": 2.0,
 }
 
 TUNE = {
@@ -223,15 +239,30 @@ TUNE = {
     # Coach (1v1)
     "poss_in_m": 0.12, "poss_out_m": 0.35, "poss_dwell_s": 0.3,
     "first_hyst_s": 0.4, "first_hold_s": 1.5, "jockey_m": 0.75,
+    # stalemate clear (stall_s on, Coach._stall). Watch: the ball within stall_goal_m (m) in front of a goal line, both
+    # robots within stall_ball_m (m, centres) of it; it restarts once the ball or a robot has moved stall_move_m (m)
+    # from where it began (tag noise ~7 mm p90 a frame, gait sway a few cm). Clear: the other robot backs stall_back_m
+    # (m) off; the spinner has stall_wait_s (s) to reach the ball and get room, then turns at most stall_spin_s (s;
+    # ~2.5 rad at max_wz 2, accel_wz 4) until the ball has moved stall_out_m (m); no new watch for stall_cool_s (s)
+    # own-goal speed cap (own_goal_slow_m on): walking speed there, m/s (owner, Dec 2 floor: a weaker goalie)
+    "own_goal_vmax": 0.35,
+    "stall_goal_m": 0.6, "stall_ball_m": 0.5, "stall_move_m": 0.1, "stall_back_m": 0.35, "stall_wait_s": 1.5,
+    "stall_spin_s": 1.5, "stall_out_m": 0.25, "stall_cool_s": 3.0,
     # any other robot: no rams (stop distance m, braking assumed m/s^2). opp_keep_s: the one horizon for a lost robot
     # (eye.KEEP_ROBOT_S carries every fix this long): a robot seen within it is on the field, its last fix an obstacle
     # (guard, steering) and a player for the Coach; it stops itself within blind_max_m, so that fix stays fair
     "opp_stop_m": 0.45, "opp_brake": 0.8, "opp_keep_s": 4.0,
     "blind_goal_m": 0.5,    # 1v1: own tag or ball unseen > pose_turn_s within this of a goal line (by the mouth): hold
+    # ... "unseen" measured from the newest fix in the frame (_hidden), plus a whole frame older than blind_goal_s (s).
+    # Dec 2 floor (11 matches): camera frame age p50 0.25 s, p90 0.38, p99 0.57; 81 % of the holds came on late whole
+    # frames (all ages equal), not on a hidden tag, and stopped the robots near both goals (24 % -> 0.9 % of ticks)
+    "blind_goal_s": 0.6,
     # fences: a goal's posts and nets keep the robot body goal_clear_m away (owner, Dec 1: a few inches, so the keeper
     # does not snag on them); inside a margin the speed toward it shrinks by up to wall_rep_v (to 0: a guard never
-    # adds a reverse); banking a ball this close to a fence
-    "goal_clear_m": 0.08, "wall_rep_v": 0.2, "wall_ball_m": 0.32,
+    # adds a reverse); banking a ball this close to a fence. goal_clear_m 0.08 -> 0.05 (owner, Dec 2 floor: closer to
+    # and into the goals; targets 0.23 m from a post / net, the centre up to 0.07 m past the goal line in the mouth;
+    # the braking stop line stays robot_radius from them)
+    "goal_clear_m": 0.05, "wall_rep_v": 0.2, "wall_ball_m": 0.32,
     # the body against a fence (_reach): an oriented footprint, not the robot_radius circle. A robot heading at psi
     # to the fence line needs body_half_w |cos psi| + body_half_l |sin psi| + body_margin between its centre and the
     # fence: walking along it the half-width, facing it the half-length (m; conservative until the owner measures
@@ -569,7 +600,10 @@ class Brain:
             p = {**p, "dribble_horizon_s": min(p["dribble_horizon_s"], p["contest_horizon_s"]), "dribble_cone_deg": 180}
         role, info = self._role(pose, B, t, p, bv)
         self.hold_goal = role == "defend" and self.b_state == "occluded"
-        if role == "attack":
+        if task in ("clear", "yield"):   # Coach stalemate clear (Coach._stall)
+            self.returning = self.clearing = self.sweeping = self.pushing = False
+            want, dbg = self._stall_move(pose, B, task, p)
+        elif role == "attack":
             self.returning = self.clearing = self.sweeping = False
             if self._corner_ball(B, p):
                 want, dbg = self._corner_hold(pose, B, others, p)
@@ -582,7 +616,7 @@ class Brain:
                 want = Cmd(want.vx, want.vy, self._turn_commit(want.wz, False, t, p), want.tag)  # for the goalie
         f = self.f
         if (not self.solo and abs(pose.x) > f.length / 2 - p["blind_goal_m"] and abs(pose.y) < f.goal_width / 2 + 0.3
-                and (self.pose_age > p["pose_turn_s"] or world.ball is None or t - world.ball.t > p["pose_turn_s"])):
+                and (world.ball is None or self._hidden(me.t, world, t, p) or self._hidden(world.ball.t, world, t, p))):
             # at a goal the frame and net hide tags and the ball (Dec 1 floor): hold still (ramped) until seen again
             want, dbg["blind"] = Cmd(0.0, 0.0, 0.0, "blind"), "goal"
         if dbg["phase"] != "return" and not dbg["phase"].startswith("dr_"):
@@ -599,7 +633,7 @@ class Brain:
         dbg.update(role=role, pose=[round(pose.x, 3), round(pose.y, 3), round(pose.yaw, 3)],
                    ball=[round(B[0], 3), round(B[1], 3)], **info)
         self._gait_dbg(dbg)
-        if role == "defend" and task and self.jk:  # Play screen: the shadow line ball -> J
+        if task == "defend" and self.jk:  # Play screen: the shadow line ball -> J
             dbg["shadow"] = [[round(B[0], 3), round(B[1], 3)], [round(self.jk[0], 3), round(self.jk[1], 3)]]
         if self.solo:
             dbg["occluded"] = occ
@@ -608,13 +642,18 @@ class Brain:
 
     def _guards(self, pose: Pose, want: Cmd, dbg: dict, world: World, t: float, p: dict, ball=None) -> Cmd:
         """Safety on every walking command, any role and goto: the fence guard, then no rams on any other robot on
-        the field (with or without a Coach task; `ball` = our ball estimate, for a ball between the two)."""
+        the field (with or without a Coach task; `ball` = our ball estimate, for a ball between the two), then the
+        own-goal speed cap (own_goal_slow_m)."""
         w0 = want.vx
         want, self.fenced = self._fence_guard(pose, want, p)  # (a fence guard's command passes the reversal hold)
         if self.fenced:
             dbg["fence"] = 1
         near, vel = self._movers(world, t, p)
         want = self._opp_guard(pose, want, near, p, vel, ball) if near else want
+        want, own = self._own_goal_cap(pose, want, p)
+        if own:
+            dbg["own_goal"] = 1
+            self.slow = True   # (the zone trots: no fast-gait hold or lift there)
         self.slow |= want.vx < w0 - 1e-6   # a guard slowed us: a real slow-down for the gait commitment
         return want
 
@@ -808,6 +847,14 @@ class Brain:
                 or t - self.bc_t > 3.0):  # at the ball: play it live
             self.bc, self.bc_t = Bs, t
         return self.bc
+
+    @staticmethod
+    def _hidden(t_fix: float, world: World, t: float, p: dict) -> bool:
+        """The blind-goal hold's test for a fix taken at t_fix: the camera sees past it (newer fixes in this world by
+        more than pose_turn_s), or the whole frame is older than blind_goal_s (a camera stall). A late frame (every
+        tag and the ball equally old) is latency, which _predict rolls forward as anywhere else on the field."""
+        new = max([o.t for o in world.robots.values()] + ([world.ball.t] if world.ball is not None else []))
+        return new - t_fix > p["pose_turn_s"] or t - new > p["blind_goal_s"]
 
     def _occ_scale(self, want: Cmd, pose_occ: bool, p: dict) -> Cmd:
         """Own tag missing: carry on with the dead-reckoned plan at occl_speed."""
@@ -1072,6 +1119,26 @@ class Brain:
         bx, by = c * vx + s * vy, -s * vx + c * vy
         bx = clamp(bx, min(0.0, want.vx), max(0.0, want.vx))
         return Cmd(clamp(bx, -0.3, max(p["max_vx"], 0.3)), clamp(by, -p["max_vy"], p["max_vy"]), want.wz, want.tag), True
+
+    def _own_goal_cap(self, pose: Pose, want: Cmd, p: dict) -> tuple[Cmd, bool]:
+        """own_goal_slow_m on (owner, Dec 2: a weaker goalie): within own_goal_slow_m of our own goal line (or behind
+        it), any role, the walking speed |(vx, vy)| is capped at own_goal_vmax; outside the zone a walk toward our
+        goal line is capped to what brakes to own_goal_vmax at its edge (decel_vx, else accel_vx: the shaping's
+        braking), so the shaped command is at the cap on entry. Turning is untouched. (cmd, in the zone or cut)."""
+        zm = p["own_goal_slow_m"]
+        if zm <= 0:
+            return want, False
+        s = 1.0 if self.own_x > 0 else -1.0
+        dz = abs(self.own_x) - s * pose.x - zm   # distance outside the zone (<= 0: inside)
+        vm = p["own_goal_vmax"]
+        if dz > 0:
+            if s * (math.cos(pose.yaw) * want.vx - math.sin(pose.yaw) * want.vy) <= 0.0:
+                return want, False   # walking away from our goal or along it
+            vm = math.sqrt(vm * vm + 2 * (p["decel_vx"] or p["accel_vx"]) * dz)
+        v = math.hypot(want.vx, want.vy)
+        if v <= vm:
+            return want, dz <= 0
+        return Cmd(want.vx * vm / v, want.vy * vm / v, want.wz, want.tag), True
 
     def _wall_near(self, B, p: dict) -> list:
         """The fences a ball is within wall_ball_m of: "y" a side fence, "x" an end fence beside a mouth."""
@@ -2164,6 +2231,38 @@ class Brain:
             self.hist = [hc for hc in self.hist if hc[0] > t - 2.0]
         return self.out
 
+    # ------------------------------------------------------------------ stalemate clear (Coach._stall)
+    @staticmethod
+    def _spin_r(p: dict) -> float:
+        """Radius the body sweeps turning on the spot: the footprint corner (body_half_l, body_half_w) + body_margin."""
+        return math.hypot(p["body_half_l"], p["body_half_w"]) + p["body_margin"]
+
+    def _stall_move(self, pose: Pose, B, task: str, p: dict):
+        """Coach stalemate clear. clear, coach_spin +-1: turn on the spot at stall_wz that way (vx = vy = 0: the fence
+        and robot guards cap only translation, so they pass it; shape caps |wz| at max_wz and ramps it at accel_wz).
+        clear, coach_spin 0: no turn, step straight (body vx / vy) to just inside the turning reach of the ball
+        (_spin_r + ball_radius), then hold. yield: walk straight to coach_yield without turning (_hold law, at most
+        return_back_vx), then hold."""
+        if task == "clear" and p.get("coach_spin"):
+            wz = math.copysign(p["stall_wz"], p["coach_spin"])
+            return Cmd(0.0, 0.0, wz, "stall_spin"), {"phase": "stall_spin", "target": None}
+        if task == "clear":
+            d = math.hypot(B[0] - pose.x, B[1] - pose.y)
+            reach = self._spin_r(p) + self.f.ball_radius
+            # (at least 0.1 m/s: the walker barely steps below that, TUNE hold_vmin note)
+            v = 0.0 if d <= reach - 0.02 else min(p["return_back_vx"], max(0.1, p["k_hold"] * (d - reach + 0.05)))
+            wx, wy = (v * (B[0] - pose.x) / d, v * (B[1] - pose.y) / d) if d > 1e-9 else (0.0, 0.0)
+            tgt, phase = B, "stall_step" if v else "stall_wait"
+        else:
+            tgt = p.get("coach_yield") or (pose.x, pose.y)
+            wx, wy = self._hold(tgt[0] - pose.x, tgt[1] - pose.y, False, p)
+            s = math.hypot(wx, wy)
+            if s > p["return_back_vx"]:
+                wx, wy = wx * p["return_back_vx"] / s, wy * p["return_back_vx"] / s
+            phase = "stall_yield"
+        bx, by = to_body(pose, wx, wy)
+        return Cmd(bx, by, 0.0, phase), {"phase": phase, "target": [round(tgt[0], 3), round(tgt[1], 3)]}
+
 
 class Coach:
     """1v1: one decision per tick for both robots (notes/1v1-design.md). update(world, params) -> {robot id:
@@ -2176,6 +2275,7 @@ class Coach:
     - Two tasks. The owner, or "first" on a loose ball (lower ETA, with hysteresis), attacks (coach_aim_y: the side
       of the mouth away from the other robot). The other defends: J = jockey_m goal-side of the ball on the ball ->
       own goal line, clamped to the guard line (= keeper); far from J it walks back (Brain._defend).
+    - Stalemate clear (stall_s on, _stall): overrides both tasks for a short while (clear / yield).
     Uses the brains' own ETA (_dr_eta at their last command) and shadow point."""
 
     def __init__(self, brains: dict, field: Field):
@@ -2189,6 +2289,82 @@ class Coach:
         self.touch: dict = {}      # id -> last touch
         self.first, self.first_t = None, -1e9
         self.aim: dict = {}        # id -> aim y in the attacked mouth
+        self.stall: dict | None = None   # stalemate clear running (_stall)
+        self.stall_ref = None            # stalemate watch: (start t, {id / "ball": (x, y)} anchors, spinner id)
+        self.stall_cool = -1e9           # no new watch before this time
+
+    def _stall(self, t: float, poses: dict, live: list, B, p: dict) -> dict:
+        """Stalemate clear (stall_s on; owner, Dec 2 floor: both robots by one goal, the ball next to them, nobody
+        moving: play stalls). Returns {id: task params} overriding this tick's tasks, or {}.
+        Watch (_stall_watch): held stall_s. Clear: the other robot backs off (yield: straight to coach_yield); the
+        robot defending that goal (clear) steps straight to its turning reach of the ball, waits until the other is
+        clear of its swept circle (_spin_r + robot_radius + opp_gap_m), then turns on the spot (coach_spin +-1, set at
+        the trigger) at most stall_spin_s (stall_wait_s to start); it ends once the ball has moved stall_out_m. Then
+        the normal tasks, and no new watch for stall_cool_s."""
+        if p["stall_s"] <= 0 or len(live) != 2:
+            self.stall = self.stall_ref = None
+            return {}
+        if self.stall is None:
+            self.stall = self._stall_watch(t, poses, live, B, p)
+            if self.stall is None:
+                return {}
+        st = self.stall
+        k, j = st["spin"], st["yield"]
+        q, o = poses[k], poses[j]
+        t0, lim = (st["t"], p["stall_wait_s"]) if st["t_spin"] is None else (st["t_spin"], p["stall_spin_s"])
+        if t - t0 >= lim or math.hypot(B[0] - st["B"][0], B[1] - st["B"][1]) > p["stall_out_m"]:
+            self.stall, self.stall_cool = None, t + p["stall_cool_s"]
+            return {}
+        r = Brain._spin_r(p)
+        room = math.hypot(o.x - q.x, o.y - q.y) >= r + self.f.robot_radius + p["opp_gap_m"]
+        if st["t_spin"] is None and room and math.hypot(B[0] - q.x, B[1] - q.y) <= r + self.f.ball_radius:
+            st["t_spin"] = t
+        sg = st["sg"] if st["t_spin"] is not None and room else 0.0
+        return {k: {"coach_task": "clear", "coach_why": "stalemate: sweep the ball out", "coach_spin": sg},
+                j: {"coach_task": "yield", "coach_why": "stalemate: make room", "coach_yield": st["Y"]}}
+
+    def _stall_watch(self, t: float, poses: dict, live: list, B, p: dict) -> dict | None:
+        """The stalemate watch: the ball within stall_goal_m in front of a goal line, both robots within stall_ball_m
+        of it, the robot defending that goal (the spinner) not field-side of the ball (its sweep also pushes the ball
+        away from its centre: from the field side that is into the mouth; Dec 2 run 20261203T000908Z t 34-46 s, ball
+        dead at the post, its keeper field-side: no clear) and its swept circle off every fence and net; it restarts
+        once the ball or a robot has moved stall_move_m from where it began. A new clear (dict) once held stall_s."""
+        hl = self.f.length / 2
+        sx = 1.0 if B[0] > 0 else -1.0
+        ks = [k for k in live if self.b[k].own_x * sx > 0]   # the robot defending the goal the ball is at
+        if t < self.stall_cool or len(ks) != 1 or not 0.0 < hl - sx * B[0] < p["stall_goal_m"]:
+            self.stall_ref = None
+            return None
+        k = ks[0]
+        j = next(i for i in live if i != k)
+        q, o, br = poses[k], poses[j], self.b[k]
+        gx, gy = unit(B[0] - sx * hl, B[1])
+        wx, wy = unit(gx - sx, gy)        # away from the goal centre and out of the goal end
+        rx, ry = B[0] - q.x, B[1] - q.y   # spinner -> ball
+        r = Brain._spin_r(p)
+        if (math.hypot(rx, ry) >= p["stall_ball_m"] or math.hypot(o.x - B[0], o.y - B[1]) >= p["stall_ball_m"]
+                or rx * wx + ry * wy < 0.0 or min(br._seg(q.x, q.y, w)[0] for w in br._walls(p)) < r):
+            self.stall_ref = None
+            return None
+        pts = {"ball": (B[0], B[1]), k: (q.x, q.y), j: (o.x, o.y)}
+        ref = self.stall_ref
+        if ref is None or ref[2] != k or any(
+                math.hypot(pts[i][0] - ref[1][i][0], pts[i][1] - ref[1][i][1]) > p["stall_move_m"] for i in pts):
+            self.stall_ref = (t, pts, k)
+            return None
+        if t - ref[0] < p["stall_s"]:
+            return None
+        self.stall_ref = None
+        # turning at +-w the body at the ball moves +-(-ry, rx): pick the way with a component along w; ball straight
+        # out from the spinner (within ~10 deg of w): toward the ball's side of the mouth
+        c = rx * wy - ry * wx
+        if abs(c) < 0.17 * math.hypot(rx, ry):
+            c = rx * (1.0 if B[1] >= 0 else -1.0) or 1.0
+        a1, a2 = unit(o.x - B[0], o.y - B[1]), unit(o.x - q.x, o.y - q.y)
+        ux, uy = unit(a1[0] + a2[0], a1[1] + a2[1])   # away from the ball and the spinner
+        Y = self.b[j]._clamp_field((o.x + p["stall_back_m"] * ux, o.y + p["stall_back_m"] * uy), p)
+        return {"t": t, "spin": k, "yield": j, "B": (B[0], B[1]), "sg": 1.0 if c > 0 else -1.0,
+                "Y": [round(Y[0], 3), round(Y[1], 3)], "t_spin": None}
 
     def possession(self, t: float, poses: dict, B, bv, p: dict) -> str:
         """Ball owner id or "loose", with hysteresis; never owner -> owner directly. `poses`: the live robots (an
@@ -2254,7 +2430,7 @@ class Coach:
         # Only a robot that sees itself (pose_stale_s: "live") can own the ball or be first to it.
         ids = [k for k in self.b if k in world.robots and t - world.robots[k].t < p["opp_keep_s"]]
         if len(ids) != 2 or ball is None or t - ball.t > p["ball_stale_s"]:
-            self.poss = "loose"
+            self.poss, self.stall, self.stall_ref = "loose", None, None
             return {}
         live = [k for k in ids if t - world.robots[k].t <= p["pose_stale_s"]]
         poses = {k: world.robots[k].pose for k in ids}
@@ -2286,4 +2462,6 @@ class Coach:
             out[k] = {"coach_task": task, "coach_why": why, "coach_adv": round(adv, 2), "coach_poss": poss}
             if task == "attack":
                 out[k]["coach_aim_y"] = self._aim_y(k, br, poses[j], B)
+        for k, v in self._stall(t, poses, live, B, p).items():
+            out[k].update(v)
         return out

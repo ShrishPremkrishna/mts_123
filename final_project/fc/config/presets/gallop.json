@@ -2,7 +2,7 @@
   "_stack": {
     "speed_cap": 1.5
   },
-  "_note": "gallop = play + gait_mode gallop (brain.py doc, _gallop): the fast gait wherever there is room (an open run of >= 0.8 m beyond the touch zone, aim within 20 deg, no fence 0.6 m / robot 0.8 m ahead), at one fast speed (gal_vx 0.65, not max_vx 0.8: more command walks no faster), trot for the touch zone and the carry, turns, fences, robots, short runs, guard slow-downs and backing up; while fast the gentler fast-gait tuning (TUNE gait_tune). Presets never stack: every other key is a copy of play.json; change both (test_gait_mode checks they match). Sim only so far (Dec 2): on the demo field gallop is fast ~2 % of solo time and ~0 in 1v1 (only long open runs and returns; show walks stay capped at 0.35). First floor run: watch tilt at each up-shift / down-shift, the stop before the ball, any turn at speed.",
+  "_note": "gallop = play + gait_mode gallop (brain.py doc, _gallop): the fast gait wherever there is room (an open run of >= 0.8 m beyond the touch zone, aim within 20 deg, no fence 0.6 m / robot 0.8 m ahead), at one fast speed (gal_vx 0.65, not max_vx 0.8: more command walks no faster), trot for the touch zone and the carry, turns, fences, robots, short runs, guard slow-downs and backing up; while fast the gentler fast-gait tuning (TUNE gait_tune). Presets never stack: every other key is a copy of play.json; change both (test_gait_mode checks they match). Sim only so far (Dec 2): on the demo field gallop is fast ~2 % of solo time and ~0 in 1v1 (only long open runs and returns; show walks stay capped at 0.35). First floor run: watch tilt at each up-shift / down-shift, the stop before the ball, any turn at speed. Dec 2 floor (owner): robots closer to each other: opp_gap_m 0.03 (bodies 3 cm apart, 0.39 m centres) and aggression 1.0 (the ball player's stop 0.36 m, so the 0.39 m floor binds); a weaker goalie: own_goal_slow_m 0.6 / own_goal_vmax 0.35 (every robot within 0.6 m of its own goal line walks <= 0.35 m/s, trot; keeper guard was 0.45). stall_s / stall_wz as play.json (stalemate spin clear). gk_lag_s 0.6 (owner, Dec 2 floor: keeper saved too often; was 0.35).",
   "max_vx": 0.8,
   "max_vy": 0.3,
   "max_wz": 2.0,
@@ -26,7 +26,12 @@
   "opp_push_v": 0.15,
   "opp_ball_gap_m": -0.08,
   "aim_open_m": 0.2,
-  "gk_lag_s": 0.35,
+  "gk_lag_s": 0.6,
   "shot_vx": 0.0,
-  "gait_mode": "gallop"
+  "gait_mode": "gallop",
+  "aggression": 1.0,
+  "opp_gap_m": 0.03,
+  "own_goal_slow_m": 0.6,
+  "stall_s": 2.0,
+  "stall_wz": 2.0
 }

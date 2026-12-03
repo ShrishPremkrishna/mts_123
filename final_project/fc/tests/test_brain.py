@@ -823,7 +823,7 @@ def test_keep_in_area_is_fence_segments_with_open_goal_mouths():
     b = Brain(BLUE, F)
     hl, hw, gw, gd = F.length / 2, F.width / 2, F.goal_width / 2, F.goal_depth
     m, g = P["wall_margin_m"], F.robot_radius + P["goal_clear_m"]
-    assert m == 0.20 and abs(g - 0.26) < 1e-9
+    assert m == 0.20 and abs(g - 0.23) < 1e-9   # goal_clear_m 0.08 -> 0.05 (owner, Dec 2 floor)
     x, y = b._clamp_field((hl + 1, hw + 1), P)   # corner: the fence margin on both fences
     assert abs(x - (hl - m)) < 1e-9 and abs(y - (hw - m)) < 1e-9
     x, y = b._clamp_field((hl + 1, 0.0), P)      # behind the goal: in the goal, the back net's margin
@@ -1238,6 +1238,60 @@ def test_one_v_one_holds_at_a_goal_while_the_tag_or_ball_is_hidden():
     b = Brain(BLUE, WF)
     _c, d = b.decide(world(1.0, (0.0, 0.1, 0.0), ball=(0.3, 0.1), me_t=0.6), q)                 # mid-field: plays on
     assert "blind" not in d
+
+
+def test_blind_goal_hold_ignores_a_late_whole_frame():
+    """Dec 2 floor: camera frames 0.25 s old (p50), 0.38 s (p90); 81 % of the blind-goal holds came on late whole
+    frames (every tag and the ball equally old) and stopped the robots near both goals. Hidden = older than the newest
+    fix in the frame by pose_turn_s, or the whole frame older than blind_goal_s (a camera stall)."""
+    hl = WF.length / 2
+    q = {**P, **TASK, "role_mode": "attack", "max_vx": 0.8}
+
+    def at_goal(t, me_t, ball_t, other_t):
+        return World(t, Ball(hl - 0.15, 0.1, 0.0, 0.0, ball_t),
+                     {"blue": RobotObs("blue", Pose(hl - 0.4, 0.1, 0.0), me_t),
+                      "red": RobotObs("red", Pose(-1.0, -0.8, 0.0), other_t)})
+    cases = (((0.6, 0.6, 0.6), False),     # late whole frame, 0.4 s: latency, plays on
+             ((0.6, 1.0, 1.0), True),      # own tag 0.4 s behind the ball and the other robot: hidden
+             ((1.0, 0.6, 1.0), True),      # ball 0.4 s behind: hidden
+             ((0.85, 0.85, 1.0), False),   # both 0.15 s behind the other robot: not yet
+             ((0.35, 0.35, 0.35), True))   # whole frame 0.65 s old: a camera stall
+    for (me_t, ball_t, other_t), held in cases:
+        b = Brain(BLUE, WF)
+        b.out, b.last_t = Cmd(0.5, 0.0, 0.0), 0.95
+        _c, d = b.decide(at_goal(1.0, me_t, ball_t, other_t), q)
+        assert (d.get("blind") == "goal") == held, (me_t, ball_t, other_t, d.get("blind"))
+    assert TUNE["blind_goal_s"] > 0.57   # above the floor's p99 frame age
+
+
+def test_own_goal_cap_slows_any_role_near_its_own_goal():
+    """Owner, Dec 2 (a weaker goalie): own_goal_slow_m on, every robot within it of its own goal line walks at most
+    own_goal_vmax; outside it a walk toward our goal brakes down to the cap at the zone edge; off (0) by default."""
+    hl, b = WF.length / 2, Brain(BLUE, WF)    # blue defends x = -hl
+    q = {**P, "max_vx": 0.8, "max_vy": 0.3, "decel_vx": 1.0, "own_goal_slow_m": 0.6, "own_goal_vmax": 0.35}
+    fast = Cmd(0.8, 0.2, 0.5, "x")
+    assert b._own_goal_cap(Pose(-hl + 0.3, 0.0, 0.0), fast, P) == (fast, False)        # off by default
+    c, on = b._own_goal_cap(Pose(-hl + 0.3, 0.0, 0.0), fast, q)                       # in the zone, any heading
+    assert on and abs(math.hypot(c.vx, c.vy) - 0.35) < 1e-9 and c.wz == 0.5 and abs(c.vx - 4 * c.vy) < 1e-9
+    c, on = b._own_goal_cap(Pose(-hl - 0.1, 0.0, math.pi), Cmd(0.2, 0.0, 0.0), q)   # in the goal, slow already
+    assert on and c.vx == 0.2
+    assert b._own_goal_cap(Pose(-hl + 0.8, 0.0, 0.0), fast, q) == (fast, False)      # outside, walking away
+    c, on = b._own_goal_cap(Pose(-hl + 0.8, 0.0, math.pi), fast, q)                  # outside, toward: braking cap
+    assert on and abs(math.hypot(c.vx, c.vy) - math.sqrt(0.35 ** 2 + 2 * 1.0 * 0.2)) < 1e-9
+    assert b._own_goal_cap(Pose(hl - 0.3, 0.0, 0.0), fast, q) == (fast, False)       # at the attacked goal: free
+    # the shaped command: a keeper on its guard line chasing a far-post target, and a robot running home, never above
+    # the cap inside the zone (the zone trots)
+    for start, yaw in (((-hl + 0.25, -0.5), math.pi / 2), ((-hl + 1.6, 0.3), math.pi)):
+        r, pose = Brain(BLUE, WF), Pose(start[0], start[1], yaw)
+        for i in range(120):
+            t = i / 30
+            cmd, d = r.decide(World(t, Ball(-hl + 0.6, 0.5, -0.3, 0.2, t), {"blue": RobotObs("blue", pose, t)}),
+                              {**q, "role_mode": "defend", "act_lag_s": 0.0})
+            c_, s_ = math.cos(pose.yaw), math.sin(pose.yaw)
+            pose = Pose(pose.x + (c_ * cmd.vx - s_ * cmd.vy) / 30, pose.y + (s_ * cmd.vx + c_ * cmd.vy) / 30,
+                        pose.yaw + cmd.wz / 30)
+            if pose.x < -hl + q["own_goal_slow_m"] - 0.05:
+                assert math.hypot(cmd.vx, cmd.vy) <= 0.35 + 0.02, (start, i, cmd)
 
 
 def test_blind_walk_stops_after_blind_max_m_in_every_mode():
