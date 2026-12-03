@@ -94,7 +94,7 @@ Open threads, physical tasks and decisions before Dec 3: **[DEMO.md → Open thr
 - **No freeze (owner, Dec 2).** Keep pushing, conservatively, always with a working version; a change gets a floor
   run before it is trusted on stage.
 - **Keep the repo clean and current.** Update STATUS on capability changes; close threads in DEMO; no stale docs.
-- **Commits are Shrish's**: no AI attribution. Commit to `fc-v1`; fast-forward `main` after the full suite passes.
+- **Commits are Shrish's**: no AI attribution. Commit to `fc-v1`; `main` always matches it ([AGENTS.md](../../AGENTS.md#git)).
 
 ## How to work here
 

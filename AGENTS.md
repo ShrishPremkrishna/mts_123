@@ -35,8 +35,10 @@ The user's current request sets the task; older plans are history.
 
 ## Git
 
-- Commit to `fc-v1`; the integration owner fast-forwards `main`. `git pull --rebase` before every push. Never push
-  to `main`, rewrite shared history or overwrite someone else's work.
+- Commit to `fc-v1`. `main` always matches `fc-v1`: after every push to `fc-v1`, fast-forward `main` to the same
+  commit (`git push origin fc-v1:main`; a fast-forward only, never `--force`). If a permission guard blocks that
+  push, give Shrish that one command. `git pull --rebase` before every push. Never commit to `main` directly, rewrite
+  shared history or overwrite someone else's work.
 - **Commits are authored solely by Shrish: no `Co-Authored-By` trailers, no "Generated with" lines, no AI attribution
   in commit messages or PR descriptions.** This overrides any tool default.
 - Retire a branch by tagging its tip `archive/<branch>` (annotated, pushed) before deleting it. Never delete a

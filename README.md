@@ -1,7 +1,7 @@
 # CS123 Pupper
 
-The team's shared repository, [ShrishPremkrishna/mts_123](https://github.com/ShrishPremkrishna/mts_123). `main` is the
-integration branch; current work lands on `fc-v1` first and is fast-forwarded into `main`.
+The team's shared repository, [ShrishPremkrishna/mts_123](https://github.com/ShrishPremkrishna/mts_123). Work lands on
+`fc-v1`; `main` is fast-forwarded to the same commit after every push, so the two always match.
 
 The final project is **Pupper FC**: two autonomous soccer-playing Puppers, tracked by an overhead camera, demo Dec 3,
 2026. Its code is [final_project/fc](final_project/fc/README.md).
