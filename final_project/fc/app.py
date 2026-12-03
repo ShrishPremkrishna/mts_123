@@ -32,7 +32,7 @@ from pathlib import Path
 from .brain import Brain, Coach, TiltThrottle, shape
 from .brain import DEFAULTS as BRAIN_DEFAULTS
 from .core import CONFIG, Cmd, RobotCfg, World, load_field, load_params, wrap
-from .link import CEIL, ESTOP_BURST as LINK_ESTOP_BURST, Link, resolve_host
+from .link import CEIL, ESTOP_BURST as LINK_ESTOP_BURST, Link, candidate_hosts, resolve_host
 from .media import CamFeed, Recorder
 from . import goals as GOALS
 from . import ops as OPS
@@ -842,10 +842,11 @@ class App:
         self.all_robots, cfg_udp = load_robot_config()
         self.udp_hosts = {**cfg_udp, **(udp_hosts or {})}
         self.ssh_probe = ssh_port_open   # tests swap in a fake
-        try:   # mDNS names, the ssh fallback when the robots.json host (Tailscale) does not answer
-            self.mdns = {k: v.get("mdns", "") for k, v in json.loads((CONFIG / "venues.json").read_text())["robots"].items()}
-        except (OSError, ValueError, KeyError, AttributeError):
-            self.mdns = {}
+        try:   # per robot: mDNS name (the ssh fallback when the robots.json host does not answer), Tailscale address
+            self.venue_robots = json.loads((CONFIG / "venues.json").read_text())["robots"]
+            self.mdns = {k: v.get("mdns", "") for k, v in self.venue_robots.items()}
+        except (OSError, ValueError, KeyError, AttributeError, TypeError):
+            self.venue_robots, self.mdns = {}, {}
         self.all_robots = [replace(r, cam_url=cam_url_for(r.cam_url, self.udp_hosts.get(r.id, ""))) for r in self.all_robots]
         ids = robot_ids or default_robot_ids(source, self.all_robots, self.udp_hosts)
         self.skipped = [] if robot_ids else [r.id for r in self.all_robots if r.id not in ids]
@@ -879,7 +880,11 @@ class App:
                                 goal_width=self.goal_width_json)
             self.eye = Eye(cam_field, self.all_robots, self.params, source=video or camera)
             self.eye.start()
-            self.link = None if no_link else Link(self.active, self.params, udp_hosts=self.udp_hosts)
+            # Control-address candidates, best first (--udp-host, robots.json udp_host, mDNS, ssh host, Tailscale):
+            # the link sends to the best one that answers and probes them all when none does.
+            hosts = {r.id: candidate_hosts(r, (udp_hosts or {}).get(r.id, ""), cfg_udp.get(r.id, ""),
+                                           self.venue_robots.get(r.id)) for r in self.active}
+            self.link = None if no_link else Link(self.active, self.params, hosts=hosts)
             if self.link is not None:
                 self.eye.gyro_source = self.link.gyro   # measured yaw rate from the acks: heading between tags
         self.lock = threading.RLock()

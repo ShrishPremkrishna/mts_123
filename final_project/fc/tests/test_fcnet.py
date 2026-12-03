@@ -57,10 +57,16 @@ def test_other_subnet_falls_back_to_tailscale_with_a_warning():
     assert (addr, how) == ("100.102.191.86", "tailscale") and "not on blue's network" in warn
 
 
-def test_unreachable_robot_uses_the_configured_tailscale_address():
+def test_unreachable_robot_gets_no_udp_host_so_the_link_ranks_lan_first():
+    """Dec 2: an ssh blip passed Tailscale (stopped on the Mac) as --udp-host; the link sent to it alone for good.
+    Now the robot gets no --udp-host and the link tries its candidates (robots.json udp_host first)."""
     st = {"ok": False, "via": None, "msg": "timed out"}
     addr, how, warn = fcnet.control_addr("red", st, VENUES["venues"]["coda"], VENUES, src=lambda ip: None)
-    assert (addr, how) == ("100.92.219.105", "tailscale") and "unreachable" in warn
+    assert (addr, how) == ("", "") and "unreachable" in warn and "100.92.219.105" in warn
+    ssh = FakeSsh({"mts": status()})                                   # red does not answer ssh
+    logs = []
+    out = fcnet.resolve(ROBOTS, VENUES, "coda", run=ssh, src=lambda ip: "10.31.4.7", log=logs.append)
+    assert out == ["--udp-host", "blue=10.31.0.20"] and any("red unreachable" in s for s in logs)
 
 
 def test_tailscale_venue_always_uses_tailscale():

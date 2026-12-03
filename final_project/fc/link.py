@@ -2,6 +2,9 @@
 
 Stdlib only. One socket for all robots; a listener thread matches acks to robots by
 the sender's address. Hard speed ceilings apply here no matter what params say.
+Each robot has candidate addresses, best first (candidate_hosts). Packets go to the best one that acked in the
+last NOACK_S; when none has, every resolved candidate gets the same packet ("probing": the bridge accepts the first
+copy of a seq and drops the rest as replays) until one acks. FC_LINK_PROBE=0: the first candidate only.
 Packets and acks are HMAC-signed with the shared key in config/link.key
 (`python -m fc.robot.keygen`); without a key nothing is sent.
 """
@@ -10,6 +13,7 @@ from __future__ import annotations
 import ipaddress
 import json
 import math
+import os
 import secrets
 import socket
 import subprocess
@@ -35,6 +39,9 @@ ACK_CORE = {"v", "robot", "sid", "ack", "mac", "ok", "imu", "profile", "bridge",
 GYRO_KEEP = 150                           # measured yaw-rate samples kept per robot (~5 s of acks)
 ESTOP_BURST = (5, 0.02)                   # SPEC v1.1: e-stop burst of 5 packets, 20 ms apart
 RESOLVE_RETRY_S = 5.0                     # unresolved address / failed send: resolve the host again at most this often
+# No ack from any candidate this long: send to all of them. > CONNECTED_AGE_S, so a blip the app already rides out as
+# "no link" (zero commands) does not switch addresses; probing only ever carries those zero commands.
+NOACK_S = 2.5
 
 
 def is_tailscale(addr: str | None) -> bool:
@@ -48,6 +55,10 @@ def resolve_host(host: str) -> str | None:
     """IP for a host or ssh alias. `ssh -G` only evaluates local ssh config (no network)."""
     if not host:
         return None
+    try:
+        return str(ipaddress.ip_address(host))   # a literal address: no ssh subprocess
+    except ValueError:
+        pass
     name = host
     try:
         out = subprocess.run(["ssh", "-G", host], capture_output=True, text=True, timeout=3).stdout
@@ -61,6 +72,20 @@ def resolve_host(host: str) -> str | None:
         return socket.gethostbyname(name)
     except OSError:
         return None
+
+
+def candidate_hosts(robot: RobotCfg, cli: str = "", udp_host: str = "",
+                    venue: dict | None = None) -> list[tuple[str, str]]:
+    """(via, host) control-address candidates, best first: the app's --udp-host, robots.json udp_host (LAN),
+    venues.json mdns, the robots.json ssh host, venues.json tailscale. A host listed twice is kept once."""
+    venue = venue if isinstance(venue, dict) else {}
+    out: list[tuple[str, str]] = []
+    for via, host in (("udp_host", cli), ("udp_host", udp_host), ("mdns", venue.get("mdns")), ("ssh", robot.host),
+                      ("tailscale", venue.get("tailscale"))):
+        host = str(host or "").strip()
+        if host and host not in (h for _, h in out):
+            out.append((via, host))
+    return out
 
 
 def _num(v) -> float:
@@ -109,17 +134,25 @@ def load_link_key(path=KEY_FILE) -> tuple[bytes | None, str | None]:
 
 class Link:
     def __init__(self, robots: list[RobotCfg], params: dict, port: int = PORT, resolve=resolve_host,
-                 key_file=KEY_FILE, udp_hosts: dict[str, str] | None = None):
-        """`udp_hosts` (robots.json "udp_host"): optional per-robot address for control packets,
-        e.g. the Pi's LAN IP, so UDP does not ride Tailscale when the ssh alias resolves there."""
+                 key_file=KEY_FILE, udp_hosts: dict[str, str] | None = None,
+                 hosts: dict[str, list[tuple[str, str]]] | None = None, probe: bool | None = None):
+        """`hosts`: per robot (via, host) candidates, best first (candidate_hosts). Robots missing from it get
+        `udp_hosts` (robots.json "udp_host", e.g. the Pi's LAN IP), then the ssh host. `probe` (default: env
+        FC_LINK_PROBE != "0") False: the first candidate only, the single-address link of before Dec 3."""
         self.params, self.port = params, port
         self.robots = {r.id: r for r in robots}
         self.udp_hosts = {k: v for k, v in (udp_hosts or {}).items() if v}
+        self.probe = os.environ.get("FC_LINK_PROBE", "1") != "0" if probe is None else probe
         self.key, self.key_error = load_link_key(key_file)
         self.sid = secrets.token_hex(8)   # new sender session per process; the bridge resumes on it
         self._lock = threading.Lock()
-        self._st = {r.id: {"host": self.udp_hosts.get(r.id) or r.host, "via": "udp_host" if r.id in self.udp_hosts else "ssh",
-                           "addr": None, "error": None if (r.host or r.id in self.udp_hosts) else "no host", "extra": {},
+        cands = {r.id: (hosts or {}).get(r.id) or candidate_hosts(r, udp_host=self.udp_hosts.get(r.id, ""))
+                 for r in robots}
+        cands = {rid: c if self.probe else c[:1] for rid, c in cands.items()}
+        self._st = {r.id: {"cands": [{"via": via, "host": h, "ip": None, "ack_t": None, "error": None}
+                                     for via, h in cands[r.id]],
+                           "t0": None,   # first packet sent: the first candidate alone gets NOACK_S to answer
+                           "error": None if cands[r.id] else "no host", "extra": {},
                            "rtts": deque(maxlen=200),
                            "seq": 0, "sent": 0, "acks": 0, "last_ack_t": None, "rtt_ms": None, "last_ack_seq": 0,
                            "bad_acks": 0, "bad_ack_t": None, "estop_sent": 0, "estopped": None,
@@ -133,52 +166,72 @@ class Link:
         self._stop = False
         self.ack_log: list[dict] = []  # drained by the app into the run log
         self._resolve = resolve
-        self._resolving: set[str] = set()       # robots with a resolve in flight
-        self._resolve_t: dict[str, float] = {}  # monotonic time of each robot's last resolve attempt
+        self._resolving: set[tuple[str, int]] = set()   # (robot, candidate index) with a resolve in flight
+        self._resolve_t: dict[str, float] = {}           # monotonic time of each robot's last resolve round
         threading.Thread(target=self._listen, daemon=True, name="link-acks").start()
-        threading.Thread(target=self._resolve_all, args=(resolve,), daemon=True, name="link-resolve").start()
-
-    def _resolve_all(self, resolve) -> None:
         for rid in self.robots:
-            self._resolve_one(rid, resolve)
+            self._retry_resolve(rid, time.monotonic(), every=True)
 
-    def _resolve_one(self, rid: str, resolve=None) -> None:
-        """Resolve one robot's host (blocking: ssh -G + DNS). A new address replaces the old one for acks too."""
-        host = self.udp_hosts.get(rid) or self.robots[rid].host
-        if not host:
-            return
-        with self._lock:
-            self._resolving.add(rid)
-            self._resolve_t[rid] = time.monotonic()
+    def _resolve_one(self, rid: str, i: int) -> None:
+        """Resolve one candidate (blocking: ssh -G + DNS, seconds for an unanswered .local). A new address replaces
+        the old one for acks too; a failed lookup keeps the old one."""
+        c = self._st[rid]["cands"][i]
         try:
-            ip = (resolve or self._resolve)(host)
+            ip = self._resolve(c["host"])
         except Exception:  # noqa: BLE001 - a resolver bug must not kill the thread; retried later
             ip = None
         with self._lock:
-            self._resolving.discard(rid)
+            self._resolving.discard((rid, i))
             st = self._st[rid]
-            if ip:
-                old = st["addr"]
-                if old and old != ip and self._by_addr.get(old) == rid:
-                    del self._by_addr[old]
-                st["addr"], st["error"] = ip, None
-                self._by_addr[ip] = rid
-            elif not st["addr"]:
-                st["error"] = f"cannot resolve {host}"
+            owner = self._by_addr.get(ip) if ip else None
+            if owner not in (None, rid):   # never take another robot's acks (a config typo)
+                c["error"] = f"{ip} is {owner}'s address"
+            elif ip:
+                old = c["ip"]
+                if old != ip:
+                    c["ip"], c["ack_t"] = ip, None
+                    self._by_addr[ip] = rid
+                    if old and self._by_addr.get(old) == rid and not any(x["ip"] == old for x in st["cands"]):
+                        del self._by_addr[old]
+                c["error"], st["error"] = None, None
+            else:
+                c["error"] = "cannot resolve"
+            if not any(x["ip"] for x in st["cands"]):
+                st["error"] = "cannot resolve " + ", ".join(x["host"] for x in st["cands"])
 
-    def _retry_resolve(self, rid: str, now: float) -> None:
-        """Re-resolve in the background (never on the 30 Hz loop) after a failure: an address that did not
-        resolve at start (Wi-Fi not up yet) or a send error. Throttled to RESOLVE_RETRY_S per robot."""
+    def _retry_resolve(self, rid: str, now: float, every: bool = False) -> None:
+        """Resolve in the background (never on the 30 Hz loop): candidates that did not resolve yet (Wi-Fi not up),
+        or with `every` all of them (a send error or probing: the address may have changed, DHCP or a Wi-Fi rejoin).
+        At most one round per RESOLVE_RETRY_S per robot and one lookup in flight per candidate."""
         with self._lock:
-            if rid in self._resolving or now - self._resolve_t.get(rid, -math.inf) < RESOLVE_RETRY_S:
+            if now - self._resolve_t.get(rid, -math.inf) < RESOLVE_RETRY_S:
                 return
-            self._resolving.add(rid)
             self._resolve_t[rid] = now
-        threading.Thread(target=self._resolve_one, args=(rid,), daemon=True, name=f"link-resolve-{rid}").start()
+            todo = [i for i, c in enumerate(self._st[rid]["cands"])
+                    if (every or c["ip"] is None) and (rid, i) not in self._resolving]
+            self._resolving.update((rid, i) for i in todo)
+        for i in todo:
+            threading.Thread(target=self._resolve_one, args=(rid, i), daemon=True,
+                             name=f"link-resolve-{rid}-{i}").start()
+
+    @staticmethod
+    def _pick(st: dict, now: float, probe: bool) -> tuple[list[dict], list[dict], bool]:
+        """(resolved candidates deduplicated by address, the ones to send to, probing). Caller holds the lock."""
+        up: list[dict] = []
+        for c in st["cands"]:
+            if c["ip"] and all(c["ip"] != u["ip"] for u in up):
+                up.append(c)
+        live = [c for c in up if c["ack_t"] is not None and now - c["ack_t"] < NOACK_S]
+        if live:
+            return up, live[:1], False
+        if not probe or st["t0"] is None or now - st["t0"] < NOACK_S:
+            return up, up[:1], False
+        return up, up, True
 
     # ---- sending -----------------------------------------------------------
     def send(self, cmds: dict[str, Cmd], estop: set[str] | frozenset = frozenset()) -> None:
-        """One packet per robot in `cmds`; robots in `estop` get an e-stop packet instead."""
+        """One packet per robot in `cmds` to its chosen address(es); robots in `estop` get an e-stop packet
+        instead, sent to every resolved candidate (more reach is the safe direction)."""
         if self.key is None:   # unsigned packets would be dropped by the bridge
             return
         now, wall = time.monotonic(), time.time()
@@ -186,29 +239,50 @@ class Link:
             st = self._st.get(rid)
             if st is None:
                 continue
-            if not st["addr"]:
-                if st["host"]:
+            stop = rid in estop
+            with self._lock:
+                up, to, probing = self._pick(st, now, self.probe)
+                if stop:
+                    to = to + [c for c in up if c not in to]
+                unresolved = any(c["ip"] is None for c in st["cands"])
+                if to:
+                    if st["t0"] is None:
+                        st["t0"] = now
+                    st["seq"] += 1
+                    seq = st["seq"]
+                    sent = self._sent_t[rid]
+                    sent[seq] = [now, False]
+                    if len(sent) > 256:
+                        for k in sorted(sent)[:-128]:
+                            del sent[k]
+                    targets = [(c, c["ip"]) for c in to]
+            if not to:
+                if unresolved:
                     self._retry_resolve(rid, now)
                 continue
-            with self._lock:
-                st["seq"] += 1
-                seq = st["seq"]
-                sent = self._sent_t[rid]
-                sent[seq] = [now, False]
-                if len(sent) > 256:
-                    for k in sorted(sent)[:-128]:
-                        del sent[k]
-            stop = rid in estop
             data = packet(self.key, rid, self.sid, seq, cmd, self.params, wall, estop=stop)
-            try:
-                self.sock.sendto(data, (st["addr"], self.port))
-                st["sent"] += 1
-                st["last_cmd"] = [0.0, 0.0, 0.0] if stop else list(clamp_cmd(cmd, self.params))
-                if stop:
-                    st["estop_sent"] += 1
-            except OSError as e:
-                st["error"] = f"send: {e}"
-                self._retry_resolve(rid, now)   # the address may have changed (DHCP, Wi-Fi rejoin)
+            done, failed = [], []
+            for c, ip in targets:   # one unreachable candidate (Tailscale down) must not stop the others
+                try:
+                    self.sock.sendto(data, (ip, self.port))
+                    done.append(c)
+                except OSError as e:
+                    failed.append((c, f"send: {e}"))
+            with self._lock:
+                for c in done:
+                    c["error"] = None
+                for c, err in failed:
+                    c["error"] = err
+                if done:
+                    st["sent"] += 1
+                    st["error"] = None
+                    st["last_cmd"] = [0.0, 0.0, 0.0] if stop else list(clamp_cmd(cmd, self.params))
+                    if stop:
+                        st["estop_sent"] += 1
+                else:
+                    st["error"] = failed[-1][1]
+            if failed or probing or unresolved:
+                self._retry_resolve(rid, now, every=bool(failed or probing))
 
     def stop_all(self, burst: int = 3) -> None:
         zero = {rid: Cmd.stop() for rid in self.robots}
@@ -260,6 +334,9 @@ class Link:
             st["last_ack_seq"] = seq
             st["acks"] += 1
             st["last_ack_t"] = now
+            for c in st["cands"]:
+                if c["ip"] == ip:
+                    c["ack_t"] = now
             rec = self._sent_t[rid].get(seq)
             if rec is not None:
                 rec[1] = True
@@ -333,8 +410,13 @@ class Link:
                 bridge = st["bridge"] if isinstance(st["bridge"], dict) else {}
                 extra = st["extra"]
                 hold = extra.get("hold", bridge.get("hold"))
-                out[rid] = {"host": st["host"], "via": st["via"], "addr": st["addr"], "error": st["error"],
-                            "tailscale": is_tailscale(st["addr"]),
+                _up, to, probing = self._pick(st, now, self.probe)
+                use = to[0] if to else (st["cands"] or [{"via": "ssh", "host": "", "ip": None}])[0]
+                out[rid] = {"host": use["host"], "via": use["via"], "addr": use["ip"], "error": st["error"],
+                            "tailscale": is_tailscale(use["ip"]), "probing": probing,
+                            "candidates": [{"via": c["via"], "host": c["host"], "ip": c["ip"], "error": c["error"],
+                                            "ack_age": None if c["ack_t"] is None else round(now - c["ack_t"], 3)}
+                                           for c in st["cands"]],
                             "rtt_p95_ms": rtts[min(len(rtts) - 1, int(0.95 * len(rtts)))] if rtts else None,
                             "loss": round(1 - sum(window) / len(window), 3) if len(window) >= 10 else None,
                             "hold": hold,                                            # why the bridge sends zero

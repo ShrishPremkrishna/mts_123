@@ -8,7 +8,7 @@ import time
 import pytest
 
 from fc.core import Cmd, RobotCfg
-from fc.link import CEIL, Link, clamp_cmd, packet
+from fc.link import CEIL, RESOLVE_RETRY_S, Link, clamp_cmd, packet
 from fc.robot import drive_bridge as db
 from fc.robot.keygen import write_key
 
@@ -215,7 +215,7 @@ def test_unknown_sender_ignored(key_file):
 
 
 def test_udp_host_overrides_ssh_host_and_status_fields(key_file):
-    """udp_host (LAN) wins over the ssh alias; RTT p95, loss and new ack fields reach status."""
+    """udp_host (LAN) ranks over the ssh alias; RTT p95, loss and new ack fields reach status."""
     echo = FakeBridge(forge=False)
     resolved = []
 
@@ -228,7 +228,8 @@ def test_udp_host_overrides_ssh_host_and_status_fields(key_file):
     try:
         assert _wait(lambda: link.status()["blue"]["addr"] == "127.0.0.1")
         st = link.status()["blue"]
-        assert resolved == ["lan-pi"] and st["via"] == "udp_host" and st["host"] == "lan-pi" and not st["tailscale"]
+        assert sorted(resolved) == ["lan-pi", "mts"]                  # both are candidates; lan-pi ranks first
+        assert st["via"] == "udp_host" and st["host"] == "lan-pi" and not st["tailscale"]
         for _ in range(12):
             link.send({"blue": Cmd(0.1, 0, 0)})
         assert _wait(lambda: link.status()["blue"]["acks"] >= 12)
@@ -358,3 +359,286 @@ def test_zeroed_when_the_bridge_ttl_must_have_run_out_or_it_holds(key_file):
         assert not link.status()["blue"]["zeroed"]
     finally:
         link.close()
+
+
+# ---- candidate addresses and probing (Dec 3: the Dec 2 dead-Tailscale link) ------------------
+TS, LAN = "100.102.191.86", "10.5.6.112"
+DEC2 = [("udp_host", TS), ("udp_host", LAN), ("mdns", "mts.local"), ("ssh", "mts"), ("tailscale", TS)]
+DEC2_DNS = {TS: TS, LAN: LAN, "mts.local": LAN, "mts": TS}
+
+
+class FakeSock:
+    """Records (address, packet) per sendto; addresses in `dead` raise like a stopped Tailscale."""
+
+    def __init__(self, dead=()):
+        self.out, self.dead = [], set(dead)
+
+    def sendto(self, data, addr):
+        if addr[0] in self.dead:
+            raise OSError(65, "No route to host")
+        self.out.append((addr[0], json.loads(data)))
+
+    def recvfrom(self, _n):
+        time.sleep(0.05)
+        raise socket.timeout
+
+    def close(self):
+        pass
+
+    def to(self):
+        """Addresses of the packets since the last call."""
+        out, self.out = [a for a, _ in self.out], []
+        return out
+
+
+def _probe_link(key_file, hosts, dns, dead=(), probe=True, robots=None):
+    robots = robots or [RobotCfg(rid, rid, 10 + i, "", "stock") for i, rid in enumerate(hosts)]
+    link = Link(robots, {}, resolve=lambda h: dns.get(h), key_file=key_file, hosts=hosts, probe=probe)
+    link.sock.close()
+    link.sock = FakeSock(dead)
+    assert _wait(lambda: not link._resolving)
+    return link
+
+
+def _age(link, rid, s):
+    """Move this robot's clock-stamped state s seconds into the past (no sleeping through NOACK_S)."""
+    st = link._st[rid]
+    st["t0"] = None if st["t0"] is None else st["t0"] - s
+    st["last_ack_t"] = None if st["last_ack_t"] is None else st["last_ack_t"] - s
+    for c in st["cands"]:
+        c["ack_t"] = None if c["ack_t"] is None else c["ack_t"] - s
+    link._resolve_t[rid] -= s
+
+
+def _ack(link, rid, ip, seq=None):
+    seq = link._st[rid]["seq"] if seq is None else seq
+    return link.handle_ack(db.sign(KEY, {"v": 2, "robot": rid, "sid": link.sid, "ack": seq, "ok": True}), ip,
+                           time.monotonic())
+
+
+def test_candidate_hosts_order_and_dedup():
+    from fc.link import candidate_hosts
+    r = RobotCfg("blue", "blue", 10, "mts", "stock")
+    venue = {"tailscale": TS, "mdns": "mts.local"}
+    assert candidate_hosts(r, TS, LAN, venue) == DEC2[:4]                       # Tailscale given once, ranked first
+    assert candidate_hosts(r, "", LAN, venue) == [("udp_host", LAN), ("mdns", "mts.local"), ("ssh", "mts"),
+                                                  ("tailscale", TS)]
+    assert candidate_hosts(RobotCfg("x", "x", 1, "", "stock"), "", "", None) == []
+    assert candidate_hosts(r, " ", "", "bad") == [("ssh", "mts")]
+
+
+def test_dec2_dead_tailscale_first_locks_onto_the_lan_address(key_file):
+    """Dec 2: --udp-host was a dead Tailscale address; robots.json's LAN address answers. The link probes after
+    NOACK_S without acks, locks onto the LAN address on its first ack and stops sending to the dead one."""
+    from fc.link import NOACK_S
+    link = _probe_link(key_file, {"blue": DEC2}, DEC2_DNS, dead={TS})
+    try:
+        assert link._by_addr == {TS: "blue", LAN: "blue"}
+        link.send({"blue": Cmd()})                              # first NOACK_S: the first candidate alone
+        st = link.status()["blue"]
+        assert link.sock.to() == [] and st["addr"] == TS and st["tailscale"] and not st["probing"]
+        assert st["error"].startswith("send:") and st["sent"] == 0
+        _age(link, "blue", NOACK_S + 0.05)
+        link.send({"blue": Cmd()})                              # no ack for NOACK_S: every address, same packet
+        sent = link.sock.out
+        assert [a for a, _ in sent] == [LAN] and sent[0][1]["seq"] == 2   # the dead one raised, LAN still got it
+        link.sock.to()
+        st = link.status()["blue"]
+        assert st["probing"] and st["sent"] == 1 and st["error"] is None
+        assert [c["error"] for c in st["candidates"]][:2] == ["send: [Errno 65] No route to host", None]
+        assert _ack(link, "blue", LAN) == "blue"
+        for _ in range(30):
+            link.send({"blue": Cmd()})
+        assert link.sock.to() == [LAN] * 30
+        st = link.status()["blue"]
+        assert st["addr"] == LAN and st["host"] == LAN and st["via"] == "udp_host" and not st["tailscale"]
+        assert not st["probing"] and st["connected"]
+        assert [c["ip"] for c in st["candidates"]] == [TS, LAN, LAN, TS, TS] and st["candidates"][1]["ack_age"] < 1
+        assert st["candidates"][2]["ack_age"] is not None      # mts.local is the same address: credited too
+    finally:
+        link.close()
+
+
+def test_robot_answering_on_its_first_candidate_never_probes(key_file):
+    from fc.link import NOACK_S
+    link = _probe_link(key_file, {"blue": [("udp_host", LAN), ("tailscale", TS)]}, DEC2_DNS)
+    try:
+        for _ in range(10):
+            link.send({"blue": Cmd()})
+            assert _ack(link, "blue", LAN) == "blue"
+            _age(link, "blue", NOACK_S / 3)                    # acks keep coming: never NOACK_S without one
+            assert not link.status()["blue"]["probing"]
+        assert set(link.sock.to()) == {LAN}
+    finally:
+        link.close()
+
+
+def test_acks_stop_back_to_probe_then_a_better_candidate_wins(key_file):
+    from fc.link import CONNECTED_AGE_S, NOACK_S
+    assert NOACK_S > CONNECTED_AGE_S                            # a blip the app rides out does not switch
+    A, B = "10.0.0.1", "10.0.0.2"
+    link = _probe_link(key_file, {"blue": [("udp_host", A), ("mdns", B)]}, {A: A, B: B})
+    try:
+        link.send({"blue": Cmd()})
+        _age(link, "blue", NOACK_S + 0.05)
+        link.send({"blue": Cmd()})
+        assert link.sock.to() == [A, A, B]
+        _ack(link, "blue", B)                                   # only the worse one answers: use it
+        link.send({"blue": Cmd()})
+        assert link.sock.to() == [B]
+        _age(link, "blue", 1.5)                                 # a short gap: keep the address
+        link.send({"blue": Cmd()})
+        assert link.sock.to() == [B] and not link.status()["blue"]["probing"]
+        _age(link, "blue", NOACK_S)                             # acks stopped NOACK_S ago: probe again
+        link.send({"blue": Cmd()})
+        link.send({"blue": Cmd()})
+        assert link.sock.to() == [A, B, A, B] and link.status()["blue"]["probing"]
+        seq = link._st["blue"]["seq"]
+        _ack(link, "blue", B, seq - 1)                          # both answer during the probe ...
+        _ack(link, "blue", A, seq)
+        link.send({"blue": Cmd()})
+        assert link.sock.to() == [A]                            # ... the better-ranked one wins
+        assert link.status()["blue"]["addr"] == A
+    finally:
+        link.close()
+
+
+def test_estop_reaches_every_candidate_probing_or_locked(key_file):
+    from fc.link import NOACK_S
+    A, B = "10.0.0.1", "10.0.0.2"
+    link = _probe_link(key_file, {"blue": [("udp_host", A), ("mdns", B), ("tailscale", TS)]}, {A: A, B: B, TS: TS},
+                       dead={TS})
+    try:
+        link.send({"blue": Cmd()})
+        _age(link, "blue", NOACK_S + 0.05)
+        link.sock.to()
+        assert link.estop(gap_s=0) == ["blue"]                 # probing: all of them (the dead one raises)
+        sent = link.sock.out
+        assert [a for a, _ in sent] == [A, B] * 5 and all(m["estop"] for _, m in sent)
+        assert [m["seq"] for _, m in sent[::2]] == [m["seq"] for _, m in sent[1::2]]   # same packet per address
+        assert link.status()["blue"]["estop_sent"] == 5
+        link.sock.to()
+        _ack(link, "blue", B)
+        link.send({"blue": Cmd()})
+        assert link.sock.to() == [B]                            # locked: ordinary packets to B only
+        link.estop(burst=1)
+        assert link.sock.to() == [B, A]                         # e-stop: the live address first, then the rest
+        link.stop_all(burst=1)
+        assert link.sock.to() == [B]                            # a stop goes where the robot answers
+    finally:
+        link.close()
+
+
+def test_probe_off_is_the_single_address_link(key_file, monkeypatch):
+    from fc.link import NOACK_S
+    monkeypatch.setenv("FC_LINK_PROBE", "0")
+    asked = []
+    link = Link([RobotCfg("blue", "blue", 10, "", "stock")], {}, key_file=key_file, hosts={"blue": DEC2},
+                resolve=lambda h: asked.append(h) or DEC2_DNS.get(h))
+    link.sock.close()
+    link.sock = FakeSock(dead={TS})
+    try:
+        assert _wait(lambda: not link._resolving) and asked == [TS] and not link.probe
+        link.send({"blue": Cmd()})
+        assert link.status()["blue"]["error"].startswith("send:")
+        for _ in range(3):
+            _age(link, "blue", NOACK_S + RESOLVE_RETRY_S)      # a failed send re-resolves it, as before
+            link.send({"blue": Cmd()})
+        assert _wait(lambda: not link._resolving)
+        st = link.status()["blue"]
+        assert link.sock.to() == [] and not st["probing"] and st["addr"] == TS and len(st["candidates"]) == 1
+        assert set(asked) == {TS} and link._by_addr == {TS: "blue"}
+    finally:
+        link.close()
+
+
+def test_resolution_never_runs_on_the_send_path(key_file):
+    """A .local lookup can take seconds: it runs in a background thread; send() stays fast meanwhile."""
+    from fc.link import NOACK_S
+    A = "10.0.0.1"
+    gate, threads = threading.Event(), []
+
+    def resolve(h):
+        threads.append(threading.current_thread())
+        if h == "slow.local":
+            gate.wait(5)
+            return "10.0.0.9"
+        return A
+    link = Link([RobotCfg("blue", "blue", 10, "", "stock")], {}, key_file=key_file, resolve=resolve,
+                hosts={"blue": [("udp_host", A), ("mdns", "slow.local")]})
+    link.sock.close()
+    link.sock = FakeSock()
+    try:
+        assert _wait(lambda: link.status()["blue"]["addr"] == A)
+        link.send({"blue": Cmd()})
+        _age(link, "blue", NOACK_S + RESOLVE_RETRY_S)          # probing, and a resolve round is due
+        t0 = time.monotonic()
+        for _ in range(30):
+            link.send({"blue": Cmd()})
+        assert time.monotonic() - t0 < 0.2
+        assert link.sock.to() == [A] * 31 and link.status()["blue"]["probing"]
+        assert threading.main_thread() not in threads and ("blue", 1) in link._resolving
+        gate.set()
+        assert _wait(lambda: link.status()["blue"]["candidates"][1]["ip"] == "10.0.0.9")
+        link.send({"blue": Cmd()})
+        assert link.sock.to() == [A, "10.0.0.9"]
+    finally:
+        gate.set()
+        link.close()
+
+
+def test_probe_re_resolves_a_changed_address(key_file):
+    """DHCP gave the robot a new address: while probing, mts.local is looked up again and the new address is used
+    (the old one stops mapping acks to the robot)."""
+    from fc.link import NOACK_S
+    dns = {LAN: LAN, "mts.local": LAN}
+    link = _probe_link(key_file, {"blue": [("udp_host", LAN), ("mdns", "mts.local")]}, dns)
+    try:
+        link.send({"blue": Cmd()})
+        dns["mts.local"] = "10.5.6.200"
+        _age(link, "blue", NOACK_S + RESOLVE_RETRY_S)
+        link.send({"blue": Cmd()})
+        assert _wait(lambda: link.status()["blue"]["candidates"][1]["ip"] == "10.5.6.200")
+        assert link._by_addr == {LAN: "blue", "10.5.6.200": "blue"}
+        link.sock.to()
+        _ack(link, "blue", "10.5.6.200")
+        link.send({"blue": Cmd()})
+        assert link.sock.to() == ["10.5.6.200"] and link.status()["blue"]["via"] == "mdns"
+    finally:
+        link.close()
+
+
+def test_a_candidate_never_takes_another_robots_address(key_file):
+    hosts = {"blue": [("udp_host", LAN)], "red": [("udp_host", "10.5.6.37"), ("tailscale", "typo")]}
+    link = _probe_link(key_file, hosts, {LAN: LAN, "10.5.6.37": "10.5.6.37", "typo": LAN})
+    try:
+        assert link._by_addr == {LAN: "blue", "10.5.6.37": "red"}
+        red = link.status()["red"]["candidates"]
+        assert red[1]["ip"] is None and red[1]["error"] == f"{LAN} is blue's address"
+    finally:
+        link.close()
+
+
+def test_no_candidate_resolves_names_them_all(key_file):
+    link = _probe_link(key_file, {"blue": [("mdns", "mts.local"), ("ssh", "mts")]}, {})
+    try:
+        assert link.status()["blue"]["error"] == "cannot resolve mts.local, mts"
+        link.send({"blue": Cmd()})
+        assert link.sock.to() == [] and link.status()["blue"]["sent"] == 0
+    finally:
+        link.close()
+
+
+def test_bridge_drops_probe_duplicates():
+    """What probing relies on: the same signed packet reaching the bridge by two addresses is admitted (and acked)
+    once; the copy is a replay with no effect, an e-stop copy included."""
+    core = db.BridgeCore(KEY, "blue")
+    one = packet(KEY, "blue", "s1", 1, Cmd(0.2, 0, 0), {}, t=100.0)
+    assert core.on_packet(one, 1.0, LAN)[0] and core.on_packet(one, 1.001, TS) == (False, 1, "old_seq")
+    assert core.cmd_time == 1.0 and core.stats["ok"] == 1 and core.stats["replay"] == 1
+    late = packet(KEY, "blue", "s1", 2, Cmd(), {}, t=100.03)
+    two = packet(KEY, "blue", "s1", 3, Cmd(), {}, t=100.06)
+    assert core.on_packet(two, 1.06, LAN)[0] and not core.on_packet(late, 1.07, TS)[0]   # slower path, older seq
+    stop = packet(KEY, "blue", "s1", 4, Cmd(), {}, t=100.1, estop=True)
+    assert core.on_packet(stop, 1.1, LAN)[0] and core.estopped and core.stats["estop"] == 1
+    assert not core.on_packet(stop, 1.11, TS)[0] and core.stats["estop"] == 1

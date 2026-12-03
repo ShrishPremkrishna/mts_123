@@ -12,7 +12,9 @@
 
 Each robot is reached by its robots.json ssh host (Tailscale alias), then pi@<mdns name> from venues.json. The control
 address is the robot's Wi-Fi address when the laptop is on the same subnet (venue control "lan"), otherwise its
-Tailscale address. join/up run detached on the Pi (changing networks drops ssh for a few seconds) and are polled.
+Tailscale address; a robot ssh cannot reach gets none (the app's link then tries robots.json udp_host, mDNS, the ssh
+host and Tailscale, in that order, and keeps the one that answers). join/up run detached on the Pi (changing networks
+drops ssh for a few seconds) and are polled.
 """
 from __future__ import annotations
 
@@ -146,12 +148,13 @@ def local_source(ip: str) -> str | None:
 
 
 def control_addr(rid: str, st: dict, venue: dict, venues: dict, src=local_source) -> tuple[str, str, str | None]:
-    """(address, "lan"|"tailscale", warning) for the app's --udp-host."""
+    """(address, "lan"|"tailscale"|"", warning) for the app's --udp-host; "" = pass none for this robot."""
     ts = (st.get("tailscale") or {}).get("ip") or venues.get("robots", {}).get(rid, {}).get("tailscale", "")
     if venue.get("control") == "tailscale":
         return ts, "tailscale", None
-    if not st.get("via"):
-        return ts, "tailscale", f"{rid} unreachable over ssh ({st.get('msg', '')}); trying Tailscale {ts or '(none)'}"
+    if not st.get("via"):   # Dec 2: Tailscale passed here outranked the LAN address and was dead (Tailscale off)
+        return "", "", (f"{rid} unreachable over ssh ({st.get('msg', '')}); no --udp-host: the link tries robots.json"
+                        f" udp_host, mDNS, the ssh host and Tailscale {ts or '(none)'} and keeps the one that answers")
     try:
         iface = ipaddress.ip_interface(st.get("addr") or "")
     except ValueError:
