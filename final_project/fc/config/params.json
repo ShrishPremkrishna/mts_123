@@ -28,5 +28,5 @@
   "eye_field_tag_height": 0.311,
   "eye_cal_max_px": 6.0,
   "eye_pose_max_px": 6.0,
-  "eye_fit_measured_field": true
+  "eye_fit_measured_field": false
 }
