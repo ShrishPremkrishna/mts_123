@@ -413,6 +413,14 @@ def test_app_kick_requests_and_aborts_on_the_link():
         app.kick_want = {}
         assert app._kick_tick(12.1) == {"blue": {"id": "k3", "abort": True}}
         assert app._kick_tick(12.1 + KICK_ABORT_S + 0.1) == {}
+        # a short link gap in the kick stage: the link gate skips _decide (no kick_want), but the flow still asks,
+        # so the request goes on and no abort is sent (review Dec 3: the abort would land when the link is back)
+        f = MatchFlow([BLUE, RED], F, 0.0, free_kick="blue", rng=random.Random(3), params=P)
+        f.fk["stage"] = "kick"
+        app.flow, app.kick_want = f, {}
+        assert app._kick_tick(13.0) == {"blue": {"id": f.fk["id"], "side": "right"}}
+        assert "blue" not in app._kick_abort
+        app.flow = None
     finally:
         app.sim = sim
         app.close()

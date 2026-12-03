@@ -242,7 +242,7 @@ function renderCenter(s) {
   if (f) {
     if (f.phase === "goal" || f.phase === "celebrate") { const g = f.goals[f.goals.length - 1] || {}; node = h("div", { class: "plate goal display", "data-team": g.team || "blue", "data-fill": "team" }, h("span", null, "GOAL")); }
     else if (f.phase === "countdown") node = h("div", { class: "count display num" }, Math.max(1, Math.ceil(f.countdown_left - (performance.now() - store.at()) / 1000)));
-    else if (f.phase === "kickoff") { const r = fkResult(s, f.free_kick); low = true;
+    else if (f.phase === "kickoff") { const r = !f.goals.length && fkResult(s, f.free_kick); low = true;   // the first kickoff only
       node = h("div", null, h("div", { class: "plate title display" }, h("span", null, "KICKOFF")), r ? h("div", null, h("div", { class: "sub" }, r.line)) : null,
         f.waiting.length ? h("div", null, h("div", { class: "sub" }, `Waiting for ${f.waiting.join(", ")}`)) : null); }
     else if (f.phase === "free_kick" && f.free_kick) { const o = fkCenter(s, f); node = o.node; low = !!o.low; }

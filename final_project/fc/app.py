@@ -2063,7 +2063,11 @@ class App:
             else:
                 f.pause_held = False
         kicks = {rid: self._kick_status(rid) for rid in f.cfg} if f.fk else None
-        for ev in f.update(now, self._dt, world, self.debug, goals, self.params, out=self._out_of_kickoff(world, now),
+        out = self._out_of_kickoff(world, now)
+        if f.phase == "free_kick":   # ride out a short link gap as play does (LINK_PAUSE_S); a longer drop abandons it
+            out = {r: w for r, w in out.items()
+                   if w != "no_link" or now - self.link_lost_t.get(r, -math.inf) >= LINK_PAUSE_S}
+        for ev in f.update(now, self._dt, world, self.debug, goals, self.params, out=out,
                            kicks=kicks):
             if ev.startswith("free_kick:"):
                 self._free_kick_said(f)
@@ -2176,8 +2180,17 @@ class App:
         """Kick requests and aborts for this tick: {rid: kick value} for the link (the sim gets them directly).
         The request repeats every tick while the flow wants it (UDP can drop packets; the robot runs each id once).
         A kick the flow stops asking for while it runs gets an abort until it is over, KICK_ABORT_S at most."""
-        out = {}
-        for rid, w in self.kick_want.items():
+        out, want = {}, dict(self.kick_want)
+        f = self.flow
+        if f is not None and f.phase == "free_kick" and f.fk:
+            # the flow's own ask: a robot held by the link gate (a short Wi-Fi gap) skips _decide, and its running
+            # kick must not get an abort that arrives when the link is back
+            for rid in f.cfg:
+                if rid not in want:
+                    kind, arg = f.command(rid)
+                    if kind == "kick":
+                        want[rid] = arg
+        for rid, w in want.items():
             self._kick_live[rid] = w["id"]
             self._kick_abort.pop(rid, None)
             if self.sim is not None:
@@ -2185,7 +2198,7 @@ class App:
             else:
                 out[rid] = dict(w)
         for rid, kid in list(self._kick_live.items()):
-            if rid not in self.kick_want:
+            if rid not in want:
                 del self._kick_live[rid]
                 if not self._kick_over(rid, kid):
                     self._kick_abort[rid] = {"id": kid, "t": now}
