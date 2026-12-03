@@ -40,7 +40,8 @@ Read this first, then [AGENTS.md](../../AGENTS.md) (rules: git, docs, robot safe
   reconnect fix. List and evidence: [STATUS "NOT floor-tested"](STATUS.md#since-the-dec-2-floor-session-not-floor-tested).
 - **Robots (robot):** Tej staged the bridge start-crash fix (395ecea) on both Dec 2 afternoon and turned power save off
   by hand. Dec 3 changed robot files again (a dead bridge receiver exits; Ready turns power save off; status reports
-  both): **restage both robots** at power-on (owner's OK), then `sha_check` MATCH. The laptop app's checkout
+  both; `net.sh` gained the eduroam login, ca3eac7): **restage both robots** at power-on (owner's OK), then
+  `sha_check` MATCH; eduroam test after that (RUNBOOK U21). The laptop app's checkout
   (`~/workspace/cs123`, fc-v1) is current; the app picks it up on its next start. Dec 3 fixes, one at a time:
   RUNBOOK U14-U20.
 - **Off / sim only:** `shot_vx` 0, `gait_mode` auto (trot / gallop untested on the floor).
