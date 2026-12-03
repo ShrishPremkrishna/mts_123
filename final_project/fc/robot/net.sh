@@ -182,7 +182,8 @@ EOF
   local sec=""
   [ "$open" = 1 ] || sec=$(printf '\n[wifi-security]\nkey-mgmt=wpa-psk\npsk=%s\n' "$e_psk")
   # printf is a shell builtin: the password reaches sudo's stdin through a pipe, never an argv.
-  printf '[connection]\nid=%s\nuuid=%s\ntype=wifi\nautoconnect=true\nautoconnect-priority=%s\n\n[wifi]\nmode=infrastructure\nssid=%s\n%s\n[ipv4]\nmethod=auto\n\n[ipv6]\nmethod=auto\naddr-gen-mode=default\n' \
+  # powersave=2: Wi-Fi power save off on this profile (on, it dropped the 1.0 s link on Dec 2; os_items.sh wifi_ps).
+  printf '[connection]\nid=%s\nuuid=%s\ntype=wifi\nautoconnect=true\nautoconnect-priority=%s\n\n[wifi]\nmode=infrastructure\nssid=%s\npowersave=2\n%s\n[ipv4]\nmethod=auto\n\n[ipv6]\nmethod=auto\naddr-gen-mode=default\n' \
     "$s" "$uuid" "${prio:-0}" "$s" "$sec" |
     sudo -n sh -c 'umask 077 && cat > "$1.tmp" && chmod 600 "$1.tmp" && mv "$1.tmp" "$1"' fc-net-add "$path" ||
     fail "could not write $path"

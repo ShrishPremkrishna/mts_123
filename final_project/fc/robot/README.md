@@ -7,7 +7,7 @@ gamepad `/teleop_cmd_vel` wins) → `/cmd_vel` → walker. Contract: [../SPEC.md
 
 | File | What |
 | --- | --- |
-| `drive_bridge.py` | rclpy node. 50 Hz Twist while the newest packet is younger than its ttl (0.25 s default, 0.5 s cap), then one zero and silence. Accepts only HMAC-signed packets for its `--robot-id` (key `link.key`, 0600), rejects malformed/replayed packets (replay state survives restarts), clamps to \|vx\|≤0.5, \|vy\|≤0.3, \|wz\|≤2.0. Holds zero on a bad IMU or a missing/stalled mux (below). Signed ack (seq, `imu`, profile, `hold`, `imu_hold`, `mux_ok`, `estopped`, stats) to accepted packets only. vx ceiling = the stack's speed cap (`--max-vx`, at most 1.5). E-stop + fallen cutoff: [below](#e-stop-and-fallen-cutoff-spec-v11). |
+| `drive_bridge.py` | rclpy node. 50 Hz Twist while the newest packet is younger than its ttl (0.25 s default, 0.5 s cap), then one zero and silence. Accepts only HMAC-signed packets for its `--robot-id` (key `link.key`, 0600), rejects malformed/replayed packets (replay state survives restarts), clamps to \|vx\|≤0.5, \|vy\|≤0.3, \|wz\|≤2.0. Holds zero on a bad IMU or a missing/stalled mux (below). Signed ack (seq, `imu`, profile, `hold`, `imu_hold`, `mux_ok`, `estopped`, stats) to accepted packets only. vx ceiling = the stack's speed cap (`--max-vx`, at most 1.5). E-stop + fallen cutoff: [below](#e-stop-and-fallen-cutoff-spec-v11). If its UDP receiver thread dies it logs `[bridge] FATAL udp thread died: <error>` + traceback and exits 1 (one zero Twist on the way out; `status` then shows the bridge down with `bridge.last_error`), instead of staying up deaf (Dec 2, 8e47eaf). |
 | `rosq.py` | fcctl's rclpy queries (no ros2 daemon): `probe` (velocity topology + controllers + host DDS participant count), `controllers`, `switch` (BEST_EFFORT, or `strict` for the lie-down handover). `probe` waits until the graph settles (2-8 s) and names the reason when the mux is missing (process running but undiscovered vs no process). |
 | `fcctl.sh` | Runs on the Pi from `~/fc-v1/robot/`: `status` (incl. `phase`/`light`, `mux_alive`, `mux_ok`, `ros.mux`), `ready [profile] [--confirm] [--no-home]`, `down [--keep-stack]`, `start <profile> --confirm`, `stop`, `bridge start\|stop`, `cam start\|stop` (POV feed), `imu-test <seconds>`, `imu-level [check\|show]` (accel bias calibration, below), `i2c-recover`, plus `walk`/`rest` and `boot` (service only). |
 | `readiness.py` | Pure: the `status` phase (`off/starting/homed/standing/ready/fault`) and the controller check `ready` uses. |
@@ -102,6 +102,13 @@ in [RUNBOOK](../RUNBOOK.md#network). On the Pi, from `~/fc-v1/robot/`:
   Re-adding keeps the uuid and priority. Undo: `sudo nmcli connection delete "<ssid>"`.
 - `join`/`up` change networks, which drops ssh for seconds; the laptop runs them detached (`~/fc-v1/net-last.json`).
   NetworkManager does not leave a working network for a higher priority one; `up` does the switch.
+- **Wi-Fi power save off.** Dec 2 both robots had it on (stock brcmfmac): Pi → router 187 / 323 ms average with
+  ~1 s peaks, which dropped the 1.0 s link. Three layers: `provision.sh --apply-os` item `wifi_ps` writes
+  `/etc/NetworkManager/conf.d/zz-fc-wifi-powersave.conf` (`[connection]` `wifi.powersave = 2`: every profile that
+  does not set its own, so a new venue network too) and turns it off now with `iw`; `net.sh add` writes
+  `powersave=2` into its keyfiles; `fcctl.sh ready` turns it off (`sudo -n iw`, logged in `ready.log`, never fails
+  Ready) right before the bridge starts. `fcctl.sh status` reports `wifi_power_save`. Undo: the `wifi_ps` line of
+  `os_items.sh plan`.
 
 ## Operating
 
@@ -214,7 +221,10 @@ confirmed": it matched `"ok":true` against rosq's spaced JSON (`"ok": true`); ro
 `status` adds `phase`, `light`, `phase_detail`, `walker`, `walker_active`, `active_legs`, `boot`, and (SPEC v1.1)
 `speed_cap` (effective walker cap), `speed_cap_source` (`overlay`|`default`), `back_cap` / `back_cap_source` (walker
 `max_vx_backward`, default 0.3), `heading_hold`, `liedown` (lie-down
-controller loaded), `stack` (the run's `stack.json`), `estopped`, `estop` (latch file content):
+controller loaded), `stack` (the run's `stack.json`), `estopped`, `estop` (latch file content),
+`bridge` (`{"pid", "alive", "last_error"}`: a bridge that is not running and whose newest run in `bridge.log` ended
+with a `[bridge] FATAL` or `spin error` line names it there, else null) and `wifi_power_save` (`"on"`/`"off"`/
+`"unknown"` from `iw dev wlan0 get power_save`; `on` is a warning, never a fault: below):
 
 | phase | light | meaning |
 | --- | --- | --- |

@@ -154,7 +154,7 @@ def fake(tmp_path):
         if [ $# -eq 0 ]; then exec env HOME={home} bash; fi
         exec env HOME={home} bash -c "$*"
         """))
-    for tool in ("sudo", "systemctl", "tailscale", "bluetoothctl", "nmcli", "iwgetid", "hostnamectl"):
+    for tool in ("sudo", "systemctl", "tailscale", "bluetoothctl", "nmcli", "iwgetid", "hostnamectl", "iw"):
         _exe(bin_ / tool, "#!/bin/sh\nexit 1\n")
     if platform.system() == "Darwin":   # GNU spellings used by stage.sh / probe.sh
         _exe(bin_ / "stat", '#!/bin/sh\nif [ "$1" = -c ]; then shift 2; exec /usr/bin/stat -f %Lp "$@"; fi\n'
@@ -248,12 +248,30 @@ LIBREL = "pupperv3-monorepo/ros2_ws/install/control_board_hardware_interface/lib
 V4REL = "fc-v1/build/imu-filter-v5/install/control_board_hardware_interface/lib/libcontrol_board_hardware_interface.so"
 
 
+NM_DROPIN = "[connection]\nwifi.powersave = 2\n"
+
+
 @pytest.fixture
 def card(fake, tmp_path):
-    """The fake Pi as a fresh class card: stock config.txt, a stock driver .so, a per-chip imu_cal.json, and
-    a staged ~/fc-v1/robot/touch.sh."""
+    """The fake Pi as a fresh class card: stock config.txt, a stock driver .so, a per-chip imu_cal.json, a
+    staged ~/fc-v1/robot/touch.sh, Wi-Fi power save on (stock brcmfmac) and no NetworkManager drop-in."""
     cfg = tmp_path / "config.txt"
     cfg.write_text(FRESH_CFG)
+    nm_conf = tmp_path / "NetworkManager" / "conf.d" / "zz-fc-wifi-powersave.conf"
+    nm_conf.parent.mkdir(parents=True)
+    ps = tmp_path / "power_save"
+    ps.write_text("on\n")
+    iw = tmp_path / "iw"
+    _exe(iw, textwrap.dedent(f"""\
+        #!/bin/sh
+        echo "$*" >> {tmp_path}/iw.log
+        [ "$1 $2" = "dev wlan0" ] || exit 237        # no such device
+        case "$3 $4 ${{5:-}}" in
+          "get power_save ") echo "Power save: $(cat {ps})" ;;
+          "set power_save off") echo off > {ps} ;;
+          *) exit 1 ;;
+        esac
+        """))
     home = fake["home"]
     lib = home / LIBREL
     lib.parent.mkdir(parents=True)
@@ -264,8 +282,8 @@ def card(fake, tmp_path):
     tsh = home / "fc-v1" / "robot" / "touch.sh"
     tsh.parent.mkdir(parents=True)
     tsh.write_text("#!/bin/sh\n")
-    env = {**fake["env"], "HOME": str(home), "FC_BOOT_CONFIG": str(cfg)}
-    return {**fake, "cfg": cfg, "lib": lib, "cal": cal, "osenv": env}
+    env = {**fake["env"], "HOME": str(home), "FC_BOOT_CONFIG": str(cfg), "FC_NM_CONF": str(nm_conf), "FC_IW": str(iw)}
+    return {**fake, "cfg": cfg, "lib": lib, "cal": cal, "osenv": env, "nm_conf": nm_conf, "power_save": ps}
 
 
 def run_os(card, *args, **env):
@@ -283,6 +301,12 @@ def _snapshot(root):
             for p in root.rglob("*")}
 
 
+def _wifi_ps_off(card):
+    """mts after Dec 2 + this item: the drop-in written, power save off."""
+    card["nm_conf"].write_text(NM_DROPIN)
+    card["power_save"].write_text("off\n")
+
+
 def _fake_v4(card):
     v4 = card["home"] / V4REL
     v4.parent.mkdir(parents=True)
@@ -296,13 +320,15 @@ def test_os_check_fresh_card_is_read_only_and_names_every_item(card):
         r = run_os(card, mode)
         assert r.returncode == 1, r.stdout + r.stderr
         assert os_states(r.stdout) == {"hailo": "missing", "fan": "missing", "gui": "ok", "touch": "ok",
-                                       "imu_v4": "missing"}
-    assert "undo:" in r.stdout and r.stdout.count("undo:") == 3
+                                       "imu_v4": "missing", "wifi_ps": "missing"}
+    assert "wlan0 power save now: on" in r.stdout
+    assert "undo:" in r.stdout and r.stdout.count("undo:") == 4
     assert _snapshot(card["home"]) == before and card["cfg"].read_text() == cfg_before
 
 
 def test_os_check_mts_state_is_all_ok(card):
     card["cfg"].write_text(MTS_CFG)
+    _wifi_ps_off(card)
     v4 = _fake_v4(card)
     card["lib"].rename(str(card["lib"]) + ".stock-link")
     card["lib"].symlink_to(v4)
@@ -331,6 +357,8 @@ def test_os_apply_matches_mts_and_is_idempotent(card):
     assert card["lib"].is_symlink() and card["lib"].resolve() == v4.resolve()
     assert Path(str(card["lib"]) + ".stock-link").read_text() == "stock driver\n"
     assert card["cal"].read_text() == '{"accel_bias_chip": [3.05, -0.34, -0.09]}\n'   # per chip: never touched
+    assert "wifi.powersave = 2" in card["nm_conf"].read_text().splitlines()
+    assert card["power_save"].read_text() == "off\n"
     snap, cfg_after = _snapshot(card["home"]), card["cfg"].read_text()
     r2 = run_os(card, "apply", FC_OS_SUDO="")
     assert r2.returncode == 0 and "nothing to change" in r2.stdout, r2.stdout + r2.stderr
@@ -356,6 +384,7 @@ def test_os_touch_commented_overlays_are_uncommented(card):
 
 def test_os_touch_without_touch_sh_is_missing_and_config_untouched(card):
     card["cfg"].write_text(MTS_CFG)
+    _wifi_ps_off(card)
     v4 = _fake_v4(card)
     card["lib"].rename(str(card["lib"]) + ".stock-link")
     card["lib"].symlink_to(v4)
@@ -369,6 +398,7 @@ def test_os_touch_without_touch_sh_is_missing_and_config_untouched(card):
 
 def test_os_apply_driver_refusals_leave_the_stock_driver(card, fake, tmp_path):
     card["cfg"].write_text(MTS_CFG)              # only imu_v4 missing: needs no sudo
+    _wifi_ps_off(card)
     r = run_os(card, "apply")                    # no v4 build, no driver source on this fake card
     assert r.returncode == 1 and "no driver source" in r.stderr, r.stdout + r.stderr
     assert not card["lib"].is_symlink() and card["lib"].read_text() == "stock driver\n"
@@ -405,6 +435,7 @@ def test_provision_apply_os_end_to_end(card):
 
 def test_os_gui_linked_and_running_is_disabled(card, tmp_path):
     card["cfg"].write_text(MTS_CFG)
+    _wifi_ps_off(card)
     v4 = _fake_v4(card)
     card["lib"].unlink()
     card["lib"].symlink_to(v4)
@@ -428,3 +459,56 @@ def test_os_gui_linked_and_running_is_disabled(card, tmp_path):
     assert "disable --now pupper-gui" in calls.read_text()
     assert "REBOOT" not in r.stdout                  # a service change needs no reboot
     assert card["cfg"].read_text() == MTS_CFG and not list(card["cfg"].parent.glob("*.bak-*"))
+
+
+def _mts_but_wifi(card):
+    card["cfg"].write_text(MTS_CFG)
+    v4 = _fake_v4(card)
+    card["lib"].rename(str(card["lib"]) + ".stock-link")
+    card["lib"].symlink_to(v4)
+
+
+def test_os_wifi_power_save_off_by_hand_is_still_missing_then_apply_writes_the_dropin(card, tmp_path):
+    """Dec 2: power save turned off by hand (iw + one nmcli profile): not durable, so still missing."""
+    _mts_but_wifi(card)
+    card["power_save"].write_text("off\n")
+    r = run_os(card, "plan")
+    assert r.returncode == 1 and os_states(r.stdout) == {**{i: "ok" for i in ("hailo", "fan", "gui", "touch", "imu_v4")},
+                                                         "wifi_ps": "missing"}, r.stdout
+    assert "wlan0 power save now: off" in r.stdout and "wifi.powersave = 2" in r.stdout
+    assert not card["nm_conf"].exists()
+    r = run_os(card, "apply", FC_OS_SUDO="")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "wifi.powersave = 2" in card["nm_conf"].read_text().splitlines()
+    assert "set power_save" not in (tmp_path / "iw.log").read_text()     # already off: iw only read
+    assert "REBOOT" not in r.stdout and card["cfg"].read_text() == MTS_CFG
+    r = run_os(card, "check")
+    assert r.returncode == 0 and set(os_states(r.stdout).values()) == {"ok"}, r.stdout
+
+
+def test_os_wifi_dropin_present_but_power_save_on_is_turned_off(card, tmp_path):
+    """A profile that sets power save on itself beats the drop-in: the live state counts too."""
+    _mts_but_wifi(card)
+    card["nm_conf"].write_text(NM_DROPIN)
+    r = run_os(card, "check")
+    assert r.returncode == 1 and os_states(r.stdout)["wifi_ps"] == "missing" and "power save now: on" in r.stdout
+    r = run_os(card, "apply", FC_OS_SUDO="")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "dev wlan0 set power_save off" in (tmp_path / "iw.log").read_text()
+    assert card["nm_conf"].read_text() == NM_DROPIN                      # left as it was
+
+
+def test_os_wifi_without_iw_or_wlan0_is_unknown_not_a_crash(card):
+    _mts_but_wifi(card)
+    card["nm_conf"].write_text(NM_DROPIN)
+    for env in ({"FC_IW": "/nonexistent/iw"}, {"FC_WIFI_IFACE": "wlan9"}):
+        r = run_os(card, "check", **env)
+        assert r.returncode == 0 and os_states(r.stdout)["wifi_ps"] == "ok", r.stdout + r.stderr
+        assert "power save now: unknown" in r.stdout
+
+
+def test_os_wifi_apply_refuses_without_sudo(card):
+    _mts_but_wifi(card)
+    r = run_os(card, "apply")                                           # fake sudo exits 1
+    assert r.returncode == 1 and "passwordless sudo" in r.stderr
+    assert not card["nm_conf"].exists() and card["power_save"].read_text() == "on\n"

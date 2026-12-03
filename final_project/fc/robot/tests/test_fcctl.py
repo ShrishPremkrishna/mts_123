@@ -1047,3 +1047,62 @@ def test_estop_reports_legs_not_confirmed(fc):
     assert fc.lines("ready", "fake", "--confirm", "--stand-now", extra_env={"FAKE_OLD_BRIDGE": "1"})[0] == 0
     r = fc("estop", extra_env={"FAKE_DEACT": "ignore"})
     assert r["ok"] is False and r["legs"].startswith("NOT confirmed off") and (fc.root / "run" / "estop.json").exists(), r
+
+
+def _fake_iw(fc, state):
+    """iw for wlan0 with power save STATE (on|off); 'set power_save off' works; any other interface fails."""
+    ps = fc.root.parent / "power_save"
+    ps.write_text(state + "\n")
+    iw = fc.root.parent / "iw"
+    iw.write_text(f"""#!/bin/sh
+echo "$*" >> {fc.root.parent}/iw.log
+[ "$1 $2" = "dev wlan0" ] || exit 237
+case "$3 $4 ${{5:-}}" in
+  "get power_save ") echo "Power save: $(cat {ps})" ;;
+  "set power_save off") echo off > {ps} ;;
+  *) exit 1 ;;
+esac
+""")
+    iw.chmod(0o755)
+    return {"FC_IW": str(iw), "FC_SUDO": "env"}       # env: the passwordless sudo stand-in
+
+
+def test_status_reports_wifi_power_save_and_never_fails_on_it(fc):
+    e = _fake_iw(fc, "on")
+    assert fc("status", extra_env=e)["wifi_power_save"] == "on"
+    (fc.root.parent / "power_save").write_text("off\n")
+    assert fc("status", extra_env=e)["wifi_power_save"] == "off"
+    for bad in ({"FC_IW": "/nonexistent/iw"}, {**e, "FC_WIFI_IFACE": "wlan9"}):
+        st = fc("status", extra_env=bad)
+        assert st["ok"] is True and st["wifi_power_save"] == "unknown", st
+    assert "set" not in (fc.root.parent / "iw.log").read_text()        # status only reads
+
+
+def test_ready_turns_wifi_power_save_off_and_never_fails_on_it(fc):
+    e = _fake_iw(fc, "on")
+    rc, out = fc.lines("ready", "fake", "--confirm", "--stand-now", extra_env={**e, "FC_SUDO": "false"})
+    assert rc == 0 and out[-1]["phase"] == "ready", out                 # sudo refused: a warning, not a failure
+    assert (fc.root.parent / "power_save").read_text() == "on\n"
+    assert "could not be turned off" in (fc.root / "logs" / "ready.log").read_text()
+    assert fc.lines("down")[0] == 0
+    rc, out = fc.lines("ready", "fake", "--confirm", "--stand-now", extra_env=e)
+    assert rc == 0 and out[-1]["phase"] == "ready", out
+    assert (fc.root.parent / "power_save").read_text() == "off\n"
+    assert "wifi power save was ON (wlan0): turned off" in (fc.root / "logs" / "ready.log").read_text()
+    assert fc("status", extra_env=e)["wifi_power_save"] == "off"
+
+
+def test_status_names_why_the_bridge_is_gone(fc):
+    logs = fc.root / "logs"
+    logs.mkdir(parents=True, exist_ok=True)
+    (logs / "bridge.log").write_text(
+        "[bridge] udp 0.0.0.0:9870 -> /llm_cmd_vel @ 50 Hz\n[bridge] exit {}\n"          # an earlier, clean run
+        "[bridge] udp 0.0.0.0:9870 -> /llm_cmd_vel @ 50 Hz\n"
+        "[bridge] FATAL udp thread died: NameError('legs_off_now')\nTraceback (most recent call last):\n"
+        "[bridge] FATAL udp receiver gone; exiting (the mux timeout zeroes the walker)\n[bridge] exit {}\n")
+    st = fc("status")
+    assert st["bridge"] == {"pid": None, "alive": False,
+                            "last_error": "[bridge] FATAL udp thread died: NameError('legs_off_now')"}, st
+    with open(logs / "bridge.log", "a") as f:                                            # restarted, then stopped
+        f.write("[bridge] udp 0.0.0.0:9870 -> /llm_cmd_vel @ 50 Hz\n[bridge] exit {}\n")
+    assert fc("status")["bridge"]["last_error"] is None

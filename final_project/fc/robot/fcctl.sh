@@ -95,6 +95,28 @@ _now() {  # fractional seconds (1/100 s), monotonic: only ever differenced
   else date +%s.%N; fi
 }
 
+# ---------------------------------------------------------------- Wi-Fi power save
+# Dec 2: power save was on on both robots (Pi -> router 187 / 323 ms average, ~1 s peaks) and dropped the 1.0 s link.
+# status reports it, ready turns it off; provision --apply-os (os_items.sh wifi_ps) makes it permanent. iw lives in
+# /usr/sbin, outside a login user's PATH; reading needs no root.
+FC_IW=${FC_IW:-$(command -v iw 2> /dev/null || echo /usr/sbin/iw)}
+FC_WIFI_IFACE=${FC_WIFI_IFACE:-wlan0}
+fc_wifi_ps() {  # on|off|unknown (no iw, no such interface, unexpected output)
+  local out
+  out=$(timeout 3 "$FC_IW" dev "$FC_WIFI_IFACE" get power_save 2> /dev/null) || { echo unknown; return 0; }
+  case "$out" in *"Power save: on"*) echo on ;; *"Power save: off"*) echo off ;; *) echo unknown ;; esac
+}
+# fc_wifi_ps_off : turn power save off if it is on (sudo -n, as touch.sh). Never fails: logs what it found and did.
+fc_wifi_ps_off() {
+  [ "$(fc_wifi_ps)" = on ] || return 0
+  if timeout 3 ${FC_SUDO:-sudo -n} "$FC_IW" dev "$FC_WIFI_IFACE" set power_save off 2> /dev/null && [ "$(fc_wifi_ps)" = off ]; then
+    fc_log "wifi power save was ON ($FC_WIFI_IFACE): turned off (until a reboot or reconnect; provision --apply-os keeps it off)"
+  else
+    fc_log "WARNING: wifi power save is ON ($FC_WIFI_IFACE) and could not be turned off (sudo -n?): expect link drops"
+  fi
+  return 0
+}
+
 # ---------------------------------------------------------------- process helpers
 _starttime() { awk '{print $22}' "/proc/$1/stat" 2>/dev/null; }
 
@@ -438,7 +460,7 @@ cmd_status() {
   local stale=false; active_stale && stale=true
   local heat; wait "$heat_pid" 2>/dev/null; heat=$(cat "$heat_out" 2>/dev/null); rm -f "$heat_out"
   [[ "$heat" == \{*\} ]] || heat='null'
-  FC_HEAT=$heat FC_CAM_PID=$cpid python3 - "$prof" "$run" "$alive" "$stack" "$foreign" "$bpid" "${temp:-}" "${thr:-}" "$q" "$batt" \
+  FC_HEAT=$heat FC_CAM_PID=$cpid FC_WIFI_PS=$(fc_wifi_ps) FC_BRIDGE_LOG=$FC_LOGS/bridge.log python3 - "$prof" "$run" "$alive" "$stack" "$foreign" "$bpid" "${temp:-}" "${thr:-}" "$q" "$batt" \
     "$(cat /proc/loadavg)" "$(fc_pid starter || true)" "${PROFILE_HEADING_HOLD:-}" \
     "${PROFILE_WALKER:-}" "${PROFILE_LEG_CONTROLLERS:-}" "$stale" "$HERE" "$FC_RUN/boot.json" "$FC_RUN/estop.json" <<'PY'
 import json, os, sys, time
@@ -465,6 +487,26 @@ if os.path.exists(latch_file):  # the bridge's e-stop latch (fail closed: unread
     except (OSError, ValueError):
         estop = {"reason": "unreadable_latch_file"}
 ready = bool(run) and os.path.exists(os.path.join(run, "READY"))
+
+
+def bridge_error(path):
+    """The first FATAL / spin error line of the newest bridge run in its log, or None (status: why it is gone)."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - 65536))
+            lines = f.read().decode(errors="replace").splitlines()
+    except OSError:
+        return None
+    err = None
+    for ln in lines:
+        if ln.startswith("[bridge] udp "):          # a newer start
+            err = None
+        elif err is None and ln.startswith(("[bridge] FATAL", "[bridge] spin error")):
+            err = ln[:300]
+    return err
+
+
 imu_cal = None
 try:  # accel bias calibration (imu/imu_level.py): stored file vs what the running driver logged at start
     sys.path.insert(0, os.path.join(here, "imu"))
@@ -531,7 +573,10 @@ print(json.dumps({
     "mux_alive": mux.get("alive"), "mux_ok": mux.get("ok"),   # null = not probed (no live profile)
     "dds": (ros or {}).get("dds"), "discovery": (ros or {}).get("discovery"),
     "ros": ros,
-    "bridge": {"pid": int(bpid) if bpid else None, "alive": bool(bpid)},
+    # last_error: a bridge that is not running ended with this FATAL / spin error line (bridge.log), else null
+    "bridge": {"pid": int(bpid) if bpid else None, "alive": bool(bpid),
+               "last_error": None if bpid else bridge_error(os.environ["FC_BRIDGE_LOG"])},
+    "wifi_power_save": os.environ.get("FC_WIFI_PS") or "unknown",   # on|off|unknown (iw); on drops the link
     "cam": {"pid": int(os.environ["FC_CAM_PID"]) if os.environ.get("FC_CAM_PID") else None,   # cam start (POV feed)
             "alive": bool(os.environ.get("FC_CAM_PID"))},
     "temp_c": float(temp) if temp else None, "throttled": thr or None,
@@ -1099,6 +1144,7 @@ print("|".join(f(k) for k in ("speed_cap_effective","back_cap_effective","headin
   if [ "$bridge" = 0 ]; then emit standing true "standing; bridge not started (--no-bridge)" ',"done":true'; exit 0; fi
 
   # 3. bridge
+  fc_wifi_ps_off 2>> "$FC_LOGS/ready.log"
   _ready_estop_check            # right before the bridge start
   if fc_bridge_parked; then   # left parked (zero only) by an interrupted down/stop: replace it
     bash "$HERE/fcctl.sh" bridge stop > /dev/null 2>> "$FC_LOGS/ready.log" 8>&- || ready_fail bridge "parked bridge did not stop; see ~/fc-v1/logs/bridge.log" 1

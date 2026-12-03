@@ -15,7 +15,8 @@
 #                  copied ~/fc-v1/run state. Done once (marker /var/lib/fc-provision/identity). Reboot after.
 #   --apply-os     ALSO, after staging, apply the Pi OS/driver changes mts has and a fresh card lacks
 #                  (provision/os_items.sh: Hailo off, fan curve, pupper-gui off, GT911 touch overlays ON (touch.sh turns touch off while a stack runs),
-#                  v5 IMU driver built from this card's source + linked). Prints each missing item, what it
+#                  v5 IMU driver built from this card's source + linked, Wi-Fi power save off for every
+#                  NetworkManager profile + now). Prints each missing item, what it
 #                  will change and its undo, then asks you to type the Pi's hostname. Boot changes need a
 #                  reboot (printed). Never copies imu_cal.json: run `fcctl.sh imu-level` on each robot.
 #   --yes          do not ask before --fix-clone-identity or --apply-os.
@@ -166,7 +167,7 @@ if [ $apply_os -eq 1 ]; then
   echo "== Pi OS items on $host: plan (read-only)"
   if os_items plan; then echo "(nothing to apply)"
   else
-    grep -q '^sudo_nopass=yes' "$tmp/probe.txt" || echo "(note: no passwordless sudo on $host: hailo/fan/gui/touch will be refused)"
+    grep -q '^sudo_nopass=yes' "$tmp/probe.txt" || echo "(note: no passwordless sudo on $host: hailo/fan/gui/touch/wifi_ps will be refused)"
     if [ $yes -eq 0 ]; then
       pi_host=$(grep '^hostname=' "$tmp/probe.txt" | cut -d= -f2)
       echo "About to change the items above on $host (hostname '$pi_host'). Type that hostname to continue:"

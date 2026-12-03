@@ -15,8 +15,11 @@
 #           replacing the overlays-off change of 2026-11-25). apply uncomments `#fc-off(<date> i2c touch) ` lines.
 #   imu_v4  the stock driver .so links to our current driver build, v5 (filter + stall guard + accel bias from
 #           imu_cal.json + SHTP continuation fix). The item keeps its v4 name; a v4 build reads missing.
+#   wifi_ps a NetworkManager drop-in sets wifi.powersave = 2 (off) for every Wi-Fi profile that does not set its
+#           own (re-flashed card, new venue network), and power save is not on now. Dec 2: on on both robots,
+#           Pi -> router 187 / 323 ms average with ~1 s peaks, the 1.0 s link dropped. apply also turns it off now.
 # Never touched: ~/fc-v1/run (imu_cal.json is the accel bias of THIS chip; run `fcctl.sh imu-level` here).
-# apply: config.txt items need passwordless sudo and a reboot; imu_v4 needs the stack stopped, builds
+# apply: config.txt items need passwordless sudo and a reboot (wifi_ps: sudo, no reboot); imu_v4 needs the stack stopped, builds
 # ~/fc-v1/build/imu-filter-v5 from this card's own driver source + the staged patch (a few minutes) and
 # refuses if the patch does not apply. Idempotent: items already ok are not touched.
 # Exit: 0 all ok, 1 something missing (check/plan) or not done (apply), 2 usage.
@@ -44,16 +47,26 @@ TOUCH_RE='^[[:space:]]*dtoverlay=waveshare-4dpic'
 TOUCH_OFF_RE='^#fc-off([^)]*i2c touch) '
 TOUCH_SH=$HOME/fc-v1/robot/touch.sh
 STACK_RE='[r]os2_control_node|[d]rive_bridge|[p]ersistent_session.py'
+# zz-: NetworkManager reads conf.d files by name, later ones win (Ubuntu-style default-wifi-powersave-on.conf = 3)
+NM_CONF=${FC_NM_CONF:-/etc/NetworkManager/conf.d/zz-fc-wifi-powersave.conf}
+NM_PS_RE='^[[:space:]]*wifi\.powersave[[:space:]]*=[[:space:]]*2[[:space:]]*$'
+IW=${FC_IW:-$(command -v iw 2>/dev/null || echo /usr/sbin/iw)}   # /usr/sbin: not in a login user's PATH
+WIFI=${FC_WIFI_IFACE:-wlan0}
 
 UNDO_hailo="sudo sed -i '/^$BLOCK_START/,/^$BLOCK_END\$/{/^dtparam=pciex1=off\$/d}' $CFG && sudo reboot"
 UNDO_fan="sudo sed -i '/^$BLOCK_START/,/^$BLOCK_END\$/{/^dtparam=fan_temp[0-3]=/d}' $CFG && sudo reboot"
 UNDO_gui="sudo systemctl link $MONO/pupper-rs/pupper-gui.service && sudo systemctl enable --now pupper-gui"
 UNDO_touch="sudo sed -i 's/^[[:space:]]*dtoverlay=waveshare-4dpic/#fc-off($(date +%F) i2c touch) dtoverlay=waveshare-4dpic/' $CFG && sudo reboot"
+UNDO_wifi_ps="sudo rm $NM_CONF && sudo nmcli general reload conf && sudo iw dev $WIFI set power_save on"
 UNDO_imu_v4="$HOME/fc-v1/robot/fcctl.sh stop; cd $LIBDIR && rm libcontrol_board_hardware_interface.so && mv libcontrol_board_hardware_interface.so.stock-link libcontrol_board_hardware_interface.so"
 
 has_line() { [ -r "$CFG" ] && grep -qxF -- "$1" "$CFG"; }
 sha12() { sha256sum "$1" 2>/dev/null | cut -c1-12; }
 gui_state() { systemctl is-enabled pupper-gui 2>/dev/null | head -1; }
+wifi_ps_now() {  # on|off|unknown (no iw / no such interface); reading needs no root
+  case "$("$IW" dev "$WIFI" get power_save 2>/dev/null)" in
+    *"Power save: on"*) echo on ;; *"Power save: off"*) echo off ;; *) echo unknown ;; esac
+}
 
 # ---- predicates: each sets $detail and returns 0 when the item is ok ----
 st_hailo() {
@@ -91,8 +104,15 @@ st_imu_v4() {
   detail="driver -> $(readlink -f "$LIB" | sed "s|^$HOME/|~/|") (sha256 $(sha12 "$LIB")); v4 build: $(v4_built && echo present || echo none)"
   return 1
 }
+st_wifi_ps() {
+  local now; now=$(wifi_ps_now)
+  if ! grep -qE "$NM_PS_RE" "$NM_CONF" 2>/dev/null; then
+    detail="no $NM_CONF (wifi.powersave = 2); $WIFI power save now: $now"; return 1; fi
+  detail="$NM_CONF: wifi.powersave = 2; $WIFI power save now: $now"
+  [ "$now" != on ]
+}
 
-ITEMS=(hailo fan gui touch imu_v4)
+ITEMS=(hailo fan gui touch imu_v4 wifi_ps)
 scan() {   # STATE_<item>, DETAIL_<item>, missing=(...) (plain variables: bash 3.2 has no assoc arrays)
   local i; missing=()
   for i in "${ITEMS[@]}"; do
@@ -119,6 +139,7 @@ what() {   # what apply would do for one item
     imu_v4)
       if v4_built; then echo "relink $LIB -> existing $V4 (stack stopped; old target kept as .so.stock-link)"
       else echo "build $B from $SRC + ~/fc-v1/robot/imu/stock-imu-filter.patch (colcon, a few min), run its tests, then relink $LIB (stack stopped; old target kept as .so.stock-link)"; fi ;;
+    wifi_ps) echo "write $NM_CONF ([connection] wifi.powersave = 2; the next connection activation applies it) and turn $WIFI power save off now with iw (no reboot)" ;;
   esac
 }
 
@@ -141,9 +162,9 @@ scan
 need() { local i; for i in "${missing[@]}"; do [ "$i" = "$1" ] && return 0; done; return 1; }
 fail=0 reboot=0
 touch_cfg=0; need touch && [ "$(touch_on)" -eq 0 ] && touch_cfg=1   # touch.sh alone missing: no config edit
-cfg_items=$touch_cfg; for i in hailo fan gui; do need $i && cfg_items=1; done
+cfg_items=$touch_cfg; for i in hailo fan gui wifi_ps; do need $i && cfg_items=1; done
 if [ $cfg_items -eq 1 ] && ! $SUDO true 2>/dev/null; then
-  echo "  REFUSED hailo/fan/gui/touch: need passwordless sudo on $(hostname)" >&2; exit 1; fi
+  echo "  REFUSED hailo/fan/gui/touch/wifi_ps: need passwordless sudo on $(hostname)" >&2; exit 1; fi
 
 if need hailo || need fan || [ $touch_cfg -eq 1 ]; then
   bak="$CFG.bak-pre-fc-os-$(date +%Y%m%d)"
@@ -172,6 +193,17 @@ need touch && [ ! -f "$TOUCH_SH" ] && echo "  touch: no $TOUCH_SH; stage fc/robo
 if need gui; then
   echo "  pupper-gui was $(gui_state); unit file $(systemctl show -p FragmentPath --value pupper-gui 2>/dev/null)"
   $SUDO systemctl disable --now pupper-gui || fail=1
+fi
+if need wifi_ps; then
+  if ! grep -qE "$NM_PS_RE" "$NM_CONF" 2>/dev/null; then
+    if printf '# Pupper FC (%s, provision.sh --apply-os): Wi-Fi power save off on every profile without its own setting\n[connection]\nwifi.powersave = 2\n' \
+         "$(date +%F)" | $SUDO tee "$NM_CONF" >/dev/null; then
+      $SUDO nmcli general reload conf >/dev/null 2>&1 || true   # else read at the next NetworkManager start
+    else echo "  wifi_ps: could not write $NM_CONF" >&2; fail=1; fi
+  fi
+  if [ "$(wifi_ps_now)" = on ]; then
+    $SUDO "$IW" dev "$WIFI" set power_save off || { echo "  wifi_ps: iw could not turn power save off" >&2; fail=1; }
+  fi
 fi
 
 if need imu_v4; then (

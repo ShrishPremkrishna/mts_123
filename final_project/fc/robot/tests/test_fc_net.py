@@ -163,6 +163,7 @@ def test_add_keeps_the_password_out_of_argv_and_output(tmp_path):
     path = nm_dir / "fc-CODA_Guest.nmconnection"
     assert r["file"] == str(path) and stat.S_IMODE(path.stat().st_mode) == 0o600
     assert "psk=Zq7\\skd\\\\wX9" in path.read_text()        # GKeyFile escapes
+    assert "[wifi]\nmode=infrastructure\nssid=CODA Guest\npowersave=2\n" in path.read_text()   # power save off
     assert state_of(state)["CODA Guest"]["prio"] == 100
     for secret in ("Zq7", "wX9"):
         assert secret not in argv.read_text() and secret not in out
