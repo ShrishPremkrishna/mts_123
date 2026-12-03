@@ -235,13 +235,24 @@ const ROLE = { attack: "ATTACK", defend: "GOALIE", goto: "TO SPOT" };
 const TYPICAL_S = { ready: 30, getup: 20, down: 10, status: 5, battery: 5, stop: 5 };   // progress bar scale per op
 const HIDE_MORE = new Set(["battery", "fell"]);   // battery: the battery itself is the button; fell: It fell
 const prefetched = {};                            // rid -> when this page last ran a status ahead of a press
-// The link fact: on with its round trip (p95), or why not (lstat = /state link[rid], null without a link)
-function linkFact(s, rid) {
+// The link fact: on with its round trip (p95), or why not (lstat = /state link[rid], null without a link). Off and
+// probing: the link is trying every address it knows for the robot (link.py). On over Tailscale: relayed, slower.
+export function linkFact(s, rid) {
   if (!s.link) return s.source === "sim" ? { text: "Link: sim", level: null } : { text: "Link off (no link in this app)", level: "warn" };
   const L = s.link[rid];
-  if (!L || !L.connected) return { text: "Link OFF", level: "bad" };
-  const ms = L.rtt_p95_ms;
-  return { text: ms != null ? `Link ${Math.round(ms)} ms` : "Link on", level: ms > 250 ? "bad" : ms > 120 ? "warn" : null };
+  if (!L || !L.connected) return { text: L && L.probing ? "Link OFF: trying every address" : "Link OFF", level: "bad" };
+  const ms = L.rtt_p95_ms, ts = L.tailscale ? " via Tailscale" : "";
+  return { text: (ms != null ? `Link ${Math.round(ms)} ms` : "Link on") + ts,
+           level: ms > 250 ? "bad" : ms > 120 || ts ? "warn" : null };
+}
+// What the robot's own last status says that the operator should know (fcctl status: robot/README): Wi-Fi power save
+// on drops the link (Ready turns it off); a bridge that is not running says the error it ended with.
+export function piFacts(st) {
+  const out = [];
+  if (st && st.wifi_power_save === "on") out.push({ text: "Wi-Fi power save ON: link drops (Ready turns it off)", level: "warn" });
+  const b = st && st.bridge;
+  if (b && b.alive === false && b.last_error) out.push({ text: `Bridge stopped: ${b.last_error}`, level: "bad" });
+  return out;
 }
 // What to do with a robot that is down, step by step (play.GETUP_ASK: belly or feet, never its side; no homing)
 const getUpSteps = (n, sim, paused) => [sim ? `Stand ${n} up on the field` : "Set it on its belly or feet (not its side)",
@@ -302,6 +313,7 @@ export function robotCard(s, r, ops) {
       tilt != null ? h("span", { class: "fact", "data-level": tilt > 35 ? "bad" : tilt > 20 ? "warn" : null }, `Tilt ${Math.round(tilt)}°`) : null,
       s.source === "camera" ? h("span", { class: "fact", "data-level": seen ? null : "warn" }, seen ? "Camera sees it" : "Camera: NOT SEEN") : null,
       f && !pr.playing ? h("span", { class: "fact" }, "Not playing") : null),
+    ...(real ? piFacts((s.robot_status || {})[r.id]) : []).map((x) => h("div", { class: "why", "data-level": x.level }, x.text)),
     h("div", { class: "say display", "data-level": LEVEL[state] === "bad" ? "bad" : null }, say),
     fellPrimary ? h("ol", { class: "howto" }, getUpSteps(n, sim, !!f && f.phase === "paused").map((t) => h("li", null, t))) : null,
     prog != null ? h("div", { class: "meter", title: `${su.label} ${elapsed} s` }, h("i", { style: { width: prog + "%" } })) : null,

@@ -346,4 +346,16 @@ assert.ok(cc.find("field-save"));
 assert.equal(cc.find("fit").getAttribute("data-tone"), "go", "a saved size the camera does not use yet: Fit field is the next step");
 assert.match(cc.textContent, /Tags say 3\.21 × 2\.84 m \(1\.2 % off\)/);
 assert.equal(cameraCard({ ...cs, fit_size: [3.25, 2.87] }, gops).find("fit").getAttribute("data-tone"), null);
+// ---- Dec 3: the link names its search and Tailscale; the robot's own status names power save and a dead bridge ----
+const { linkFact, piFacts } = await import(pathToFileURL(KIT + "robots.js").href);
+const ls = (L) => ({ source: "camera", link: { blue: L } });
+assert.deepEqual(linkFact(ls({ connected: false, probing: true }), "blue"), { text: "Link OFF: trying every address", level: "bad" });
+assert.deepEqual(linkFact(ls({ connected: false }), "blue"), { text: "Link OFF", level: "bad" });
+assert.deepEqual(linkFact(ls({ connected: true, rtt_p95_ms: 20 }), "blue"), { text: "Link 20 ms", level: null });
+assert.deepEqual(linkFact(ls({ connected: true, rtt_p95_ms: 20, tailscale: true }), "blue"), { text: "Link 20 ms via Tailscale", level: "warn" });
+assert.deepEqual(piFacts(undefined), []);
+assert.deepEqual(piFacts({ wifi_power_save: "off", bridge: { alive: true, last_error: null } }), []);
+assert.deepEqual(piFacts({ wifi_power_save: "unknown" }), []);
+assert.deepEqual(piFacts({ wifi_power_save: "on", bridge: { alive: false, last_error: "[bridge] FATAL udp thread died: NameError(x)" } }).map((x) => x.level), ["warn", "bad"]);
+assert.match(piFacts({ bridge: { alive: false, last_error: "[bridge] FATAL udp thread died: NameError(x)" } })[0].text, /^Bridge stopped: \[bridge\] FATAL/);
 console.log("ok");
