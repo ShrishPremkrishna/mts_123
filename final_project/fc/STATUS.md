@@ -39,8 +39,8 @@ evening run in California is named after the next day). Run folders stay on the 
 ## Since the Dec 2 floor session: NOT floor-tested
 
 How to check each on the floor and where to look when one fails: [RUNBOOK "Untested on the floor"](RUNBOOK.md#untested-on-the-floor-built-dec-2-night-check-on-first-use).
-All of it is on fc-v1. The robot side changed on Dec 3 (bridge exit, power save, eduroam login in `net.sh`, the bridge's state save on its own thread, Get up / Ready staying latched without a controller answer): **restage both robots** and check
-`sha_check` MATCH before the floor. The app picks up the rest on its next start.
+All of it is on fc-v1. The robot side changed on Dec 3 (bridge exit, power save, eduroam login in `net.sh`, the bridge's state save on its own thread, Get up / Ready staying latched without a controller answer): **both robots restaged Dec 3 ~14:45 at `ca99460`**
+(`sha_check` MATCH on both, 50 files; the new bridge and `fcctl.sh` compile on each Pi; no Ready run yet). The app picks up the rest on its next start.
 
 | Change | Verified by |
 |---|---|
