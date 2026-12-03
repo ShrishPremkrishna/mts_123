@@ -38,7 +38,8 @@ Read this first, then [AGENTS.md](../../AGENTS.md) (rules: git, docs, robot safe
   no longer fed by guard trims, own-end and corner rules, dead mechanisms deleted); Ready's stand retries; E-STOP over
   ssh when no bridge runs; the Pi times out before the laptop; `fc/run.sh camera` finds the robots itself; camera
   reconnect fix. List and evidence: [STATUS "NOT floor-tested"](STATUS.md#since-the-dec-2-floor-session-not-floor-tested).
-- **Robots (robot):** both staged at the Dec 2 robot code, `sha_check` MATCH (48 files). The laptop app's checkout
+- **Robots (robot):** Tej staged the bridge start-crash fix (395ecea) on both Dec 2 afternoon and turned the robots'
+  Wi-Fi power save off (not in the repo yet); re-check `sha_check` against fc-v1 at power-on. The laptop app's checkout
   (`~/workspace/cs123`, fc-v1) is current; the app picks it up on its next start.
 - **Off / sim only:** `shot_vx` 0, `gait_mode` auto (trot / gallop untested on the floor).
 - **UI (device-free + sim, Dec 2 night):** one screen at `/`: STOP ALL / E-STOP ALL, the field, Start / Pause-Resume /
