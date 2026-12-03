@@ -4,7 +4,8 @@
 // DOWN, ERROR. The card shows the state in one word, the battery (always, with its age), link, tilt and camera, ONE
 // instruction line (say), ONE big primary button (Check / Home / Ready / Get up / Re-arm / Stack off, or none) and
 // every other action as a visible button (no More menu, owner Dec 2): It fell (READY), Lie down, Stack off..., E-stop.
-// A fall (the robot's own cutoff, or It fell) turns the card into the Get-up steps.
+// A fall (the robot's own cutoff, or It fell) or the operator's E-STOP turns the card into the Get-up steps (headline
+// BLUE FELL / BLUE STOPPED, from the server's say).
 // Every button has a data-k naming its action: kit.morph never hands a button's node to another action.
 // setupAllBar(): Home all (robots in OFF) / Ready all (robots in HOMED). getUpOp(): Get up the robot that is down.
 // battery(): the Battery line. cameraCard() / goalsRow(): the Camera card (Fit field, field size, goals, ball).
@@ -71,7 +72,7 @@ async function runAction(ops, rid, p, seenT, quiet) {
 // only if the fresh state is still the one asked about (re-read from the CURRENT card after the waits) and no latch
 // landed since Yes. Get up needs no status (it never homes; fcctl refuses a dead stack and a robot on its side). Every
 // early return says why in a toast: no silent lost clicks. k: press that card action (primary or More) instead of the
-// primary (G: Get up, also where the primary is the operator E-STOP's Stack off).
+// primary (G: Get up, also where it sits under More).
 const action = (pr, k) => { const su = (pr && pr.setup) || {}; return k ? [su.primary, ...(su.more || [])].find((a) => a && a.k === k) || null : su.primary; };
 export async function setupPress(ops, r, k) {
   if (busy.has(r.id)) { ops.toast(`${NAME(r.id)}: still checking the last press, wait`, "bad"); return; }
@@ -167,7 +168,7 @@ export function setupAllBar(s, ops) {
 // healthy one), and that question's focus starts on Cancel.
 const stateOf = (s, rid) => ((s.play.robots[rid] || {}).setup || {}).state;
 const downOf = (s) => s && s.active.find((rid) => stateOf(s, rid) === "DOWN" || (s.source === "sim" && s.estop[rid]));
-// what G does for a DOWN robot: its Get up (primary after a fall, under More after the operator's E-STOP) or Re-arm (IMU)
+// what G does for a DOWN robot: its Get up (primary after a fall or the operator's E-STOP) or Re-arm (IMU)
 const upAction = (s, rid) => { const pr = s.play.robots[rid] || {}; return action(pr, "getup") || action(pr, "rearm"); };
 export function getUpOp(ops) {
   return { name: "robot.getup_next", label: "Get up", key: "G",
@@ -291,7 +292,7 @@ export function robotCard(s, r, ops) {
 
   // the one line: what to do now (or, playing, what it is doing)
   const playing = f && pr.playing && (state === "READY" || state === "SIM");
-  const say = elapsed != null ? `${su.say || su.label}` : fellPrimary ? `${n} FELL: GET IT UP` : playing ? `${ROLE[pr.role] || "PLAYING"} · ${cap(pr.action || "")}`
+  const say = elapsed != null ? `${su.say || su.label}` : fellPrimary ? `${real && su.say ? su.say.split(":")[0] : `${n} FELL`}: GET IT UP` : playing ? `${ROLE[pr.role] || "PLAYING"} · ${cap(pr.action || "")}`
     : real ? su.say || cap(hl.text) : latched ? `${n} IS DOWN (SIM)` : `${n}: SIMULATED`;
   const bread = real && (s.avail["robot.battery"] || {}).enabled;
   return h("div", { class: "card rcard", "data-team": r.team, "data-state": state, "data-level": LEVEL[state] === "bad" ? "bad" : null },

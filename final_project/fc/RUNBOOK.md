@@ -85,6 +85,7 @@ U16 / U17 at the ball pick, U19 / U20 / U18 at Ready, U15 in the first match.
 | U23 | **A link blip does not pause the match** (pause after 5 s without the link) | Only if it happens; on eduroam expect it | `ev` `NO LINK to <robot>` then `link to <robot> back`, the match never paused; the robot stood < 5 s and walked on | Paused although the gap was short: `LINK_PAUSE_S` in `app.py`. A robot walking with no acks > 0.5 s would be a bridge ttl fault: E-STOP |
 | U24 | **Ready stays READY when one status ssh is lost** | Step 5 on eduroam | After READY the card stays READY and Start is offered | Card back to NOT CHECKED with `Link <ms>` shown: `_refresh_status` in `app.py` |
 | U25 | **Buttons hold still** (no status on hover; E-stop at the row's right end; double click = one press) | Steps 5-6 | Pointing at Home / Ready changes nothing; the click shows Checking…, then the question; a double click on Pause pauses once | Ready takes ~5 s longer to ask over Tailscale (the status now starts at the click) |
+| U26 | **Get up after your own E-STOP** (the card's big button, Dec 3; before: Stack off) | DEMO test 14, after the E-STOP check, robot set on its belly or feet | Card BLUE STOPPED with the 3 steps; **Get up** stands it and it is READY in ~45 s, no homing | Get up refused or it does not stand: **Stack off** beside it, on the stand, then Home (the old path). Revert: `robot_state` in `play.py` |
 
 ## Gait mode (optional)
 

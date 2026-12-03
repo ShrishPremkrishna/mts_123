@@ -111,8 +111,6 @@ Settled Dec 1 (see "Decided Dec 1" above). Still open:
    no reachable push stage; the attacker circles or presses it and only the 5 cm corner box makes it stand off.
    Today: the referee moves those balls. Option: treat "no reachable stage" as a corner ball (a clean hold, bigger
    referee zone); needs the owner's yes and a sim pass.
-7. **After an operator E-STOP** the card's big button is **Stack off** (re-home, ~2 min) and **Get up** (~45 s) is the
-   small one (Dec 1 decision). In a 3-4 min window Get up is the one wanted: swap, or keep and remember.
 
 ### (d) Explorations
 

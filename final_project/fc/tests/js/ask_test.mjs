@@ -247,8 +247,9 @@ await press;
 assert.deepEqual(sent.filter((x) => x.name === "robot.ready").map((x) => [x.robot, x.home, x.seen_t]), [["blue", true, 205], ["red", true, 205]]);
 assert.match(notes2.at(-1), /BLUE: refused blue · RED: refused red/);
 
-// after the operator's E-STOP the card leads with the stand path (Stack off, then Home); G still runs Get up (More)
-s2.play.robots.blue = { phase: "homed", phase_age: 1, setup: { state: "DOWN", say: "BLUE STOPPED: PUT IT ON THE STAND, THEN STACK OFF (THEN HOME)",
+// Get up is found by its key wherever the card puts it: here under More (the card's primary is Stack off; before
+// Dec 3 that was the card after the operator's E-STOP, which now leads with Get up)
+s2.play.robots.blue = { phase: "homed", phase_age: 1, setup: { state: "DOWN", say: "BLUE STOPPED",
   primary: { k: "stack-off", op: "robot.down", label: "Stack off", args: {}, ask: "On the stand?" },
   more: [{ k: "getup", op: "robot.getup", label: "Get up", args: {}, ask: "Belly or feet?" }] } };
 s2.play.robots.red = readyCard(); s2.estop = { blue: { by: "operator", wall: "20:02:00", confirmed: true } };

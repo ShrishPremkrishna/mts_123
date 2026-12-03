@@ -120,7 +120,7 @@ buttons not keys, no hidden menus). Everything is visible at 1280×800 and up, n
   elapsed seconds), battery always (% and age; red below 25 %; read every 90 s while idle, click to read now), link
   and RTT, tilt, whether the camera sees it, one instruction line, the last error. Visible buttons: the primary,
   **It fell** (a fall the app missed: pauses the match, then legs off like E-STOP with `fell=true`), Lie down /
-  Stack off, E-stop. A fall (the robot's cutoff or It fell) turns the card into numbered steps: stand it on its feet,
+  Stack off, E-stop. A fall (the robot's cutoff or It fell) or the operator's E-stop turns the card into numbered steps: stand it on its feet,
   **Get up** (no homing), then Resume. Questions only where a wrong press is unsafe or loses something (Home, Ready /
   Get up, Restart, End, stack off, the Live / Sim switch).
 - **Camera card**: fps, calibrated or not, ball seen; **Fit field** (`eye.recalibrate`: field empty, 4 corner tags;
