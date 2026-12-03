@@ -94,6 +94,8 @@ in [RUNBOOK](../RUNBOOK.md#network). On the Pi, from `~/fc-v1/robot/`:
     bash net.sh add "CODA SSID" --priority 100  # prompts for the password (or reads one line from stdin); --open, --replace
     bash net.sh prefer "CODA SSID" "Stanford Visitor" TP-Link_03CC_5G   # 100, 90, 80
     bash net.sh up "CODA SSID" "Stanford Visitor" TP-Link_03CC_5G       # prefer + join the first in range
+    bash net.sh add eduroam --eap SUNETID@stanford.edu --domain stanford.edu   # 802.1X; [--ca-cert FILE|-] [--anon ID]
+    bash net.sh forget eduroam                  # delete what add saved (and its CA)
 
 - Changes use `sudo -n nmcli` and refuse without passwordless sudo. `net.sh` owns autoconnect priorities 50–100: a
   `prefer` drops any other profile in that band to 0; lower ones (`preconfigured` = 10, the rest 0) stay.

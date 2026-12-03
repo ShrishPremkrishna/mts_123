@@ -79,6 +79,7 @@ def make_env(tmp_path, profiles, *, active="TP-Link_03CC_5G", in_range=("TP-Link
         "tailscale": '#!/bin/sh\necho \'{"BackendState":"Running","Self":{"TailscaleIPs":["100.92.219.105","fd7a::1"]}}\'\n',
         "ip": '#!/bin/sh\necho "3: wlan0    inet 10.5.6.37/24 brd 10.5.6.255 scope global dynamic wlan0"\n',
         "hostname": "#!/bin/sh\necho pupper-red\n",
+        "journalctl": f"#!/bin/sh\ncat {tmp_path / 'journal'} 2>/dev/null\n",   # wpa_supplicant's log
         "curl": (f'#!/usr/bin/env bash\necho "curl $*" >> {argv}\n'
                  f'if [[ " $* " == *" -X POST "* ]]; then echo 1 > {online}; exit 0; fi\n'
                  f"if [ -f {online} ]; then echo '<HTML><HEAD><TITLE>Success</TITLE></HEAD></HTML>'; "
@@ -90,7 +91,7 @@ def make_env(tmp_path, profiles, *, active="TP-Link_03CC_5G", in_range=("TP-Link
         (bindir / name).write_text(body)
         (bindir / name).chmod(0o755)
     env = {**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}", "FAKE_STATE": str(state), "FAKE_ARGV": str(argv),
-           "FC_NM_DIR": str(nm_dir), "FC_JOIN_WAIT": "0", "FC_CURL": str(bindir / "curl")}
+           "FC_NM_DIR": str(nm_dir), "FC_CA_DIR": str(tmp_path / "fc-certs"), "FC_JOIN_WAIT": "0", "FC_CURL": str(bindir / "curl")}
     return env, state, argv, nm_dir
 
 
@@ -240,3 +241,97 @@ def test_visitor_status_still_works_when_executed(tmp_path):
     p = subprocess.run(["bash", os.path.join(HERE, "..", "visitor.sh"), "status"], capture_output=True, text=True,
                        env=env, timeout=30)
     assert p.returncode == 0 and json.loads(p.stdout)["ssid"] == "Stanford Visitor"
+
+
+# eduroam (WPA-Enterprise / 802.1X): a personal login, so the server's certificate must be checked
+EAP = ["eduroam", "--eap", "sunet@stanford.edu"]
+PEM = "-----BEGIN CERTIFICATE-----\nMIIBfakeCAcert0123456789abcdef\n-----END CERTIFICATE-----\n"
+
+
+def test_add_eduroam_keeps_the_password_secret_and_checks_the_server(tmp_path):
+    env, state, argv, nm_dir = make_env(tmp_path, BASE)
+    rc, r, out = run(env, "add", *EAP, "--domain", "stanford.edu", stdin=PSK + "\n")
+    assert rc == 0 and r["security"] == "wpa-eap" and r["identity"] == "sunet@stanford.edu"
+    assert r["cert_check"] == "domain stanford.edu, system CAs"
+    path = nm_dir / "fc-eduroam.nmconnection"
+    text = path.read_text()
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert ("[wifi-security]\nkey-mgmt=wpa-eap\n\n[802-1x]\neap=peap;\nidentity=sunet@stanford.edu\n"
+            "phase2-auth=mschapv2\npassword-flags=0\npassword=Zq7\\skd\\\\wX9\n"
+            "domain-suffix-match=stanford.edu\nsystem-ca-certs=true\n[ipv4]") in text
+    assert "powersave=2" in text and "psk=" not in text
+    assert state_of(state)["eduroam"]["ssid"] == "eduroam"
+    for secret in ("Zq7", "wX9"):
+        assert secret not in argv.read_text() and secret not in out
+
+
+def test_add_eduroam_with_a_ca_certificate_after_the_password(tmp_path):
+    env, _, argv, nm_dir = make_env(tmp_path, BASE)
+    rc, r, out = run(env, "add", *EAP, "--domain", "radius.stanford.edu", "--ca-cert", "-", "--anon",
+                     "anonymous@stanford.edu", stdin=PSK + "\n" + PEM)
+    ca = tmp_path / "fc-certs" / "fc-eduroam-ca.pem"
+    assert rc == 0 and r["cert_check"] == f"domain radius.stanford.edu, CA {ca}"
+    assert ca.read_text() == PEM and stat.S_IMODE(ca.stat().st_mode) == 0o644
+    text = (nm_dir / "fc-eduroam.nmconnection").read_text()
+    assert "anonymous-identity=anonymous@stanford.edu\n" in text and f"ca-cert={ca}\n" in text
+    assert "system-ca-certs" not in text and "Zq7" not in argv.read_text() + out
+
+
+def test_add_eduroam_without_a_cert_check_says_so(tmp_path):
+    env, _, _, nm_dir = make_env(tmp_path, BASE)
+    rc, r, _ = run(env, "add", *EAP, "--no-cert-check", "--eap-method", "ttls", "--phase2", "pap", stdin=PSK + "\n")
+    text = (nm_dir / "fc-eduroam.nmconnection").read_text()
+    assert rc == 0 and r["cert_check"] == "off" and "eap=ttls;" in text and "phase2-auth=pap" in text
+    assert "domain-suffix-match" not in text and "ca-cert" not in text
+
+
+@pytest.mark.parametrize("args,stdin,why", [
+    (EAP, PSK + "\n", "--domain"),                                          # no silent "trust any server"
+    (["eduroam", "--domain", "stanford.edu"], PSK + "\n", "need --eap"),
+    (EAP + ["--domain", "stanford.edu", "--no-cert-check"], PSK + "\n", "contradicts"),
+    (EAP + ["--domain", "stanford.edu", "--open"], "", "do not go together"),
+    (["eduroam", "--eap", "sunet stanford"], PSK + "\n", "bad --eap user"),
+    (EAP + ["--domain", "stanford.edu;x"], PSK + "\n", "bad --domain"),
+    (EAP + ["--domain", "stanford.edu", "--eap-method", "tls"], PSK + "\n", "peap or ttls"),
+    (EAP + ["--domain", "stanford.edu"], "\n", "1-256"),
+    (EAP + ["--domain", "stanford.edu", "--ca-cert", "-"], PSK + "\nnot a certificate\n", "not a PEM"),
+    (EAP + ["--domain", "stanford.edu", "--ca-cert", "/nonexistent.pem"], PSK + "\n", "no readable file"),
+])
+def test_add_eduroam_refuses(tmp_path, args, stdin, why):
+    env, state, _, nm_dir = make_env(tmp_path, BASE)
+    rc, r, out = run(env, "add", *args, stdin=stdin)
+    assert rc == 2 and why in r["msg"], r
+    assert not list(nm_dir.iterdir()) and not (tmp_path / "fc-certs").exists() and "eduroam" not in state_of(state)
+    assert "Zq7" not in out
+
+
+@pytest.mark.parametrize("journal,want", [
+    ("CTRL-EVENT-EAP-PEER-CERT depth=0 subject='/CN=radius.example.org' hash=ab\n"
+     "CTRL-EVENT-EAP-TLS-CERT-ERROR reason=1 depth=0 subject='/CN=radius.example.org' err='Domain suffix mismatch'\n",
+     "server certificate refused (Domain suffix mismatch): /CN=radius.example.org"),
+    ("CTRL-EVENT-EAP-PEER-CERT depth=0 subject='/CN=idp.stanford.edu' hash=ab\nCTRL-EVENT-EAP-FAILURE EAP authentication failed\n",
+     "certificate accepted (/CN=idp.stanford.edu) but the server refused the user name or password"),
+    ("", "right password?)"),                                                # no log: the plain message
+])
+def test_failed_eduroam_join_says_why(tmp_path, journal, want):
+    env, _, _, _ = make_env(tmp_path, BASE, in_range=("eduroam",))
+    run(env, "add", *EAP, "--domain", "stanford.edu", stdin=PSK + "\n")
+    (tmp_path / "journal").write_text(journal)
+    st = json.loads((tmp_path / "state.json").read_text())
+    st["in_range"] = []                                                       # the fake nmcli fails "up" out of range
+    (tmp_path / "state.json").write_text(json.dumps(st))
+    rc, r, _ = run(env, "join", "eduroam")
+    assert rc == 1 and r["msg"].endswith(want), r["msg"]
+
+
+def test_forget_deletes_only_the_saved_profile_and_its_ca(tmp_path):
+    env, state, _, nm_dir = make_env(tmp_path, BASE)
+    run(env, "add", *EAP, "--domain", "stanford.edu", "--ca-cert", "-", stdin=PSK + "\n" + PEM)
+    assert (tmp_path / "fc-certs" / "fc-eduroam-ca.pem").exists()
+    run(env, "add", "eduroam5", "--eap", "sunet@stanford.edu", "--domain", "stanford.edu", stdin=PSK + "\n")
+    rc, r, _ = run(env, "forget", "eduroam")
+    assert rc == 0 and r["deleted"] == 1 and "eduroam" not in state_of(state) and "eduroam5" in state_of(state)
+    assert not (tmp_path / "fc-certs" / "fc-eduroam-ca.pem").exists()
+    assert not (nm_dir / "fc-eduroam.nmconnection").exists() and (nm_dir / "fc-eduroam5.nmconnection").exists()
+    rc, r, _ = run(env, "forget", "eduroam")
+    assert rc == 0 and r["deleted"] == 0                                    # idempotent

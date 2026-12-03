@@ -1,5 +1,5 @@
 {
-  "_doc": "Demo network plan, used by fc/run.sh net ... and fc/run.sh camera --venue <name> (fc/tools/fcnet.py; RUNBOOK 'Network on demo day'). ssids: the robots' autoconnect order for the venue (net prefer/up <venue>). control: how the laptop sends UDP 9870: 'lan' = each robot's current Wi-Fi address when the laptop shares its subnet, else Tailscale; 'tailscale' = always Tailscale (relayed: p50 15-25 ms, p95 90-140 ms, spikes). robots: per-robot Tailscale address (fallback) and mDNS name (ssh when Tailscale is down). CODA-TBD: replace with the CODA room router's SSID once known. auto: what fc/run.sh camera uses when no --venue / --udp-host is given (lan when the laptop shares the robot's subnet, else Tailscale; no Wi-Fi name checks).",
+  "_doc": "Demo network plan, used by fc/run.sh net ... and fc/run.sh camera --venue <name> (fc/tools/fcnet.py; RUNBOOK 'Network on demo day'). ssids: the robots' autoconnect order for the venue (net prefer/up <venue>). control: how the laptop sends UDP 9870: 'lan' = each robot's current Wi-Fi address when the laptop shares its subnet, else Tailscale; 'tailscale' = always Tailscale (relayed: p50 15-25 ms, p95 90-140 ms, spikes). robots: per-robot Tailscale address (fallback) and mDNS name (ssh when Tailscale is down). eduroam: devices on it usually cannot reach each other directly, so control goes over Tailscale (save the login first: fc/run.sh net add eduroam --eap ...). CODA-TBD: replace with the CODA room router's SSID once known. auto: what fc/run.sh camera uses when no --venue / --udp-host is given (lan when the laptop shares the robot's subnet, else Tailscale; no Wi-Fi name checks).",
   "robots": {
     "blue": {"tailscale": "100.102.191.86", "mdns": "mts.local"},
     "red": {"tailscale": "100.92.219.105", "mdns": "pupper-red.local"}
@@ -9,6 +9,7 @@
     "coda": {"ssids": ["CODA-TBD", "Stanford Visitor", "TP-Link_03CC_5G"], "control": "lan"},
     "visitor": {"ssids": ["Stanford Visitor", "TP-Link_03CC_5G"], "control": "lan"},
     "tplink": {"ssids": ["TP-Link_03CC_5G", "Stanford Visitor"], "control": "lan"},
-    "tailscale": {"ssids": ["Stanford Visitor", "TP-Link_03CC_5G"], "control": "tailscale"}
+    "tailscale": {"ssids": ["Stanford Visitor", "TP-Link_03CC_5G"], "control": "tailscale"},
+    "eduroam": {"ssids": ["eduroam", "Stanford Visitor", "TP-Link_03CC_5G"], "control": "tailscale"}
   }
 }

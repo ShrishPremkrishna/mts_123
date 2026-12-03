@@ -3,9 +3,13 @@
     fc/run.sh net status [VENUE]          per robot: SSID, address, online/portal, Tailscale, the control address
     fc/run.sh net add "SSID" [--priority N] [--open] [--replace]
                                           password typed once here (hidden), sent to each robot over ssh stdin only
+    fc/run.sh net add eduroam --eap SUNETID@stanford.edu --domain stanford.edu [--ca-cert FILE] [--anon ID]
+                                          WPA-Enterprise (802.1X); --domain makes the robot check the server's
+                                          certificate (a fake hotspot cannot collect the login); FILE = CA PEM here
     fc/run.sh net prefer VENUE            autoconnect order from config/venues.json (coda: CODA > Visitor > TP-Link)
     fc/run.sh net up VENUE                prefer + switch now to the first venue network in range, then report
     fc/run.sh net join "SSID"             switch now (Stanford Visitor: presses the sign-in ACCEPT)
+    fc/run.sh net forget "SSID"           delete the profile net add saved (a personal eduroam login after use)
     fc/run.sh net radio-on
     fc/run.sh net resolve VENUE           --udp-host args for the app; fc/run.sh camera --venue VENUE uses this
     --robots blue,red                     default: every robots.json entry with a host
@@ -225,6 +229,44 @@ def resolve(robots: list[dict], venues: dict, name: str, run=ssh_run, src=local_
     return out
 
 
+EAP_WORD = re.compile(r"[A-Za-z0-9._%+@-]{1,128}")
+
+
+def add_opts(a) -> tuple[list[str], str]:
+    """net.sh add options (each already shell-safe) and the CA PEM text that follows the password on stdin."""
+    opts = ([f"--priority {a.priority}"] if a.priority is not None else []) + \
+           (["--open"] if a.open else []) + (["--replace"] if a.replace else [])
+    eap_only = {"--domain": a.domain, "--ca-cert": a.ca_cert, "--anon": a.anon, "--eap-method": a.eap_method,
+                "--phase2": a.phase2, "--no-cert-check": a.no_cert_check or None}
+    if not a.eap:
+        given = [k for k, v in eap_only.items() if v]
+        if given:
+            raise SystemExit(f"{', '.join(given)} need --eap USER")
+        return opts, ""
+    if a.open:
+        raise SystemExit("--open and --eap do not go together")
+    if a.no_cert_check and (a.domain or a.ca_cert):
+        raise SystemExit("--no-cert-check contradicts --domain/--ca-cert")
+    if not a.no_cert_check and not a.domain:
+        raise SystemExit("--eap needs --domain (e.g. stanford.edu) so a fake hotspot cannot collect the login; "
+                         "--no-cert-check skips that check")
+    for flag, v in (("--eap", a.eap), ("--domain", a.domain), ("--anon", a.anon)):
+        if v and not EAP_WORD.fullmatch(v):
+            raise SystemExit(f"bad {flag} {v!r}: letters, digits and . _ % + @ - only")
+    pem = ""
+    if a.ca_cert:
+        try:
+            pem = Path(a.ca_cert).read_text()
+        except (OSError, UnicodeDecodeError) as e:
+            raise SystemExit(f"--ca-cert {a.ca_cert}: {e}") from None
+        if "-----BEGIN CERTIFICATE-----" not in pem:
+            raise SystemExit(f"--ca-cert {a.ca_cert} is not a PEM certificate (export it as .pem / Base64)")
+    opts += [f"--eap {a.eap}"] + [f"{k} {v}" for k, v in (("--domain", a.domain), ("--anon", a.anon),
+                                                          ("--eap-method", a.eap_method), ("--phase2", a.phase2)) if v]
+    opts += (["--ca-cert -"] if a.ca_cert else []) + (["--no-cert-check"] if a.no_cert_check else [])
+    return opts, pem
+
+
 def main(argv=None, run=ssh_run, ask=getpass.getpass, src=local_source, config: Path = CONFIG) -> int:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--robots", default=None, help="comma list (default: robots.json entries with a host)")
@@ -238,9 +280,17 @@ def main(argv=None, run=ssh_run, ask=getpass.getpass, src=local_source, config: 
     a_add.add_argument("--priority", type=int, choices=range(0, 1000), metavar="0-999")
     a_add.add_argument("--open", action="store_true")
     a_add.add_argument("--replace", action="store_true")
+    a_add.add_argument("--eap", metavar="USER", help="WPA-Enterprise user, e.g. sunetid@stanford.edu (eduroam)")
+    a_add.add_argument("--domain", help="the server certificate's name must end in this (e.g. stanford.edu)")
+    a_add.add_argument("--ca-cert", metavar="FILE", help="CA certificate (PEM) on this laptop; default: system CAs")
+    a_add.add_argument("--anon", metavar="ID", help="outer (anonymous) identity, e.g. anonymous@stanford.edu")
+    a_add.add_argument("--eap-method", choices=["peap", "ttls"])
+    a_add.add_argument("--phase2", choices=["mschapv2", "pap", "gtc"])
+    a_add.add_argument("--no-cert-check", action="store_true", help="do not check the server (unsafe)")
     P("prefer").add_argument("venue")
     P("up").add_argument("venue")
     P("join").add_argument("ssid")
+    P("forget").add_argument("ssid")
     P("radio-on")
     P("resolve").add_argument("venue")
     a = ap.parse_args(argv)
@@ -270,19 +320,22 @@ def main(argv=None, run=ssh_run, ask=getpass.getpass, src=local_source, config: 
     elif a.cmd == "up":
         print(f"switching to the first network in range of {venue['ssids']} (ssh drops for a few seconds) ...")
         res = each(robots, lambda r: detached(r, venues, "up " + q(venue["ssids"]), run=run))
+    elif a.cmd == "forget":   # detached: deleting the network a robot is on drops ssh while it switches
+        print(f"deleting the saved '{valid_ssid(a.ssid)}' profile (a robot on it switches networks) ...")
+        res = each(robots, lambda r: detached(r, venues, "forget " + q([a.ssid]), run=run))
     elif a.cmd == "join":
         print(f"switching to '{valid_ssid(a.ssid)}' (ssh drops for a few seconds) ...")
         res = each(robots, lambda r: detached(r, venues, "join " + q([a.ssid]), run=run))
     else:  # add
         valid_ssid(a.ssid)
+        opts, pem = add_opts(a)
         psk = ""
         if not a.open:
-            psk = ask(f"Wi-Fi password for {a.ssid}: ")
+            psk = ask(f"password for {a.eap} on {a.ssid}: " if a.eap else f"Wi-Fi password for {a.ssid}: ")
             if psk != ask("again: "):
                 raise SystemExit("passwords differ; nothing changed")
-        opts = ([f"--priority {a.priority}"] if a.priority is not None else []) + \
-               (["--open"] if a.open else []) + (["--replace"] if a.replace else [])
-        res = each(robots, lambda r: net(r, venues, " ".join(["add", q([a.ssid]), *opts]), stdin=psk + "\n", run=run))
+        res = each(robots, lambda r: net(r, venues, " ".join(["add", q([a.ssid]), *opts]), stdin=psk + "\n" + pem,
+                                         run=run))
         psk = ""
 
     ok = True
@@ -297,6 +350,10 @@ def main(argv=None, run=ssh_run, ask=getpass.getpass, src=local_source, config: 
         if a.cmd == "add" and st.get("ok") and not a.json:
             print(f"    saved {st.get('file')} priority {st.get('priority')}"
                   f"{' (in range now)' if st.get('in_range') else ' (not in range here)'}")
+            if st.get("cert_check") == "off":
+                print("    ! the robot does not check the server: a fake hotspot of this name could collect the login")
+            elif st.get("cert_check"):
+                print(f"    server check: {st['cert_check']}")
         if venue and a.cmd in ("status", "up") and st.get("via"):
             addr, how, warn = control_addr(r["id"], st, venue, venues, src)
             for n in venue_notes(r["id"], st, a.venue, venue) + ([warn] if warn else []):

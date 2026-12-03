@@ -87,6 +87,10 @@ Untested changes to check on first use, with troubleshooting: [RUNBOOK "Untested
 5. Spare batteries and a charging plan (count packs; fresh pair right before the slot; both stands to re-home after a swap).
 6. Rigid wired overhead camera mount (phone on a data cable straight into the Mac, not the hub) + lighting check under CODA lights (`ballcal`).
 7. CODA router SSID/password → `config/venues.json` (replace `CODA-TBD`) + `fc/run.sh net add`.
+   Likely instead: **eduroam** (personal routers fail in the room). Test today with one robot (RUNBOOK U21): login
+   saved with `net add eduroam --eap ...`, control over Tailscale; pass = no NO LINK pause and `Link` p95 ≤ 120 ms
+   over a few minutes of driving, then one short two-robot match. After the demo: `net forget eduroam` on both and
+   change the SUNet password (it sits in a root-only file on each robot; anyone with ssh + sudo there can read it).
 8. Projector check (adapter; Play screen readable at its resolution).
 9. Transport list: 2 robots, 2 stands, 2 gamepads, goals, fence, tags, spare balls, stick, tape, chargers, TP-Link + Ethernet adapter.
 10. Laptop: wall power, enough ports. Config backup (Dec 2): `~/fc-config-backup-20261202` holds everything but `link.key`; site calibration is in git. Still to copy somewhere safe: `config/link.key` and the ssh config (a second laptop cannot drive the robots without them).

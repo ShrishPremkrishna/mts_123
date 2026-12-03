@@ -8,13 +8,23 @@
 #                          never in argv, output or logs. It goes into a root-only NetworkManager keyfile
 #                          (fc-<ssid>.nmconnection, 0600), so a network not in range today can be saved for tomorrow.
 #                          --open: no password. --replace: delete an existing profile of that name made elsewhere first.
+#   add <ssid> --eap <user> (--domain <name> | --no-cert-check) [--ca-cert <file>|-] [--anon <id>]
+#       [--eap-method peap|ttls] [--phase2 mschapv2|pap|gtc] [--priority N] [--replace]
+#                          save a WPA-Enterprise (802.1X) network such as eduroam: user = sunetid@stanford.edu, the
+#                          password on stdin as above, as text in the same root-only keyfile (wpa_supplicant's "hash:"
+#                          form is not used: NetworkManager likely passes it on as a literal password; untested).
+#                          --domain: the server's certificate must be for a name ending in <name> and signed by the
+#                          system CAs, or by --ca-cert (a PEM file on the Pi, or "-" = the rest of stdin after the
+#                          password line); without it a fake "eduroam" hotspot could collect the login.
+#                          --no-cert-check skips that check (explicit, reported). A failed join names the certificate.
 #   prefer <ssid>...       autoconnect order, first wins: 100, 90, 80 ... (at most 6). Any other Wi-Fi profile in
 #                          50-100 (an earlier prefer) drops to 0; profiles below 50 ("preconfigured" = 10) stay.
 #                          NetworkManager uses priorities only when it picks a network; it does not leave a working one.
 #   join <ssid>            connect now; on Stanford Visitor also press the sign-in page's ACCEPT (visitor.sh)
 #   up <ssid>...           prefer, then join the first listed network in range (no-op if already on it)
+#   forget <ssid>          delete the profile (and CA) `add` saved for <ssid>, e.g. a personal eduroam login after use
 # Changes go through `sudo -n nmcli` (refused clearly without passwordless sudo). Changing networks drops this ssh
-# session for a few seconds; fcnet runs join/up detached and polls. Env (tests): FC_NM_DIR, FC_JOIN_WAIT, and
+# session for a few seconds; fcnet runs join/up detached and polls. Env (tests): FC_NM_DIR, FC_CA_DIR, FC_JOIN_WAIT, and
 # visitor.sh's FC_IFACE, FC_CHECK_URL, FC_CURL.
 set -u
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -22,6 +32,7 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$HERE/visitor.sh"          # IFACE, SSID (Visitor's), probe, cur_ssid, addr, jesc, accept
 VISITOR=$SSID
 NM_DIR=${FC_NM_DIR:-/etc/NetworkManager/system-connections}
+CA_DIR=${FC_CA_DIR:-/etc/NetworkManager/fc-certs}   # not in system-connections: NetworkManager parses every file there
 JOIN_WAIT=${FC_JOIN_WAIT:-3}
 TOP=100 STEP=10 FLOOR=50      # net.sh owns autoconnect priorities FLOOR..TOP
 
@@ -131,33 +142,81 @@ EOF
   PREFER_JSON="\"order\":[$order],\"changed\":[$changed],\"missing\":[$missing]"
 }
 
+valid_word() {  # label value: identities and domain names; nothing in them needs keyfile escaping
+  case "$2" in '' | *[!A-Za-z0-9._%+@-]*) fail "bad $1 '$2' (letters, digits and . _ % + @ - only)" 2 ;; esac
+  [ "${#2}" -le 128 ] || fail "$1 longer than 128 characters" 2
+}
+read_secret() {  # prompt ; sets SECRET from one stdin line (hidden prompt on a terminal)
+  SECRET=""
+  if [ -t 0 ]; then
+    printf '%s: ' "$1" >&2; IFS= read -r -s SECRET; echo >&2
+  else
+    IFS= read -r SECRET || [ -n "$SECRET" ]
+  fi
+  [ "$(printf '%s' "$SECRET" | LC_ALL=C tr -d '\000-\037\177')" = "$SECRET" ] || fail "password has control characters" 2
+}
+read_pem() {  # file|- ; sets PEM: certificate text only
+  if [ "$1" = - ]; then
+    PEM=$(head -c 65536)
+  else
+    [ -f "$1" ] && [ -r "$1" ] || fail "--ca-cert: no readable file $1" 2
+    PEM=$(head -c 65536 "$1")
+  fi
+  { printf '%s\n' "$PEM" | grep -q -- '^-----BEGIN CERTIFICATE-----$' &&
+    printf '%s\n' "$PEM" | grep -q -- '^-----END CERTIFICATE-----$'; } ||
+    fail "--ca-cert is not a PEM certificate (-----BEGIN CERTIFICATE-----)" 2
+  [ -z "$(printf '%s' "$PEM" | LC_ALL=C tr -d '\n\r -~')" ] || fail "--ca-cert has non-text bytes" 2
+}
+
 cmd_add() {
-  [ $# -ge 1 ] || fail "usage: net.sh add <ssid> [--priority N] [--open] [--replace] (password on stdin)" 2
-  local s=$1 prio="" open=0 replace=0 psk=""
+  [ $# -ge 1 ] || fail "usage: net.sh add <ssid> [--priority N] [--open] [--replace] [--eap <user> ...] (password on stdin)" 2
+  local s=$1 prio="" open=0 replace=0 psk="" eap="" anon="" domain="" ca="" nocert=0 method=peap phase2=mschapv2 eapopt=0
   shift
   while [ $# -gt 0 ]; do
     case "$1" in
       --priority) prio=${2:-}; shift 2 || fail "--priority needs a number" 2 ;;
       --open) open=1; shift ;;
       --replace) replace=1; shift ;;
+      --eap) eap=${2:-}; shift 2 || fail "--eap needs a user name" 2 ;;
+      --anon) anon=${2:-}; eapopt=1; shift 2 || fail "--anon needs an identity" 2 ;;
+      --domain) domain=${2:-}; eapopt=1; shift 2 || fail "--domain needs a name" 2 ;;
+      --ca-cert) ca=${2:-}; eapopt=1; shift 2 || fail "--ca-cert needs a file or -" 2 ;;
+      --no-cert-check) nocert=1; eapopt=1; shift ;;
+      --eap-method) method=${2:-}; eapopt=1; shift 2 || fail "--eap-method needs peap or ttls" 2 ;;
+      --phase2) phase2=${2:-}; eapopt=1; shift 2 || fail "--phase2 needs mschapv2, pap or gtc" 2 ;;
       *) fail "unknown option (not echoed; the password is read from stdin, never from arguments)" 2 ;;
     esac
   done
   valid_ssid "$s"
   case "$prio" in '' | [0-9] | [0-9][0-9] | [0-9][0-9][0-9]) ;; *) fail "--priority must be 0-999" 2 ;; esac
-  need_sudo
-  if [ "$open" = 0 ]; then
-    if [ -t 0 ]; then
-      printf 'Wi-Fi password for %s: ' "$s" >&2; IFS= read -r -s psk; echo >&2
+  if [ -z "$eap" ]; then
+    [ "$eapopt" = 0 ] || fail "--anon, --domain, --ca-cert, --no-cert-check, --eap-method and --phase2 need --eap <user>" 2
+  else
+    [ "$open" = 0 ] || fail "--open and --eap do not go together" 2
+    valid_word "--eap user" "$eap"
+    [ -z "$anon" ] || valid_word "--anon identity" "$anon"
+    case "$method" in peap | ttls) ;; *) fail "--eap-method must be peap or ttls" 2 ;; esac
+    case "$phase2" in mschapv2 | pap | gtc) ;; *) fail "--phase2 must be mschapv2, pap or gtc" 2 ;; esac
+    if [ "$nocert" = 1 ]; then
+      [ -z "$domain$ca" ] || fail "--no-cert-check contradicts --domain/--ca-cert" 2
     else
-      IFS= read -r psk || [ -n "$psk" ]
+      [ -n "$domain" ] || fail "--eap needs --domain <server name suffix, e.g. stanford.edu> so a fake hotspot cannot collect the login (--no-cert-check skips the check)" 2
+      valid_word "--domain" "$domain"
     fi
+  fi
+  need_sudo
+  PEM=""
+  if [ -n "$eap" ]; then
+    read_secret "password for $eap on $s"; psk=$SECRET; SECRET=""
+    [ -n "$psk" ] && [ "${#psk}" -le 256 ] || fail "802.1X password must be 1-256 characters (got ${#psk})" 2
+    [ -z "$ca" ] || read_pem "$ca"
+  elif [ "$open" = 0 ]; then
+    read_secret "Wi-Fi password for $s"; psk=$SECRET; SECRET=""
     case "${#psk}" in
       [8-9] | [1-5][0-9] | 6[0-3]) ;;
       64) case "$psk" in *[!0-9A-Fa-f]*) fail "a 64-character password must be hex" 2 ;; esac ;;
       *) fail "WPA password must be 8-63 characters (got ${#psk}); --open for a network without one" 2 ;;
     esac
-    [ "$(printf '%s' "$psk" | LC_ALL=C tr -d '\000-\037\177')" = "$psk" ] || fail "password has control characters" 2
   fi
   local slug path uuid="" replaced=false p_uuid p_prio p_ac p_name p_ssid p_file
   slug=$(printf '%s' "$s" | LC_ALL=C tr -c 'A-Za-z0-9._-' '_')
@@ -179,8 +238,30 @@ EOF
   # GKeyFile string escapes: backslash, then spaces (leading/trailing ones would otherwise be trimmed)
   local bs='\' sp='\s' e_psk
   e_psk=${psk//"$bs"/"$bs$bs"}; e_psk=${e_psk// /"$sp"}
-  local sec=""
-  [ "$open" = 1 ] || sec=$(printf '\n[wifi-security]\nkey-mgmt=wpa-psk\npsk=%s\n' "$e_psk")
+  local sec="" security=open cert="" capath=""
+  if [ -n "$eap" ]; then
+    security=wpa-eap
+    if [ -n "$PEM" ]; then   # a CA certificate is public: root-owned 0644, beside (not in) system-connections
+      capath="$CA_DIR/fc-$slug-ca.pem"
+      printf '%s\n' "$PEM" |
+        sudo -n sh -c 'umask 022 && mkdir -p "$1" && cat > "$2.tmp" && chmod 644 "$2.tmp" && mv "$2.tmp" "$2"' \
+          fc-net-ca "$CA_DIR" "$capath" || fail "could not write $capath"
+    fi
+    sec=$'\n[wifi-security]\nkey-mgmt=wpa-eap\n\n[802-1x]\n'"eap=$method;"$'\n'"identity=$eap"$'\n'
+    [ -z "$anon" ] || sec="${sec}anonymous-identity=$anon"$'\n'
+    sec="${sec}phase2-auth=$phase2"$'\n'"password-flags=0"$'\n'"password=$e_psk"$'\n'
+    if [ "$nocert" = 1 ]; then
+      cert=off
+    elif [ -n "$capath" ]; then
+      sec="${sec}domain-suffix-match=$domain"$'\n'"ca-cert=$capath"$'\n'; cert="domain $domain, CA $capath"
+    else
+      sec="${sec}domain-suffix-match=$domain"$'\n'"system-ca-certs=true"$'\n'; cert="domain $domain, system CAs"
+    fi
+    sec=${sec%$'\n'}
+  elif [ "$open" = 0 ]; then
+    security=wpa-psk
+    sec=$(printf '\n[wifi-security]\nkey-mgmt=wpa-psk\npsk=%s\n' "$e_psk")
+  fi
   # printf is a shell builtin: the password reaches sudo's stdin through a pipe, never an argv.
   # powersave=2: Wi-Fi power save off on this profile (on, it dropped the 1.0 s link on Dec 2; os_items.sh wifi_ps).
   printf '[connection]\nid=%s\nuuid=%s\ntype=wifi\nautoconnect=true\nautoconnect-priority=%s\n\n[wifi]\nmode=infrastructure\nssid=%s\npowersave=2\n%s\n[ipv4]\nmethod=auto\n\n[ipv6]\nmethod=auto\naddr-gen-mode=default\n' \
@@ -189,10 +270,25 @@ EOF
     fail "could not write $path"
   psk="" e_psk="" sec=""
   sudo -n nmcli connection load "$path" > /dev/null 2>&1 || fail "NetworkManager did not load $path"
-  local seen=false
+  local seen=false extra=""
   in_range | grep -qxF -- "$s" && seen=true
-  printf '{"ok":true,"cmd":"add","ssid":%s,"file":%s,"priority":%s,"security":%s,"replaced":%s,"in_range":%s}\n' \
-    "$(js "$s")" "$(js "$path")" "${prio:-0}" "$([ "$open" = 1 ] && echo '"open"' || echo '"wpa-psk"')" "$replaced" "$seen"
+  [ -z "$eap" ] || extra=",\"identity\":$(js "$eap"),\"cert_check\":$(js "$cert")"
+  printf '{"ok":true,"cmd":"add","ssid":%s,"file":%s,"priority":%s,"security":%s,"replaced":%s,"in_range":%s%s}\n' \
+    "$(js "$s")" "$(js "$path")" "${prio:-0}" "$(js "$security")" "$replaced" "$seen" "$extra"
+}
+
+eap_why() {  # why the last 802.1X attempt failed, from wpa_supplicant's log (it logs no passwords)
+  local log subj err
+  log=$(sudo -n journalctl -u wpa_supplicant --since "-3min" -o cat --no-pager 2> /dev/null |
+    grep -E 'CTRL-EVENT-EAP-(TLS-CERT-ERROR|PEER-CERT depth=0|FAILURE|SUCCESS)' | tail -n 20)
+  [ -n "$log" ] || return 0
+  subj=$(printf '%s\n' "$log" | grep 'depth=0' | tail -n 1 | sed -n "s/.*subject='\([^']*\)'.*/\1/p")
+  err=$(printf '%s\n' "$log" | grep 'TLS-CERT-ERROR' | tail -n 1 | sed -n "s/.*err='\([^']*\)'.*/\1/p")
+  if [ -n "$err" ]; then
+    printf '; server certificate refused (%s): %s' "$err" "${subj:-subject not logged}"
+  elif printf '%s\n' "$log" | tail -n 1 | grep -q 'EAP-FAILURE'; then
+    printf '; certificate accepted (%s) but the server refused the user name or password' "${subj:-subject not logged}"
+  fi
 }
 
 cmd_join() {  # ssid [msg-prefix]
@@ -209,7 +305,7 @@ $(profiles)
 EOF
     [ -n "$best" ] || fail "${pre}no saved profile for '$s' (net.sh add '$s' first)"
     sudo -n nmcli --wait 30 connection up uuid "$best" ifname "$IFACE" > /dev/null 2>&1 ||
-      { status_json false "${pre}could not connect to '$s' (in range? right password?)"; exit 1; }
+      { status_json false "${pre}could not connect to '$s' (in range? right password?)$(eap_why)"; exit 1; }
     sleep "$JOIN_WAIT"
     msg="joined '$s'"
   else
@@ -240,6 +336,25 @@ cmd_up() {
   cmd_join "$target" "$pre"
 }
 
+cmd_forget() {  # ssid: delete the profile `add` saved (and its CA); other profiles of that name are left alone
+  [ $# -eq 1 ] || fail "usage: net.sh forget <ssid>" 2
+  local s=$1 slug path ca n=0 uuid prio ac name ssid file
+  valid_ssid "$s"
+  need_sudo
+  slug=$(printf '%s' "$s" | LC_ALL=C tr -c 'A-Za-z0-9._-' '_')
+  path="$NM_DIR/fc-$slug.nmconnection" ca="$CA_DIR/fc-$slug-ca.pem"
+  sudo -n rm -f "$ca" || fail "could not remove $ca"   # first: deleting the active profile can drop this ssh session
+  while IFS="$(printf '\t')" read -r uuid prio ac name ssid file; do
+    [ -n "$uuid" ] && [ "$file" = "$path" ] || continue
+    sudo -n nmcli connection delete uuid "$uuid" > /dev/null 2>&1 || fail "could not delete profile $uuid"
+    n=$((n + 1))
+  done <<EOF
+$(profiles)
+EOF
+  sudo -n rm -f "$path" || fail "could not remove $path"
+  printf '{"ok":true,"cmd":"forget","ssid":%s,"deleted":%s}\n' "$(js "$s")" "$n"
+}
+
 CMD=${1:-status}
 [ $# -gt 0 ] && shift
 case "$CMD" in
@@ -252,5 +367,6 @@ case "$CMD" in
     [ -z "$PREFER_MISSING" ] ;;
   join) [ $# -eq 1 ] || fail "usage: net.sh join <ssid>" 2; cmd_join "$1" ;;
   up) cmd_up "$@" ;;
-  *) CMD=usage; fail "usage: net.sh status|radio-on|add <ssid>|prefer <ssid>...|join <ssid>|up <ssid>..." 2 ;;
+  forget) cmd_forget "$@" ;;
+  *) CMD=usage; fail "usage: net.sh status|radio-on|add <ssid>|prefer <ssid>...|join <ssid>|up <ssid>...|forget <ssid>" 2 ;;
 esac

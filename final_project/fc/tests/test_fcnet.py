@@ -158,3 +158,47 @@ printf '%%s\\n' "$@"
     assert p.stdout.split() == ["-m", "fc.app", "--source", "camera", "--udp-host", "blue=10.31.0.20",
                                 "--robots", "blue", "--udp-host", "blue=1.2.3.4"]   # by-hand flag last: wins
     assert (tmp_path / "fcnet.log").read_text().split() == ["-m", "fc.tools.fcnet", "resolve", "coda", "--robots", "blue"]
+
+
+def test_add_eduroam_sends_the_password_then_the_ca_on_stdin(tmp_path, capsys):
+    ca = tmp_path / "stanford-ca.pem"
+    ca.write_text("-----BEGIN CERTIFICATE-----\nMIIBfake\n-----END CERTIFICATE-----\n")
+    ssh = FakeSsh({"mts": {"ok": True, "file": "f", "cert_check": "domain stanford.edu, CA x"},
+                   "pupper-red": {"ok": True, "file": "f", "cert_check": "domain stanford.edu, CA x"}})
+    prompts = []
+    rc = fcnet.main(["add", "eduroam", "--eap", "sunet@stanford.edu", "--domain", "stanford.edu", "--ca-cert", str(ca)],
+                    run=ssh, ask=lambda p: prompts.append(p) or "Zq7 kd-wX9", config=config(tmp_path))
+    assert rc == 0 and prompts[0] == "password for sunet@stanford.edu on eduroam: " and len(ssh.calls) == 2
+    for _, remote, stdin in ssh.calls:
+        assert remote == ("bash ~/fc-v1/robot/net.sh add eduroam --eap sunet@stanford.edu --domain stanford.edu"
+                          " --ca-cert -")
+        assert stdin == "Zq7 kd-wX9\n" + ca.read_text()
+    out = capsys.readouterr().out
+    assert "Zq7" not in out and "server check: domain stanford.edu" in out
+
+
+@pytest.mark.parametrize("args,why", [
+    (["--eap", "sunet@stanford.edu"], "needs --domain"),
+    (["--domain", "stanford.edu"], "need --eap"),
+    (["--eap", "sunet@stanford.edu", "--domain", "x.edu; rm -rf ~"], "bad --domain"),
+    (["--eap", "sunet stanford", "--domain", "stanford.edu"], "bad --eap"),
+    (["--eap", "sunet@stanford.edu", "--no-cert-check", "--domain", "stanford.edu"], "contradicts"),
+    (["--eap", "sunet@stanford.edu", "--domain", "stanford.edu", "--ca-cert", "/nonexistent.pem"], "--ca-cert"),
+])
+def test_add_eduroam_refuses_before_asking_or_ssh(tmp_path, args, why):
+    ssh, asked = FakeSsh({}), []
+    with pytest.raises(SystemExit, match=why):
+        fcnet.main(["add", "eduroam", *args], run=ssh, ask=lambda p: asked.append(p) or "pw", config=config(tmp_path))
+    assert ssh.calls == [] and asked == []
+
+
+def test_eduroam_venue_controls_over_tailscale():
+    v = VENUES["venues"]["eduroam"]
+    assert v["ssids"][0] == "eduroam" and v["control"] == "tailscale"
+
+
+def test_forget_runs_detached_on_every_robot(tmp_path):
+    ssh = FakeSsh({"mts": {"ok": True, "cmd": "forget", "deleted": 1}, "pupper-red": {"ok": True, "deleted": 1}})
+    assert fcnet.main(["forget", "eduroam"], run=ssh, config=config(tmp_path)) == 0
+    starts = [c[1] for c in ssh.calls if "setsid" in c[1]]
+    assert len(starts) == 2 and all("bash net.sh forget eduroam >" in s for s in starts)

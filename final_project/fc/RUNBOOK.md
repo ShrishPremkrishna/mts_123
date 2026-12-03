@@ -80,6 +80,7 @@ U16 / U17 at the ball pick, U19 / U20 / U18 at Ready, U15 in the first match.
 | U18 | **A dead bridge receiver exits the bridge** (6ac5b2a; needs both robots restaged) | Only if it happens: READY RAN, NO LINK | Card: `Bridge stopped: [bridge] FATAL ...` instead of a live-looking bridge with no acks; Ready starts a new one | Robot `bridge.log`: the traceback under the FATAL line is the bug; keep it |
 | U19 | **Wi-Fi power save off** (7f297c6; needs restaging; Tej turned it off by hand on both Dec 2) | Step 5, each Ready | No `Wi-Fi power save ON` line on either card; `ready.log` says nothing about it, or `was ON ... turned off` | `could not be turned off (sudo -n?)`: passwordless sudo is gone on that Pi. Permanent: `provision.sh --apply-os` (owner types the hostname) |
 | U20 | **The link finds a working address by itself** (469a5c3) | Step 5 (Ready) and every match | Link on within ~3 s of Ready, `Link <ms>` with no `via Tailscale` (on Tailscale it keeps trying the better addresses and moves back when one answers) | `Link OFF: trying every address` for > 10 s after READY: the bridge is not answering on any address (`bridge.log`, U18), not an address problem. `/state` `link.<robot>.candidates` lists each address, its error and ack age. Off: start with `FC_LINK_PROBE=0` |
+| U21 | **eduroam login** (net.sh add --eap; not tried on a robot yet) | Before Ready, laptop on eduroam | `net add eduroam ...` prints `server check: domain stanford.edu, system CAs` on both; `net up eduroam` joins; `net status eduroam` shows `-> control 100.x (tailscale)`; then U20 and a few minutes of driving: no NO LINK pause, `Link` p95 ≤ 120 ms | `certificate refused (...)`: the server's name or CA differs: re-add with `--domain` from the printed name, or `--ca-cert <pem>` exported from the Mac's eduroam profile. `refused the user name or password`: user format (`sunetid@stanford.edu`) or try `--eap-method ttls --phase2 pap`. Off: `net up visitor` / `tplink` |
 
 ## Gait mode (optional)
 
@@ -112,6 +113,12 @@ fix before a match.
    `fc/run.sh net join "Stanford Visitor"`).
 2. TP-Link router: `net up tplink`.
 3. Robots online but no shared network: `camera --venue tailscale` (slower; fine for slow play).
+   **eduroam** (personal routers fail in the room): once, `fc/run.sh net add eduroam --eap <sunetid>@stanford.edu
+   --domain stanford.edu` (the owner types the password, hidden; it goes over ssh stdin into a root-only file on each
+   robot; the robot only logs in to a server whose certificate is for `*stanford.edu`). Then `net up eduroam` and
+   `camera --venue eduroam` (control over Tailscale: eduroam devices usually cannot reach each other). A failed join
+   says why: the server's certificate name, or "refused the user name or password". After the demo:
+   `fc/run.sh net forget eduroam`, then change the SUNet password.
 4. A robot unreachable: Ethernet to the laptop + macOS Internet Sharing, `ssh pi@pupper-red.local` (blue
    `pi@mts.local`), `bash ~/fc-v1/robot/net.sh up "Stanford Visitor"` (or `status`, `radio-on`).
 
