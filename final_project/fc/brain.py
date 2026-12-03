@@ -228,6 +228,10 @@ TUNE = {
     # (guard, steering) and a player for the Coach; it stops itself within blind_max_m, so that fix stays fair
     "opp_stop_m": 0.45, "opp_brake": 0.8, "opp_keep_s": 4.0,
     "blind_goal_m": 0.5,    # 1v1: own tag or ball unseen > pose_turn_s within this of a goal line (by the mouth): hold
+    # ... "unseen" measured from the newest fix in the frame (_hidden), plus a whole frame older than blind_goal_s (s).
+    # Dec 2 floor (11 matches): camera frame age p50 0.25 s, p90 0.38, p99 0.57; 81 % of the holds came on late whole
+    # frames (all ages equal), not on a hidden tag, and stopped the robots near both goals (24 % -> 0.9 % of ticks)
+    "blind_goal_s": 0.6,
     # fences: a goal's posts and nets keep the robot body goal_clear_m away (owner, Dec 1: a few inches, so the keeper
     # does not snag on them); inside a margin the speed toward it shrinks by up to wall_rep_v (to 0: a guard never
     # adds a reverse); banking a ball this close to a fence
@@ -582,7 +586,7 @@ class Brain:
                 want = Cmd(want.vx, want.vy, self._turn_commit(want.wz, False, t, p), want.tag)  # for the goalie
         f = self.f
         if (not self.solo and abs(pose.x) > f.length / 2 - p["blind_goal_m"] and abs(pose.y) < f.goal_width / 2 + 0.3
-                and (self.pose_age > p["pose_turn_s"] or world.ball is None or t - world.ball.t > p["pose_turn_s"])):
+                and (world.ball is None or self._hidden(me.t, world, t, p) or self._hidden(world.ball.t, world, t, p))):
             # at a goal the frame and net hide tags and the ball (Dec 1 floor): hold still (ramped) until seen again
             want, dbg["blind"] = Cmd(0.0, 0.0, 0.0, "blind"), "goal"
         if dbg["phase"] != "return" and not dbg["phase"].startswith("dr_"):
@@ -808,6 +812,14 @@ class Brain:
                 or t - self.bc_t > 3.0):  # at the ball: play it live
             self.bc, self.bc_t = Bs, t
         return self.bc
+
+    @staticmethod
+    def _hidden(t_fix: float, world: World, t: float, p: dict) -> bool:
+        """The blind-goal hold's test for a fix taken at t_fix: the camera sees past it (newer fixes in this world by
+        more than pose_turn_s), or the whole frame is older than blind_goal_s (a camera stall). A late frame (every
+        tag and the ball equally old) is latency, which _predict rolls forward as anywhere else on the field."""
+        new = max([o.t for o in world.robots.values()] + ([world.ball.t] if world.ball is not None else []))
+        return new - t_fix > p["pose_turn_s"] or t - new > p["blind_goal_s"]
 
     def _occ_scale(self, want: Cmd, pose_occ: bool, p: dict) -> Cmd:
         """Own tag missing: carry on with the dead-reckoned plan at occl_speed."""

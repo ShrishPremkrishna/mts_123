@@ -1240,6 +1240,30 @@ def test_one_v_one_holds_at_a_goal_while_the_tag_or_ball_is_hidden():
     assert "blind" not in d
 
 
+def test_blind_goal_hold_ignores_a_late_whole_frame():
+    """Dec 2 floor: camera frames 0.25 s old (p50), 0.38 s (p90); 81 % of the blind-goal holds came on late whole
+    frames (every tag and the ball equally old) and stopped the robots near both goals. Hidden = older than the newest
+    fix in the frame by pose_turn_s, or the whole frame older than blind_goal_s (a camera stall)."""
+    hl = WF.length / 2
+    q = {**P, **TASK, "role_mode": "attack", "max_vx": 0.8}
+
+    def at_goal(t, me_t, ball_t, other_t):
+        return World(t, Ball(hl - 0.15, 0.1, 0.0, 0.0, ball_t),
+                     {"blue": RobotObs("blue", Pose(hl - 0.4, 0.1, 0.0), me_t),
+                      "red": RobotObs("red", Pose(-1.0, -0.8, 0.0), other_t)})
+    cases = (((0.6, 0.6, 0.6), False),     # late whole frame, 0.4 s: latency, plays on
+             ((0.6, 1.0, 1.0), True),      # own tag 0.4 s behind the ball and the other robot: hidden
+             ((1.0, 0.6, 1.0), True),      # ball 0.4 s behind: hidden
+             ((0.85, 0.85, 1.0), False),   # both 0.15 s behind the other robot: not yet
+             ((0.35, 0.35, 0.35), True))   # whole frame 0.65 s old: a camera stall
+    for (me_t, ball_t, other_t), held in cases:
+        b = Brain(BLUE, WF)
+        b.out, b.last_t = Cmd(0.5, 0.0, 0.0), 0.95
+        _c, d = b.decide(at_goal(1.0, me_t, ball_t, other_t), q)
+        assert (d.get("blind") == "goal") == held, (me_t, ball_t, other_t, d.get("blind"))
+    assert TUNE["blind_goal_s"] > 0.57   # above the floor's p99 frame age
+
+
 def test_blind_walk_stops_after_blind_max_m_in_every_mode():
     """Own tag hidden: the dead-reckoned walk since the last fix is bounded by distance (blind_max_m), not only by
     time, in every mode (vs a human, with a Coach task, goto); stopped until a newer fix."""
