@@ -177,7 +177,7 @@ places) → **restart** (play resumes once the ball is seen still,
 `ball_settle_s` within `ball_rest_m`, anywhere in the field; `restart_mode=kickoff` walks back to the spots
 instead) → … → **full_time** at `match_s`. Pause (P) ramps everyone to zero and freezes the clock; a playing robot that
 falls or latches (E-STOP, It fell) pauses the match too (BLUE DOWN; every robot stops at once; Get up, then Resume, or
-Resume without BLUE), and so does a playing robot losing its link (BLUE NO LINK) or no playing robot seen for 3 s (NO
+Resume without BLUE), and so does a playing robot without its link for 5 s (BLUE NO LINK; a shorter drop only holds that robot) or no playing robot seen for 3 s (NO
 CAMERA). A goal that rolls in during a pause from play counts; Resume then goes to the after-goal restart. One match at a
 time: Kickoff / Start, tests, free play and a preset load are refused while a match runs; only Restart and End (both
 ask) or full time end it. Reset (walk to the kickoff spots) is refused while paused. A pause nobody resumes for `pause_end_s` (180 s; held

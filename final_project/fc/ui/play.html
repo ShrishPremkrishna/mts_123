@@ -279,11 +279,16 @@ function pausePanel(s, f) {
 // ---- game controls: Start, Pause / Resume, Restart, End; who plays; match length ----
 const LENGTHS = [60, 90, 120, 150, 180, 240, 300];
 const avail = (name) => ops.get(name) ? ops.avail(name) : { enabled: false, reason: "not in this app yet" };
-// one big button: title, one-line state, pending -> sent / not sent at once (kit.press)
+// one big button: title, one-line state, pending -> sent / not sent at once (kit.press). A double click is one press:
+// PAUSE / RESUME / GO NOW are one button whose action changes with the match, so the second click of a double click
+// landed on the next action and undid the first (Dec 3 audit). The stops and the robot cards are not held back.
+const gbtnAt = new Map();        // k -> when its last press was taken
 function gbtn(k, title, line, { tone, enabled, run }) {
   const p = pressOf(k);
   return h("button", { class: "gbtn", type: "button", "data-k": k, "data-tone": enabled ? tone || null : null, "aria-disabled": String(!enabled),
-    title: line, onclick: (e) => { e.currentTarget.blur(); if (!enabled) { toast(line, "bad"); return; } press(k, run); } },
+    title: line, onclick: (e) => { e.currentTarget.blur(); if (!enabled) { toast(line, "bad"); return; }
+      const now = performance.now(); if (now - (gbtnAt.get(k) ?? -1e9) < 700) return;
+      gbtnAt.set(k, now); press(k, run); } },
     h("b", null, title, p ? h("em", { "data-level": p.level }, p.text) : null), h("small", null, line));
 }
 const opRun = (name, args = {}, opts = {}) => () => ops.run(name, args, opts);

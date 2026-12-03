@@ -98,6 +98,19 @@ def test_failed_background_status_makes_the_phase_unknown_not_a_stale_ready(app)
     assert "blue" not in app.robot_phase
     su = setup(app, "blue")
     assert su["state"] == "UNKNOWN" and su["primary"]["op"] == "robot.status"
+    # ... but a READY robot whose bridge still acks stays ready: the acks are live evidence, the lost ssh is not
+    # (eduroam: one failed status right after a good Ready refused Start until Check)
+    app._set_phase("blue", "ready")
+    link, lstat = app.link, app._lstat
+    app.link, app._lstat = object(), {"blue": {"connected": True}}
+    try:
+        app._refresh_status("blue")
+        assert app.robot_phase["blue"] == "ready"
+        app._lstat = {"blue": {"connected": False}}
+        app._refresh_status("blue")
+        assert "blue" not in app.robot_phase
+    finally:
+        app.link, app._lstat = link, lstat
 
 
 def test_operator_estop_needs_an_explicit_action_but_home_stays_reachable(app):

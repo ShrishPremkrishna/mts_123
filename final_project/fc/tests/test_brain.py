@@ -1208,6 +1208,34 @@ def test_coach_shadow_jockeys_facing_the_ball_and_reports_debug():
     assert d["possession"] == "blue" and d["intent"] == "goal-side" and len(d["shadow"]) == 2
 
 
+def test_jockey_heading_has_hysteresis_no_turn_bursts_on_tag_noise():
+    """Floor run 20261202T105229Z: the standing defender started a minimum-wz turn and dropped it again within 0.3 s,
+    34 times in 243 s (a 10 deg deadband with one threshold). Now it turns above 10 deg off the ball and lets go
+    below 5: with 1 deg of yaw noise a robot 7 deg off does not turn, and one on the 10 deg edge or 25 deg off
+    starts once and keeps turning (the pose here never moves)."""
+    import random
+    rnd = random.Random(5)
+    q = {**COACH, "coach_task": "defend", "goto_db_deg": 6.0}
+    for off_deg, turns in ((7.0, False), (10.0, True), (25.0, True)):
+        b = Brain(BLUE, WF)
+        B = (0.5, 0.3)
+        J, _ = b._shadow(B, q)
+        yaw = math.atan2(B[1] - J[1], B[0] - J[0]) - math.radians(off_deg)
+        wz = []
+        for i in range(90):
+            t = i / 30
+            w = World(t, Ball(B[0], B[1], 0, 0, t), {
+                "blue": RobotObs("blue", Pose(J[0], J[1], yaw + math.radians(rnd.gauss(0, 1.0))), t),
+                "red": RobotObs("red", Pose(1.0, 0.5, 3.0), t)})
+            c, d = b.decide(w, q)
+            b.sent(c)
+            assert d["phase"] == "jockey"
+            wz.append(c.wz)
+        on = [x != 0.0 for x in wz]
+        assert sum(a != z for a, z in zip(on, on[1:])) <= 1 and any(on) == turns, off_deg
+        assert not [x for x in wz if 0.0 < abs(x) < TUNE["wz_floor"] - 1e-9]
+
+
 def test_opp_guard_brakes_before_the_other_robot():
     b = Brain(BLUE, WF)
     q = {**COACH, "coach_task": "defend", "aggression": 0.0}
@@ -1431,14 +1459,46 @@ def test_small_vx_reversal_hold_flag_and_guards_only_slow():
 
 def test_defender_hold_is_calm_in_a_deadband_and_sharp_for_a_shot():
     """Dec 1 floor: the shadow / keeper hold chattered (gain 6, no deadband, sway / shuffle). Now k_hold outside
-    hold_db_m; a shot coming: k_goalie."""
-    assert Brain._hold(TUNE["hold_db_m"], 0.0, False, P) == (0.0, 0.0)
-    small = TUNE["hold_db_m"] + 0.5 * TUNE["hold_vmin"] / TUNE["k_hold"]   # under the walker's minimum speed: 0
-    assert Brain._hold(small, 0.0, False, P) == (0.0, 0.0)
-    vx, _ = Brain._hold(0.16, 0.0, False, P)
+    hold_db_m; a shot coming: k_goalie. At rest it starts only once the error asks for hold_vmin; moving it never
+    asks for less and stops inside the deadband (two thresholds: the resting place is not on the on / off step)."""
+    b = Brain(BLUE, WF)
+    start = TUNE["hold_db_m"] + TUNE["hold_vmin"] / TUNE["k_hold"]
+    assert b._hold(TUNE["hold_db_m"], 0.0, False, P) == (0.0, 0.0)
+    assert b._hold(start - 0.005, 0.0, False, P) == (0.0, 0.0)   # at rest, under the walker's minimum speed: 0
+    vx, _ = b._hold(0.16, 0.0, False, P)
     assert abs(vx - TUNE["k_hold"] * (0.16 - TUNE["hold_db_m"])) < 1e-9
+    assert b._hold(start - 0.005, 0.0, False, P)[0] == TUNE["hold_vmin"]   # moving: on, at the minimum speed ...
+    assert b._hold(TUNE["hold_db_m"] - 0.001, 0.0, False, P) == (0.0, 0.0)  # ... until inside the deadband
+    assert b._hold(start - 0.005, 0.0, False, P) == (0.0, 0.0)   # and at rest again below the start threshold
     assert TUNE["k_hold"] * 0.3 <= 0.6   # gain x worst-case loop delay (camera 0.15 + walker 0.15 s)
-    assert Brain._hold(0.05, 0.0, True, P)[0] == TUNE["k_goalie"] * 0.05
+    assert b._hold(0.05, 0.0, True, P)[0] == TUNE["k_goalie"] * 0.05
+
+
+def test_defender_hold_does_not_chatter_at_its_resting_place():
+    """Floor runs 20261202T090914Z / T105229Z: the jockeying defender's command flipped (0.02, 0.017, 0) <-> (0, 0, 0)
+    on alternate ticks, 37-89 bursts a match. One threshold switched the hold on and off, the robot came to rest on
+    it, and the hold error counts our own last command (act_lag_s ahead), so the command switched itself off and
+    on again. A robot standing where the old hold stopped it, tag noise 2 mm: it stays at rest."""
+    import random
+    rnd = random.Random(3)
+    q = {**COACH, "coach_task": "defend"}
+    for off in (0.079, 0.081, 0.083):
+        b = Brain(BLUE, WF)
+        B = (0.5, 0.3)
+        J, on_line = b._shadow(B, q)
+        yaw = math.atan2(B[1] - J[1], B[0] - J[0])
+        x, y = J[0] - off * math.cos(yaw + 0.7), J[1] - off * math.sin(yaw + 0.7)
+        go = []
+        for i in range(150):
+            t = i / 30
+            w = World(t, Ball(B[0], B[1], 0, 0, t), {
+                "blue": RobotObs("blue", Pose(x + rnd.gauss(0, 0.002), y + rnd.gauss(0, 0.002), yaw), t),
+                "red": RobotObs("red", Pose(1.0, 0.5, 3.0), t)})
+            c, d = b.decide(w, q)
+            b.sent(c)
+            assert not on_line and d["phase"] == "jockey"
+            go.append(abs(c.vx) + abs(c.vy) + abs(c.wz) > 1e-9)
+        assert sum(a != z for a, z in zip(go, go[1:])) <= 2, off
 
 
 def test_striker_aims_at_the_open_side_away_from_the_keeper():

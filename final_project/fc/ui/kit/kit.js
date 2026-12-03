@@ -130,7 +130,7 @@ export function createToast() {
   const el = h("div", { class: "toast", role: "status" }); document.body.append(el);
   let t = 0;
   const f = (text, level) => { el.textContent = text; el.dataset.show = ""; if (level) el.dataset.level = level; else delete el.dataset.level;
-    clearTimeout(t); t = setTimeout(() => delete el.dataset.show, 2400); };
+    clearTimeout(t); t = setTimeout(() => delete el.dataset.show, level === "bad" ? 6000 : 2400); };   // a refusal's reason stays readable
   askNote = askNote || f;
   return f;
 }

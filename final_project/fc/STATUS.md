@@ -1,6 +1,6 @@
 # Pupper FC status
 
-**As of Wed Dec 2, 2026 night (fc-v1 @ bb3f67d; last floor session Dec 2, ~03:00 local).** Update this page when a
+**As of Thu Dec 3, 2026, demo day (last floor session on this laptop Dec 2, ~03:00 local; the Dec 3 changes below have not run on a robot).** Update this page when a
 capability changes; replace superseded claims instead of appending.
 Plan and the one open-threads list: [DEMO.md](DEMO.md). Floor procedure: [RUNBOOK.md](RUNBOOK.md). Contract: [SPEC.md](SPEC.md).
 App usage: [README.md](README.md). Pi side: [robot/README.md](robot/README.md). Laptop changes and how to undo them:
@@ -62,6 +62,9 @@ All of it is on fc-v1. The robot side changed on Dec 3 (bridge exit, power save,
 | **Phone 0.5× lens chosen by the app** (085bd07, Tej; private AVFoundation call, never raises, `FC_CAM_LENS=0` off); `run.sh` reads platform markers and starts offline (be07acc) | **robot** (Tej, Dec 2: switched at once); API checked on this Mac Dec 3 |
 | **Blind-at-goal hold ignores a late whole frame** (912ee42, from Tej) | **device-free**; log replay: Dec 2 holds 3.0 % → 2.3 % of near-goal ticks (Tej's laptop 24 % → 0.9 %) |
 | **Ball pick**: covers the shaded rim (62c3ae7, `FC_BALL_WIDEN=0` off), refuses the other saved ball's colour, the active profile sets the radius at start (9d4dea9); Tej's orange range in the orange profile | **device-free**; replay on 9 Dec 2 frames: 1 candidate each, ≤ 3 px added outside the ball |
+| **Defender shuffle and turn twitches** (Dec 3 audit): the position hold switched on and off at one threshold, the robot came to rest on it and the command flipped (0.02, 0.017, 0) ↔ 0 on alternate ticks (`090914Z` 37–47, `105229Z` 89–120 bursts a match, **robot** logs); the jockey's 10° heading deadband started and dropped minimum-wz turns (34 bursts ≤ 0.3 s in 243 s). Now two thresholds each: the hold starts at `hold_vmin` and runs to inside `hold_db_m`; the jockey turns above 10° and lets go below 5°, the 1v1 keeper uses `goto_db_deg` | **device-free** (tests reproduce the logged pattern); sim (10 matches, 4 seeds): defender goal-side 83 → 84 %, turn jerk 0.32 → 0.25; not on a robot |
+| **Link blips do not pause the match** (owner Dec 3: no hair trigger): no ack for 1 s still holds that robot at zero; the match pauses only after 5 s without its link (`LINK_PAUSE_S`), once per drop; a shorter drop plays on by itself. A READY robot whose bridge still acks stays READY when one status ssh fails (it refused Start until Check) | **device-free** |
+| **Operator screen** (Dec 3 audit, clicked through in the dry-run app): no status on hover (while it ran the big button vanished and E-stop moved into its place); E-stop keeps the right end of the card row; a double click on Pause / Resume / Go now is one press; a refusal's reason stays 6 s; no key names for keys this screen does not have | **device-free** (browser click-through, JS tests) |
 
 ## Robot 2 (`red`, tag 11)
 
@@ -72,6 +75,10 @@ back-right motor fidgets (joint-data check pending).
 ## Known limits
 
 - **Fence play**: the fixes above are device-free only. The body footprint is a guess until measured.
+- **Fence balls near a corner and at a post** (Dec 3 code trace, not floor-checked): a ball on a fence within ~0.3–0.5 m
+  of a corner has no reachable push (the attacker circles or presses, no clean hold; the corner latch is a 5 cm box),
+  and every side-fence push ends there. Attacker + keeper can pin a ball at a post; nothing detects "no progress".
+  The fence guard counts on sideways speed the shaping removes above vx 0.5. For now the referee frees these.
 - **Goals**: 1–0 in the last 300 s match; target ≥ 2 per game.
 - **Turning at a fence** is not guarded: the guard caps translation only, and a robot turning on the spot at 0.14 m
   can swing a body corner (reach ~0.21 m) into the fence.

@@ -414,7 +414,7 @@ def test_dry_run_walk_home_ready_mark_fallen_get_up(app, monkeypatch):
     st = card()
     assert st["state"] == "DOWN" and st["say"].startswith("BLUE FELL") and st["primary"]["op"] == "robot.getup"
     with app.lock:
-        assert app.not_ready("blue") == "BLUE down: Get up (G)"
+        assert app.not_ready("blue") == "BLUE down: Get up on its card"
     st = run("robot.getup", confirm=True)
     assert st["state"] == "READY" and "blue" not in app.estops
 

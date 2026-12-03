@@ -184,7 +184,8 @@ TUNE = {
     # will have done with the last command). Dec 1 floor logs: camera age 0.15-0.16 s (rolled forward by _predict),
     # command -> motion 0.14-0.16 s, tag noise ~2 mm median / 7 mm p90 per frame, plus gait sway. Gain k_hold so
     # k x delay stays <= 0.6 even if the prediction were worthless (0.3 s), hold_db_m deadband (gait sway), and a
-    # speed below hold_vmin (the walker barely moves under ~0.1 m/s) is zero; no sway / shuffle. A shot coming at the
+    # speed below hold_vmin (the walker barely moves under ~0.1 m/s) is never asked for: at rest until the error
+    # asks for hold_vmin, then at least hold_vmin until inside the deadband (_hold). A shot coming at the
     # mouth: k_goalie, no deadband (the old gain 6 everywhere oscillated: floor replay, jockey / guard reversals)
     "k_hold": 2.0, "hold_db_m": 0.05, "hold_vmin": 0.06, "k_goalie": 6.0,
     "goalie_vmax": 0.45,   # guard stays in the slow gait (0.75 -> 0.45 Nov 30: no gait-band steps in goal, -1 pt saves)
@@ -494,6 +495,7 @@ class Brain:
         self.guard_yaw = 0.0         # wide-mouth goalie: the sideways heading chosen (+-pi/2)
         self.clear_sw_t = -1e9       # wide-mouth goalie: last clear <-> guard switch
         self.jk: tuple | None = None  # coach: low-passed shadow point J (x, y, t)
+        self.hold_on = False         # defender hold: moving to its point (started at hold_vmin, until inside hold_db_m)
         self.ot: dict = {}           # other robots: id -> (t, x, y, vx, vy) last fix and low-passed velocity
         self.aim_side = 0.0          # aim_open_m: side of the attacked mouth away from its keeper (+-1 = +-y; 0 none)
         self.shot, self.shot_t = 0, -1e9  # shot_vx: 0 none, 1 strike, 2 release (since shot_t) (_shot)
@@ -1266,13 +1268,14 @@ class Brain:
             vy = p["k_vy"] * to_body(pose, dx, dy)[1]
         return Cmd(vx, vy, self._head_db(err, p["k_turn"] * err, p), tag)
 
-    def _head_db(self, err: float, wz: float, p: dict) -> float:
+    def _head_db(self, err: float, wz: float, p: dict, db_deg: float | None = None) -> float:
         """Heading deadband with hysteresis, matched to the robot's heading hold (it replaces a walking |wz| < 0.1
         with its own IMU hold): below goto_db_deg of heading error we send wz exactly 0 so the IMU hold steers;
         we take the turn back only above twice that, and then never with less than wz_floor (no (0, 0.1) dither).
         Floor Dec 1: goto sat 28-43 % of frames inside the 0.1 band, crossing it 1.5-4.6 times a second. A big error
-        (a real turn) always turns; stops are untouched. goto_db_deg 0 = off."""
-        db = math.radians(p["goto_db_deg"])
+        (a real turn) always turns; stops are untouched. goto_db_deg 0 = off. db_deg: this band instead of the
+        setting (the jockey's)."""
+        db = math.radians(p["goto_db_deg"] if db_deg is None else db_deg)
         if db <= 0:
             return wz
         self.head_on = abs(err) > (db if self.head_on else 2 * db)
@@ -1801,12 +1804,14 @@ class Brain:
                 dbg["via"] = [round(W[0], 3), round(W[1], 3)]
             return self._goto(pose, W, p, vret, others, slow_r=0.2 if W is G else 0.0, allow_back=True, tag="return",
                               back_blend=p["return_back_vx"]), dbg
-        if jockey:  # face the ball, mirror it sideways, stay in the trot; a 10 deg deadband
+        if jockey:  # face the ball, mirror it sideways, stay in the trot. Heading: turn above 10 deg off the ball,
+            # let go below 5 (_head_db; 15 / 7.5 cost the defender its goal-side place in sim, 83 -> 74 %). The one-threshold 10 deg deadband before started a turn at the minimum wz
+            # and dropped it on tag noise: 34 turn bursts <= 0.3 s in 243 s standing (floor run 20261202T105229Z)
             herr = wrap(math.atan2(B[1] - pose.y, B[0] - pose.x) - pose.yaw)
-            herr = math.copysign(max(0.0, abs(herr) - math.radians(10)), herr)
             bx, by = to_body(pose, *self._hold(*ahead, False, p))
             vm = min(p["goalie_vmax"], p["gait_lo"])
-            return Cmd(clamp(bx, -vm, vm), by, p["k_turn"] * herr, "jockey"), {"phase": "jockey", "target": tgt}
+            return Cmd(clamp(bx, -vm, vm), by, self._head_db(herr, p["k_turn"] * herr, p, 5.0), "jockey"), \
+                {"phase": "jockey", "target": tgt}
         # body parallel to the goal line: forward/back walking slides along it
         yaw_des = math.pi / 2 if abs(wrap(pose.yaw - math.pi / 2)) <= math.pi / 2 else -math.pi / 2
         if gm > 0:  # wide mouth: keep the chosen way round unless clearly the other (no flip-flop at the tie)
@@ -1818,7 +1823,9 @@ class Brain:
         herr = wrap(yaw_des - pose.yaw)
         if gm > 0:  # wide mouth: a heading deadband (15 deg) so gait wobble is not chased with turn reversals
             herr = math.copysign(max(0.0, abs(herr) - math.radians(15)), herr)
-        return Cmd(bx, by, p["k_turn"] * herr, "guard"), {"phase": "guard", "target": tgt}
+            return Cmd(bx, by, p["k_turn"] * herr, "guard"), {"phase": "guard", "target": tgt}
+        # the 1v1 keeper stands on its line: the heading deadband with hysteresis (goto_db_deg), like every walk
+        return Cmd(bx, by, self._head_db(herr, p["k_turn"] * herr, p), "guard"), {"phase": "guard", "target": tgt}
 
     def _sweep(self, pose: Pose, B, bv, others, p: dict):
         """Keeper sweep (gk_sweep_v on; Dec 2 floor, run 20261202T081924Z t 138-144 s: a dead ball just inside the
@@ -1882,15 +1889,21 @@ class Brain:
         vx, vy = vx - vin * gx, vy - vin * gy
         return Cmd(c * vx + sn * vy, -sn * vx + c * vy, cmd.wz, cmd.tag)
 
-    @staticmethod
-    def _hold(dx: float, dy: float, shot: bool, p: dict) -> tuple[float, float]:
-        """World velocity holding a point (dx, dy) away: k_hold outside the hold_db_m deadband, zero below hold_vmin
-        (k_goalie, no deadband, while a shot comes)."""
+    def _hold(self, dx: float, dy: float, shot: bool, p: dict) -> tuple[float, float]:
+        """World velocity holding a point (dx, dy) away (k_goalie, no deadband, while a shot comes). At rest it starts
+        once the error asks for hold_vmin (hold_db_m + hold_vmin / k_hold away); moving it is k_hold outside the
+        hold_db_m deadband, never under hold_vmin, and stops inside the deadband. Two thresholds, because with one the
+        robot came to rest on the on / off step and the error counts our own last command (act_lag_s ahead): the
+        command switched itself off and on on alternate ticks (floor runs 20261202T090914Z / T105229Z, jockey)."""
         if shot:
+            self.hold_on = True
             return p["k_goalie"] * dx, p["k_goalie"] * dy
         d = math.hypot(dx, dy)
         v = p["k_hold"] * max(0.0, d - p["hold_db_m"])
-        k = v / d if d > 1e-9 and v >= p["hold_vmin"] else 0.0
+        self.hold_on = d > p["hold_db_m"] if self.hold_on else v >= p["hold_vmin"]
+        if not self.hold_on:
+            return 0.0, 0.0
+        k = max(v, p["hold_vmin"]) / d
         return k * dx, k * dy
 
     def _gk_target(self, B, bv, x_line: float, approach: float, t: float, p: dict, pose: Pose | None = None):

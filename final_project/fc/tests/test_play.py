@@ -351,7 +351,7 @@ def test_health_link_rtt_warns_over_120_and_is_not_ready_over_250():
 def test_health_light_says_down_and_the_card_says_why():
     from fc.play import health
     h = lambda phase: health("camera", True, True, None, True, None, phase, False, False, estopped=True)  # noqa: E731
-    assert h("homed") == {"level": "bad", "text": "down: Get up (G)"}
+    assert h("homed") == {"level": "bad", "text": "down: Get up on its card"}
     assert "Home" in h("off")["text"]
 
 

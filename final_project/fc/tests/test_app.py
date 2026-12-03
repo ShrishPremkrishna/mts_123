@@ -852,7 +852,7 @@ def test_estop_latches_holds_zero_and_never_auto_clears(server):
     s = state(base)
     assert s["mode"] == "idle" and s["last_summary"]["result"] == "estop"           # the drive test ended
     assert s["estop"]["blue"]["confirmed"] and "Re-arm = Get up" in s["estop"]["blue"]["text"]
-    assert s["play"]["robots"]["blue"]["health"] == {"level": "bad", "text": "down: Get up (G)"}
+    assert s["play"]["robots"]["blue"]["health"] == {"level": "bad", "text": "down: Get up on its card"}
     assert any(b.get("kind") == "estop" for b in s["play"]["banners"])
     code, r = post(base, "/action", {"action": "test", "test": "step", "robot": "blue", "vx": 0.1})
     assert code == 400 and "estopped" in r["error"]                                 # refused while latched

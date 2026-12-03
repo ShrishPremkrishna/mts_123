@@ -98,7 +98,8 @@ Untested changes to check on first use, with troubleshooting: [RUNBOOK "Untested
 ### (c) Decisions (owner)
 
 Settled Dec 1 (see "Decided Dec 1" above). Still open:
-1. **Network watchdog** on the robots ("network works but unusable" → switch): yes/no after the CODA rehearsal.
+1. **Network watchdog** on the robots ("network works but unusable" → switch): Dec 3 audit recommends **no** for the
+   show: plain NetworkManager priorities plus the manual `net up <name>`; a link gap now pauses a match only after 5 s.
 2. **Gait for the show** (`gait_mode`): auto (today, default), trot (safest), or gallop, after test 13. Sim: gallop is
    fast only a few % of the time on this field, so it buys little speed; trot costs little in goals.
 3. **Shot** (`shot_vx`, off): leave off unless a floor run shows it scores without stalling at the keeper.
@@ -106,6 +107,12 @@ Settled Dec 1 (see "Decided Dec 1" above). Still open:
    the camera card, then Pick colour on the still ball under the show lights.
 5. **Keeper strength**: hold `gk_lag_s` 0.35 (Tej's 0.6 was measured while robots froze near the goals from laptop lag,
    now fixed); re-judge by goals in today's matches before changing it.
+6. **Fence ball near a corner** (Dec 3 audit, code trace): a ball on a side fence within ~0.3-0.5 m of a corner has
+   no reachable push stage; the attacker circles or presses it and only the 5 cm corner box makes it stand off.
+   Today: the referee moves those balls. Option: treat "no reachable stage" as a corner ball (a clean hold, bigger
+   referee zone); needs the owner's yes and a sim pass.
+7. **After an operator E-STOP** the card's big button is **Stack off** (re-home, ~2 min) and **Get up** (~45 s) is the
+   small one (Dec 1 decision). In a 3-4 min window Get up is the one wanted: swap, or keep and remember.
 
 ### (d) Explorations
 
@@ -149,7 +156,14 @@ Settled Dec 1 (see "Decided Dec 1" above). Still open:
    NetworkManager drop-in; until then Ready turns power save off at every start.
 8. **Flaky test**: `test_estop_ros.py::test_imu_freeze_lies_down_then_legs_off_and_latches` fails ~3 in 5 in Docker
    on the code before Dec 3 too (latch file not written within the wait); find why after the demo.
-9. **Test pruning** (deferred): move ~117 off-demo tests (overhead_perception appearance / approach / net and pipeline
+9. **Dec 3 audit, not changed** (each needs floor evidence first): `ttl_s` 0.25 is shorter than eduroam gaps may
+   be (robot stops, then steps back to speed): raise to 0.4-0.5 from the bench if `no acks 0.x s` lines appear;
+   `act_lag_s` 0.15 was measured on the LAN (over Tailscale add half the RTT); dribble sideways weave (period 1.2 s,
+   `dribble_k_vy` 3.0 × loop delay, try 2.0); an E-STOP pressed into a Wi-Fi stall is resent for 3 s only (card says
+   NOT CONFIRMED: press again); `fcctl ready` is not detached from ssh (a ≥ 20 s stall mid-Ready can leave a robot
+   standing without a bridge: E-STOP, Get up); no way to correct the score by hand; a bumped gamepad stick outranks
+   the laptop at the mux (check `mux.log`).
+10. **Test pruning** (deferred): move ~117 off-demo tests (overhead_perception appearance / approach / net and pipeline
    off-path groups, robot clone_live / provision, sim_eval smokes, rollcal_live) behind an opt-in marker.
 
 ## Failures on stage

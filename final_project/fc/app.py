@@ -117,6 +117,10 @@ REARM_OPS = {"ready", "getup"}                     # stand the robot and clear a
 STREAM_PHASES = ("starting", "homed", "standing", "ready")   # fcctl ready progress lines that are also status phases
 REJOIN_HOLD_S = 2.0       # after a re-arm the robot holds zero this long before play (the match is not paused)
 LINK_BACK_HOLD_S = 0.5    # link back after a drop: zero this long, then motion restarts from zero through the ramp
+# A playing robot with no link this long pauses the match. Shorter drops (a Wi-Fi roam, a Tailscale re-path on
+# eduroam) only hold that robot at zero; play goes on by itself when the link returns (owner Dec 3: no hair trigger;
+# before, any 1 s gap paused the match and needed Resume + the countdown).
+LINK_PAUSE_S = 5.0
 ALWAYS_OPS = {"stop", "down"}                      # never refused by a running op
 PROFILES_DIR = HERE / "robot" / "profiles"
 HOST_RE = re.compile(r"[A-Za-z0-9_.@-]{1,253}")   # robots.json host: [user@]name, no shell or ssh-option chars
@@ -919,6 +923,7 @@ class App:
         # sat at zero on its ttl, so the first packet after the return jumped to 0.45 m/s + 1.17 rad/s.)
         self.link_lost: set[str] = set()
         self.link_back: dict[str, float] = {}   # robot -> monotonic time its link-back hold ends
+        self.link_lost_t: dict[str, float] = {}  # robot -> when its link dropped; gone once that drop paused the match
         self.tilt: dict[str, TiltThrottle] = {}   # ack IMU tilt held high -> zero translation (brain.TiltThrottle)
         self._lstat: dict[str, dict] = {}
         self._sim_ev_n = 0
@@ -1166,6 +1171,7 @@ class App:
             if self.link_lost or self.link_back:
                 self.link_lost.clear()
                 self.link_back.clear()
+                self.link_lost_t.clear()
             return
         for r in self.active:
             st = lstat.get(r.id) or {}
@@ -1187,15 +1193,20 @@ class App:
             if not up and r.id not in self.link_lost:
                 self.link_lost.add(r.id)
                 self.link_back.pop(r.id, None)
+                self.link_lost_t[r.id] = now
                 self._restart_from_zero(r.id, "no_link")
                 if self.mode != "idle":
                     self.say(f"NO LINK to {r.id}: sending zero, brain and ramp reset", robot=r.id)
-                # a playing robot losing its link pauses the match like a fall (the clock ran to full time with both
-                # links lost: run 20261202T114551Z). Resume (P) goes on without it if the operator wants.
+            elif not up and now - self.link_lost_t.get(r.id, math.inf) >= LINK_PAUSE_S:
+                # a playing robot without its link for LINK_PAUSE_S pauses the match like a fall (the clock ran to
+                # full time with both links lost: run 20261202T114551Z), once per drop: Resume goes on without it
+                # if the operator wants.
                 if self.flow is not None and r.id in self.flow.cfg and self.flow.phase in ("countdown", "play"):
+                    del self.link_lost_t[r.id]
                     self._pause_match(f"{r.id.upper()} NO LINK")
             elif up and r.id in self.link_lost:
                 self.link_lost.discard(r.id)
+                self.link_lost_t.pop(r.id, None)
                 self._restart_from_zero(r.id, "link_back")
                 self.link_back[r.id] = now + LINK_BACK_HOLD_S
                 if self.mode != "idle":
@@ -1319,7 +1330,7 @@ class App:
             return None
         n, act = rid.upper(), (st["primary"] or {}).get("label")
         if st["state"] == "DOWN":
-            return f"{n} down: {act} (G)"
+            return f"{n} down: {act} on its card"
         return f"{n} not ready ({st['state'].lower()}): " + (f"{act} on its card" if act else st["label"] or "wait")
 
     def out_of_play(self, rid: str) -> str | None:
@@ -2582,8 +2593,8 @@ class App:
             return False
         if f.phase != "paused":
             f.pause(time.monotonic(), why)
-            self.say(f"{why}: match paused at {f.score['blue']}-{f.score['red']} (Resume = Get up robots, then P;"
-                     f" End match = E; ends by itself after {self._pause_end_words()} paused)")
+            self.say(f"{why}: match paused at {f.score['blue']}-{f.score['red']} (Get up the robots on their cards, then"
+                     f" Resume; or End; ends by itself after {self._pause_end_words()} paused)")
         elif why.startswith("E-STOP") or (why.endswith(" DOWN") and not f.pause_why.startswith("E-STOP")):
             f.pause_why = why          # a robot down while already paused: the prompt says so
         return True
@@ -3346,8 +3357,14 @@ class App:
                 self._take_status(rid, st, t_asked)
                 return
             break
-        # no answer: the old phase is not evidence any more (the card says Check, never a stale Ready / Home)
+        # no answer: the old phase is not evidence any more (the card says Check, never a stale Ready / Home).
+        # Except "ready" while its bridge still acks: the acks are the live evidence (the card's own READY rule; a
+        # robot that rebooted or lost its stack has no bridge), and one ssh lost on a slow network right after a
+        # good Ready must not un-ready the robot and refuse Start until someone presses Check.
         if rid in self.robot_phase and self.robot_phase_set_t.get(rid, -math.inf) <= t_asked:
+            if (self.robot_phase[rid] == "ready" and self.link is not None
+                    and (self._lstat.get(rid) or {}).get("connected")):
+                return
             self._set_phase(rid, None)
             self.say(f"robot {rid}: fcctl status failed (rc {None if p is None else p.returncode}): state unknown",
                      robot=rid)

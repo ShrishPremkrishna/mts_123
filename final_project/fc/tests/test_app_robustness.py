@@ -1022,21 +1022,33 @@ def test_acks_say_legs_off_only_on_evidence(tmp_path, monkeypatch):
 
 def test_link_or_camera_loss_pauses_a_match(idle):
     """Run 20261202T114551Z: both links lost ~9 s in, the camera picture gone, and the clock ran to full time 0-0.
-    A playing robot's link drop now pauses the match like a fall (Resume can go on without it, no re-pause); no
-    playing robot seen for KICKOFF_ABSENT_S (camera lost) pauses it too."""
+    A playing robot without its link for LINK_PAUSE_S pauses the match like a fall (Resume can go on without it, no
+    re-pause). A shorter drop (a Wi-Fi roam on eduroam) holds that robot at zero and play goes on by itself (owner
+    Dec 3: no hair trigger). No playing robot seen for KICKOFF_ABSENT_S (camera lost) pauses it too."""
+    from fc.app import LINK_PAUSE_S
     app = idle
     with app.lock:
         assert app._play_action("play_here", {})["ok"]
         f, now = app.flow, time.monotonic()
         f._set("play", now)
         app.link = object()
+        ok, lost = {"blue": {"connected": True}, "red": {"connected": True}}, {"blue": {"connected": True}, "red": {"connected": False}}
         try:
-            app._link_watch({"blue": {"connected": True}, "red": {"connected": True}}, now)
+            app._link_watch(ok, now)
             assert f.phase == "play"
-            app._link_watch({"blue": {"connected": True}, "red": {"connected": False}}, now)
+            app._link_watch(lost, now)                         # a blip: red held at zero, the match goes on
+            assert f.phase == "play" and "red" in app.link_lost and app._link_gate("red", now) == "no_link"
+            app._link_watch(lost, now + LINK_PAUSE_S - 0.1)
+            assert f.phase == "play"
+            app._link_watch(ok, now + LINK_PAUSE_S - 0.05)     # back in time: no pause, and the count starts again
+            assert f.phase == "play" and "red" not in app.link_lost
+            app._link_watch(lost, now + 10.0)
+            app._link_watch(lost, now + 10.0 + LINK_PAUSE_S - 0.1)
+            assert f.phase == "play"
+            app._link_watch(lost, now + 10.0 + LINK_PAUSE_S)   # gone for good: paused
             assert f.phase == "paused" and f.pause_why == "RED NO LINK"
             assert f.resume(now) and f.phase == "countdown"
-            app._link_watch({"blue": {"connected": True}, "red": {"connected": False}}, now)   # still lost: no re-pause
+            app._link_watch(lost, now + 30.0)   # still lost: no re-pause
             assert f.phase == "countdown"
         finally:
             app.link = None

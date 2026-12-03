@@ -162,6 +162,8 @@ button { font:inherit; color:inherit; background:none; border:0; padding:0; curs
 .card .st { color:var(--c-ink-2); font-weight:600; min-height:1.3em; }
 .card .acts { display:flex; gap:var(--s-2); flex-wrap:wrap; }
 .card .acts .btn[data-tone="go"] { flex:1; }
+/* E-stop keeps the right end of the row in every card state: it never slides to where Home / Ready was */
+.card .acts .btn[data-k="estop"] { margin-left:auto; }
 /* the robot card's physical instruction (PUT BLUE ON THE STAND): the biggest line while it applies */
 .card .say { font-size:var(--t-5); color:var(--c-ink); }
 .card .say[data-level="bad"] { color:var(--c-red-soft); } .card .say[data-level="ok"] { color:var(--c-ok); }

@@ -1241,7 +1241,7 @@ def health(source: str, active: bool, seen: bool, L: dict | None, has_link: bool
     if not active:
         return {"level": "off", "text": "not in this session"}
     if estopped:     # the card says why and what to do (robot_state); the light only says it is down
-        return {"level": "bad", "text": "down: Get up (G)" if phase != "off" else "down, stack off: Home on the stand"}
+        return {"level": "bad", "text": "down: Get up on its card" if phase != "off" else "down, stack off: Home on the stand"}
     if down_failed(op):
         return {"level": "bad", "text": "still standing? hold it, then E-STOP"}
     if imu_bad:

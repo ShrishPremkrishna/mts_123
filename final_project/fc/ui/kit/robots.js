@@ -20,14 +20,9 @@ const say = (pr) => ((pr.setup || {}).say || "").toLowerCase();
 
 // fcctl status now (or the one already running for this robot: never two) and wait for its result: the robot's play
 // state, or null (no answer / replaced by another op)
-const statusRuns = {};           // rid -> the reply promise of a status this page started ahead of a press (prefetch)
 async function freshStatus(ops, rid) {
   const o0 = ops.store.get().ops[rid];
   let seq = o0 && o0.running && o0.op === "status" ? o0.seq : null;
-  if (seq == null && statusRuns[rid]) {    // the prefetch's POST may still be on its way: its status is the one
-    const r = await statusRuns[rid];
-    if (r && r.ok && r.seq != null) seq = r.seq;
-  }
   if (seq == null) {
     const r = await ops.run("robot.status", { robot: rid });
     if (!r || !r.ok) return null;
@@ -234,7 +229,6 @@ const WORD = { UNKNOWN: "NOT CHECKED", OFF: "OFF", HOMED: "HOMED", READY: "READY
 const ROLE = { attack: "ATTACK", defend: "GOALIE", goto: "TO SPOT" };
 const TYPICAL_S = { ready: 30, getup: 20, down: 10, status: 5, battery: 5, stop: 5 };   // progress bar scale per op
 const HIDE_MORE = new Set(["battery", "fell"]);   // battery: the battery itself is the button; fell: It fell
-const prefetched = {};                            // rid -> when this page last ran a status ahead of a press
 // The link fact: on with its round trip (p95), or why not (lstat = /state link[rid], null without a link). Off and
 // probing: the link is trying every address it knows for the robot (link.py). On over Tailscale: relayed, slower.
 export function linkFact(s, rid) {
@@ -276,8 +270,7 @@ export function robotCard(s, r, ops) {
   // the actions, all visible: primary, It fell, the rest of the state's actions, E-stop
   const acts = [];
   if (real && p) acts.push(h("button", { class: "btn big", type: "button", "data-k": `primary-${p.k}`, "data-tone": mine ? null : "go",
-    "aria-disabled": String(mine), title: p.ask || p.label, onclick: () => setupPress(ops, r),
-    onpointerenter: () => prefetch(s, r, ops, p) }, mine ? "Checking…" : p.label));
+    "aria-disabled": String(mine), title: p.ask || p.label, onclick: () => setupPress(ops, r) }, mine ? "Checking…" : p.label));
   if (sim && latched) acts.push(btn("primary-getup", pk("getup", "Get up"), { class: "btn big", "data-tone": "go" },
     () => press(k("getup"), () => ops.run("estop.clear", { robot: r.id }, { done: `${n} back up (sim)` }))));
   if ((real && state === "READY") || (sim && !latched))
@@ -329,16 +322,9 @@ async function itFell(s, r, ops) {
   return ops.run("estop", { robot: r.id, fell: true }, { confirmed: true, done: `${NAME(r.id)} marked fallen: follow the steps on its card`, level: "bad" });
 }
 
-// Home / Ready / Re-arm need a status at most ~12 s old (else the press first runs one, over ssh: seconds). Pointing at
-// the button starts that status, so it is usually fresh by the click. Read-only (fcctl status), at most every 10 s.
-function prefetch(s, r, ops, p) {
-  const pr = s.play.robots[r.id] || {}, o = s.ops[r.id] || {};
-  if (p.op !== "robot.ready" || isFresh(pr) || o.running || busy.has(r.id)) return;
-  if (performance.now() - (prefetched[r.id] || -1e9) < 10000 || !(s.avail["robot.status"] || {}).enabled) return;
-  prefetched[r.id] = performance.now();
-  const run = statusRuns[r.id] = ops.run("robot.status", { robot: r.id });
-  run.finally(() => { if (statusRuns[r.id] === run) delete statusRuns[r.id]; });
-}
+// Home / Ready / Re-arm need a status at most ~12 s old: the press itself runs one (the button says Checking… and
+// stays where it is), then asks. No status on hover: while it ran the card was BUSY with no big button, so the button
+// under the pointer vanished and E-stop moved into its place (Dec 3 audit).
 
 // the Camera card: camera found / fps, field calibrated, ball seen; Fit field; field size, goals, ball colour and size
 // (setup, once per site: compact, all visible)
