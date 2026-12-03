@@ -66,6 +66,11 @@ neural_controller_default_alt:
 ''' + WALKER_PARAMS + '''    model_path: "$(find-pkg-share neural_controller)/launch/default_policy.json"
 
 
+neural_controller_student:
+  ros__parameters:
+''' + WALKER_PARAMS + '''    model_path: "$(find-pkg-share neural_controller)/launch/test_policy.json"
+
+
 estop_controller:
   ros__parameters:
     switch_button_indices: [0, 1]
@@ -73,6 +78,7 @@ estop_controller:
       [
         "neural_controller_default",
         "neural_controller",
+        "neural_controller_student",
       ]
 '''
 STOCK_LAUNCH = '''from launch_ros.parameter_descriptions import ParameterFile
@@ -213,7 +219,7 @@ def test_r3_list_untouched_without_liedown_and_refused_when_odd(stock, tmp_path)
     # a config with more switch buttons than names before ours would let a button select the lie-down: refused
     for d in ("src", "install"):
         p = tmp_path / d / "config.yaml"
-        p.write_text(STOCK_CONFIG.replace("switch_button_indices: [0, 1]", "switch_button_indices: [0, 1, 2]"))
+        p.write_text(STOCK_CONFIG.replace("switch_button_indices: [0, 1]", "switch_button_indices: [0, 1, 2, 3]"))
     with pytest.raises(so.OverlayError, match="R3 list"):
         so.build("stock", out(stock, "r9"), str(stock), liedown=True)
 
@@ -336,3 +342,101 @@ def test_cli_fails_loudly(tmp_path):
         p = subprocess.run([sys.executable, os.path.join(ROBOT, "stack_overlay.py"), *args, "--root", str(root)],
                            capture_output=True, text=True, env=env)
         assert p.returncode == 1 and p.stdout == "" and p.stderr.startswith("stack_overlay: "), p
+
+
+# ---------------------------------------------------------------- --kick (leg-kick controller, free kick)
+
+def fake_kick_policy(tmp_path, monkeypatch, **edit):
+    """A small policy shaped like policies/leg_kick.json; the sha pin follows it (monkeypatched)."""
+    p = {"kp": 5.5, "kd": 0.25, "default_joint_pos": STANCE, "joint_lower_limits": LIM_LO, "joint_upper_limits": LIM_HI,
+         "trick": {"name": "leg_kick", "clips": [{"name": n} for n in so.KICK_CLIPS]}, "layers": [[1.0]]}
+    p.update(edit)
+    path = tmp_path / "kick_src.json"
+    path.write_text(json.dumps(p))
+    monkeypatch.setattr(so, "KICK_SRC_POLICY", str(path))
+    monkeypatch.setattr(so, "KICK_POLICY_SHA", hh.sha256(str(path)))
+    return path
+
+
+def test_kick_off_by_default_changes_nothing(stock):
+    a = so.build("stock", out(stock, "a"), str(stock), liedown=True)
+    b = so.build("stock", out(stock, "b"), str(stock), liedown=True, kick=False)
+    assert a["kick"] is None and b["kick"] is None
+    cfg, src = yaml.safe_load(open(a["config"])), yaml.safe_load(STOCK_CONFIG)
+    assert cfg[so.KICK] == src[so.KICK]                                  # the student slot keeps its course policy
+    assert not os.path.exists(os.path.join(os.path.dirname(a["config"]), "kick_policy.json"))
+
+
+@pytest.mark.parametrize("liedown", [True, False])
+def test_stock_kick_on_with_the_real_policy(stock, liedown):
+    """--kick on: the course student slot runs the pinned kick policy (Nov 16 robot kicks); nothing else changes."""
+    r = so.build("stock", out(stock), str(stock), liedown=liedown, kick=True)
+    k = r["kick"]
+    assert r["verified"] and k["controller"] == so.KICK == "neural_controller_student"
+    assert k["sha256"] == so.KICK_POLICY_SHA and k["r3_deactivates"]
+    assert k["init_s"] == 2.0 and k["fade_s"] == 2.0                     # the slot's own course blend
+    assert open(k["policy"], "rb").read() == open(so.KICK_SRC_POLICY, "rb").read()      # bytes unchanged
+    assert os.path.dirname(k["policy"]) == os.path.dirname(r["config"])                 # run-dir copy
+    cfg, src = yaml.safe_load(open(r["config"])), yaml.safe_load(STOCK_CONFIG)
+    exp = dict(src[so.KICK]["ros__parameters"], model_path=k["policy"])
+    assert cfg[so.KICK]["ros__parameters"] == exp                        # only model_path changed
+    assert so.KICK not in cfg["controller_manager"]["ros__parameters"]   # no new controller
+    names = cfg["estop_controller"]["ros__parameters"]["controller_names"]
+    assert names == src["estop_controller"]["ros__parameters"]["controller_names"] + ([so.LIEDOWN] if liedown else [])
+    launch = open(r["launch"]).read()
+    assert "fc_kick_spawner" not in launch and launch.count('"--inactive"') == int(liedown)
+    compile(launch, "launch", "exec")
+
+
+def test_kick_refuses_a_policy_that_is_not_the_pinned_one(stock, tmp_path, monkeypatch):
+    bad = tmp_path / "other.json"
+    bad.write_text(open(so.KICK_SRC_POLICY).read() + " ")
+    monkeypatch.setattr(so, "KICK_SRC_POLICY", str(bad))
+    with pytest.raises(so.OverlayError, match="pinned"):
+        so.build("stock", out(stock), str(stock), kick=True)
+    assert not os.path.exists(os.path.join(out(stock), "config.yaml"))
+
+
+@pytest.mark.parametrize("edit,match", [
+    ({"kp": 6.0}, "gains"), ({"kd": 0.3}, "gains"),
+    ({"joint_upper_limits": [v + 0.1 for v in LIM_HI]}, "wider"),
+    ({"joint_lower_limits": [v - 0.1 for v in LIM_LO]}, "wider"),
+    ({"default_joint_pos": [0.3] + STANCE[1:]}, "stance"),
+    ({"trick": {"clips": [{"name": "stand_idle"}, {"name": "kick_right"}]}}, "clips"),
+    ({"trick": {"clips": [{"name": n} for n in so.KICK_CLIPS + ("spin",)]}}, "clips"),
+    ({"default_joint_pos": STANCE[:6]}, "12-joint")])
+def test_kick_policy_checks(stock, tmp_path, monkeypatch, edit, match):
+    fake_kick_policy(tmp_path, monkeypatch, **edit)
+    with pytest.raises(so.OverlayError, match=match):
+        so.build("stock", out(stock), str(stock), kick=True)
+
+
+def test_kick_policy_float32_stance_and_limits_pass(stock, tmp_path, monkeypatch):
+    # the real kick JSON stores float32 values: 3e-8 off the walker's, inside the 1e-6 tolerance
+    fake_kick_policy(tmp_path, monkeypatch, default_joint_pos=[v + 3e-8 for v in STANCE],
+                     joint_lower_limits=[v - 3e-8 for v in LIM_LO], joint_upper_limits=[v + 3e-8 for v in LIM_HI])
+    assert so.build("stock", out(stock), str(stock), kick=True)["kick"]["controller"] == so.KICK
+
+
+def test_kick_verify_catches_tampering(stock, tmp_path):
+    r = so.build("stock", out(stock), str(stock), liedown=True, kick=True)
+    raw = {"speed_cap": None, "heading_hold": "on", "hh_policy": None, "launch": r["launch"], "config": r["config"],
+           "liedown": r["liedown"], "kick": r["kick"]}
+    assert so.verify_stock(raw)
+    text = open(r["config"]).read()
+    open(r["config"], "w").write(text.replace(r["kick"]["policy"], r["kick"]["policy"] + ".x"))
+    with pytest.raises(so.OverlayError):
+        so.verify_stock(raw)
+    open(r["config"], "w").write(text)
+    open(r["kick"]["policy"], "a").write(" ")
+    with pytest.raises(so.OverlayError, match="kick policy"):
+        so.verify_stock(raw)
+    with pytest.raises(so.OverlayError):                    # a record without the kick: config differs
+        so.verify_stock({**raw, "kick": None})
+
+
+def test_cli_kick_option(stock):
+    env = {**os.environ}
+    p = subprocess.run([sys.executable, os.path.join(ROBOT, "stack_overlay.py"), "stock", out(stock), "--kick", "maybe",
+                        "--root", str(stock)], capture_output=True, text=True, env=env)
+    assert p.returncode == 2 and "--kick" in p.stderr

@@ -184,6 +184,12 @@ def _flow_phase(app):
     return app.flow.phase if app.flow else None
 
 
+def _fk_place(app):
+    """The free kick waits for the ball at the kicker's paw (GO NOW skips that wait)."""
+    f = app.flow
+    return bool(f and f.phase == "free_kick" and f.fk and f.fk["stage"] == "place")
+
+
 def _need_match(app):
     return {} if app.flow else {"reason": "no match running"}
 
@@ -227,7 +233,8 @@ def _when_kickoff(app):
     unready = [w for w in (app.not_ready(r) for r in app.playing) if w]   # the same check as the mode tiles
     if unready:
         return {"reason": "; ".join(unready)}
-    return {}
+    fk = app.free_kick_refusal()
+    return {"reason": fk} if fk else {}
 
 
 def _when_play_here(app):
@@ -253,11 +260,16 @@ def _when_reposition(app):
 
 
 def _when_start_now(app):
-    return {} if _flow_phase(app) in ("kickoff", "restart") else {"reason": "only while waiting for kickoff or a restart"}
+    if _flow_phase(app) in ("kickoff", "restart") or _fk_place(app):
+        return {}
+    return {"reason": "only while waiting for kickoff, a restart or the free-kick ball"}
 
 
 def _when_pause(app):
-    return {} if _flow_phase(app) in ("countdown", "play", "goal", "celebrate") else {"reason": "nothing to pause"}
+    if _flow_phase(app) in ("countdown", "play", "goal", "celebrate") or (
+            _flow_phase(app) == "free_kick" and not _fk_place(app)):
+        return {}
+    return {"reason": "nothing to pause"}
 
 
 def _when_resume(app):
@@ -307,19 +319,22 @@ def _play(app, action, **body):
         return app._play_action(action, body)
 
 
-@op("match.kickoff", "Kickoff", "New match: robots walk to their kickoff spots, countdown, play.", "match",
+@op("match.kickoff", "Kickoff", "New match: robots walk to their kickoff spots, countdown, play. With the free_kick "
+    "param on and two robots, a free kick comes first (its winner gets the first ball).", "match",
     key="K", safety="match", when=_when_kickoff)
 def _kickoff(app, a):
     return _play(app, "kickoff")
 
 
-@op("match.play_here", "Start", "New match from where everything is now (no kickoff walk): countdown, play.",
+@op("match.play_here", "Start", "New match from where everything is now (no kickoff walk): countdown, play. "
+    "With the free_kick param on and two robots: a free kick, then the kickoff.",
     "match", safety="match", when=_when_play_here)          # no key: P (pause / resume) never starts a match
 def _play_here(app, a):
     return _play(app, "play_here")
 
 
-@op("match.restart", "Restart", "Start over: a new match at 0-0 from where everything is now (countdown, play).",
+@op("match.restart", "Restart", "Start over: a new match at 0-0 from where everything is now (countdown, play; "
+    "never a free kick).",
     "match", safety="match", when=_when_restart,
     ask="This match ends and a new one starts at 0-0, from where everything is now.",
     confirm=P("bool", "must be true", required=True, choices=[True]))
@@ -327,7 +342,8 @@ def _restart(app, a):
     return _play(app, "restart")
 
 
-@op("match.start_now", "Start now", "Skip the wait for kickoff positions or a still ball.", "match",
+@op("match.start_now", "Start now", "Skip the wait for kickoff positions or a still ball (free kick: the wait for "
+    "the ball at the kicker's paw).", "match",
     key="P", safety="match", when=_when_start_now)
 def _start_now(app, a):
     return _play(app, "start_now")

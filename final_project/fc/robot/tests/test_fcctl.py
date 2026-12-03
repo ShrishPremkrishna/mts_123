@@ -311,6 +311,38 @@ def test_lean_option_recorded_and_refused_without_profile_support(fc):
     assert lock_holders(fc.root) == []
 
 
+def test_kick_option_recorded_passed_to_the_bridge_and_refused_without_profile_support(fc):
+    # a profile without PROFILE_KICK refuses --kick on before anything starts; bad values are refused
+    r = fc("start", "fake", "--confirm", "--kick", "on")
+    assert r["ok"] is False and "no kick controller" in r["error"], r
+    assert fc("start", "fake", "--confirm", "--kick", "maybe")["error"].startswith("--kick needs on|off")
+    (fc.robot / "profiles" / "fakekick.sh").write_text(FAKE_OPT_PROFILE + "\nPROFILE_KICK=k\n")
+    (fc.robot / "stack_overlay.py").write_text(FAKE_HH_TOOL.replace(
+        '"liedown": None,',
+        '"liedown": None, "kick": {"controller": "k", "init_s": 0.5, "fade_s": 1.0} if "--kick" in a else None,'))
+    start = fc("start", "fakekick", "--confirm", "--kick", "on")
+    assert start["ok"] and start["kick"] == "on", start
+    run_dir = sorted((fc.root / "runs").iterdir())[-1]
+    argv = json.loads((run_dir / "overlay_argv.json").read_text())
+    assert argv[argv.index("--kick") + 1] == "on"
+    assert fc("status")["kick"] == "on"
+    rc, out = fc.lines("ready", "--kick", "off")          # changing it means a new start: refused
+    assert rc == 1 and "kick on" in out[-1]["msg"], out
+    rc, out = fc.lines("ready", "--confirm", "--stand-now")
+    assert rc == 0, out
+    bargv = json.loads((fc.root / "bridge_argv.json").read_text())
+    assert bargv[bargv.index("--kick") + 1] == "k" and float(bargv[bargv.index("--kick-blend-s") + 1]) == 1.5
+    assert fc("stop")["ok"]
+    # default off: no overlay for it, status "off", the bridge gets no --kick
+    start = fc("start", "fakekick", "--confirm")
+    assert start["ok"] and start["kick"] == "off", start
+    assert fc("status")["kick"] == "off"
+    rc, out = fc.lines("ready", "--confirm", "--stand-now")
+    assert rc == 0 and "--kick" not in json.loads((fc.root / "bridge_argv.json").read_text()), out
+    assert fc("stop")["ok"]
+    assert lock_holders(fc.root) == []
+
+
 # ---------------------------------------------------------------- ready / down / status phase / boot
 def phases(lines):
     return [l["phase"] for l in lines]

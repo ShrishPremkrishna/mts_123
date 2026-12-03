@@ -38,6 +38,13 @@ Options (any combination; each start gets a fresh OUT_DIR = RUN_DIR/overlay):
                        estop_controller/fcctl name them. fcctl's stock default is on.
   --camera on          with --lean on: keep camera_node (the onboard camera, for later use). No effect
                        with --lean off (the stock list already has it).
+  --kick on            stock only (default off): the course student slot `neural_controller_student` runs the
+                       leg kick, as in the Nov 16 robot kicks: its model_path points to a run-dir copy of
+                       policies/leg_kick.json (sha256 pinned: KICK_POLICY_SHA; clips stand_idle, kick_right,
+                       kick_left); every other slot parameter stays the course's (blend 2 s + 2 s). Refused if the
+                       policy's kp/kd exceed the walker's, its joint limits are wider, or its default_joint_pos is
+                       not the walker's stance. The slot is already in the R3 list. drive_bridge.py activates it
+                       for a signed laptop kick request (KickPlay); gamepad square also selects it: do not press it.
 
 Run on the Pi with system python3 (PyYAML from ROS). Writes only under OUT_DIR, which must lie inside
 --root. Every output is re-read and verified (YAML parsed and compared key by key with the source plus
@@ -89,6 +96,15 @@ LIEDOWN_SPAWNER = (
 LEAN_NODES = ("foxglove_bridge", "camera_node")
 CAMERA_NODE = "camera_node"
 LEAN_MARK = "  # FC v1 lean overlay: not launched"
+
+# The leg kick runs in the course's student slot, as in the Nov 16 robot kicks on the course stack (2 of 2 hits):
+# the slot keeps its own course parameters (blend 2 s + 2 s, the walker's stance and gains); only its model_path
+# points to the pinned kick policy. No new controller, spawner or R3 name (the slot is already in all of them).
+KICK = "neural_controller_student"
+KICK_SRC_POLICY = os.path.join(HERE, "policies", "leg_kick.json")
+# Same bytes as gemini_pupper/tricks/operator/leg_kick/policy.json (robot/tests/test_stack_overlay.py checks it).
+KICK_POLICY_SHA = "9c841f2680d0747cb4fd484bd99218e2f661ac5e4257076f0a8027a76e22fc81"
+KICK_CLIPS = ("stand_idle", "kick_right", "kick_left")
 
 
 OverlayError = hh.OverlayError   # one refusal type (exit status 1 with the message) for both modules
@@ -227,6 +243,36 @@ def _verify_liedown_policy(r, walker_policy):
             raise OverlayError("lie-down policy joint limits are wider than the walker's")
 
 
+def kick_policy(src, out, walker_policy):
+    """Copy the pinned leg-kick policy into the run (bytes unchanged) after its checks."""
+    if hh.sha256(src) != KICK_POLICY_SHA:
+        raise OverlayError("%s sha256 is not the pinned %s..." % (src, KICK_POLICY_SHA[:12]))
+    _check_kick_policy(json.load(open(src)), walker_policy)
+    os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
+    shutil.copyfile(src, out)
+    return {"policy": os.path.abspath(out), "sha256": hh.sha256(out), "source": src}
+
+
+def _check_kick_policy(k, walker_policy):
+    clips = [c.get("name") for c in ((k.get("trick") or {}).get("clips") or []) if isinstance(c, dict)]
+    if sorted(clips) != sorted(KICK_CLIPS):
+        raise OverlayError("kick policy clips %s, expected %s" % (clips, list(KICK_CLIPS)))
+    w = json.load(open(walker_policy))
+    if not (k.get("kp", 1e9) <= w.get("kp", 0) and k.get("kd", 1e9) <= w.get("kd", 0)):
+        raise OverlayError("kick policy gains (kp %s kd %s) exceed the walker's (kp %s kd %s)"
+                           % (k.get("kp"), k.get("kd"), w.get("kp"), w.get("kd")))
+    for key in ("joint_lower_limits", "joint_upper_limits", "default_joint_pos"):
+        a, b = k.get(key), w.get(key)
+        if not (isinstance(a, list) and isinstance(b, list) and len(a) == len(b) == 12):
+            raise OverlayError("kick or walker policy has no 12-joint %s" % key)
+    # float32 in the kick JSON: 1e-6 tolerance
+    if any(p < q - 1e-6 for p, q in zip(k["joint_lower_limits"], w["joint_lower_limits"])) or \
+            any(p > q + 1e-6 for p, q in zip(k["joint_upper_limits"], w["joint_upper_limits"])):
+        raise OverlayError("kick policy joint limits are wider than the walker's")
+    if any(abs(p - q) > 1e-6 for p, q in zip(k["default_joint_pos"], w["default_joint_pos"])):
+        raise OverlayError("kick policy default_joint_pos differs from the walker's stance")
+
+
 def liedown_params(walker_params, policy_path):
     """The lie-down instance's ros__parameters: the walker's, with only these differences."""
     p = copy.deepcopy(walker_params)
@@ -245,7 +291,7 @@ def lean_removed(lean, camera):
     return [n for n in LEAN_NODES if not (n == CAMERA_NODE and camera == "on")]
 
 
-def build_stock(out_dir, speed_cap=None, heading_hold="on", liedown=False, removed=(), back_cap=None):
+def build_stock(out_dir, speed_cap=None, heading_hold="on", liedown=False, removed=(), back_cap=None, kick=False):
     yaml = _yaml()
     out_dir = os.path.abspath(out_dir)
     os.makedirs(out_dir, exist_ok=True)
@@ -254,7 +300,7 @@ def build_stock(out_dir, speed_cap=None, heading_hold="on", liedown=False, remov
         if hh.sha256(os.path.join(hh.STOCK_NC, name)) != hh.sha256(os.path.join(hh.STOCK_INSTALLED, name)):
             raise OverlayError("stock %s: src and installed copies differ; refusing" % name)
     r = {"speed_cap": speed_cap, "back_cap": back_cap, "heading_hold": heading_hold, "liedown": None,
-         "hh_policy": None, "removed": list(removed)}
+         "hh_policy": None, "removed": list(removed), "kick": None}
     cfg = open(os.path.join(hh.STOCK_NC, "config.yaml")).read()
     src_cfg = yaml.safe_load(cfg)
     if heading_hold == "off":
@@ -279,10 +325,19 @@ def build_stock(out_dir, speed_cap=None, heading_hold="on", liedown=False, remov
         cfg = cfg.rstrip("\n") + "\n\n\n# FC v1 gentle lie-down (fc/robot/stack_overlay.py)\n" + \
             yaml.safe_dump({LIEDOWN: {"ros__parameters": params}}, sort_keys=False, default_flow_style=None, width=200)
         r["liedown"] = {"controller": LIEDOWN, "pose": LIE_POSE, "init_s": LIEDOWN_INIT_S, "r3_deactivates": True, **lp}
+    if kick:
+        kp = kick_policy(KICK_SRC_POLICY, os.path.join(out_dir, "kick_policy.json"),
+                         os.path.join(hh.STOCK_NC, "default_policy.json"))
+        sp = (src_cfg.get(KICK) or {}).get("ros__parameters")
+        if not sp or "model_path" not in sp:
+            raise OverlayError("stock config.yaml has no %s model_path" % KICK)
+        cfg = set_param(cfg, KICK, "model_path", json.dumps(kp["policy"]))
+        r["kick"] = {"controller": KICK, "init_s": float(sp["init_duration"]), "fade_s": float(sp["fade_in_duration"]),
+                     "clips": list(KICK_CLIPS), "r3_deactivates": True, **kp}
     cfg_path = os.path.join(out_dir, "config.yaml")
     with open(cfg_path, "w") as f:
         f.write(cfg)
-    launch = hh.STOCK_LAUNCH_PAT.sub(json.dumps(cfg_path), _stock_launch_src(liedown, removed))
+    launch = hh.STOCK_LAUNCH_PAT.sub(json.dumps(cfg_path), _stock_launch_src(liedown, removed, kick))
     launch_path = os.path.join(out_dir, "launch_fc.py")
     with open(launch_path, "w") as f:
         f.write(launch)
@@ -290,7 +345,7 @@ def build_stock(out_dir, speed_cap=None, heading_hold="on", liedown=False, remov
     return r
 
 
-def _stock_launch_src(liedown, removed=()):
+def _stock_launch_src(liedown, removed=(), kick=False):
     launch = open(os.path.join(hh.STOCK_NC, "launch.py")).read()
     if len(hh.STOCK_LAUNCH_PAT.findall(launch)) != 1:
         raise OverlayError("stock launch.py layout changed; refusing to patch")
@@ -327,6 +382,8 @@ def expected_stock_config(src, r):
         exp[ESTOP_NODE]["ros__parameters"]["controller_names"].append(LIEDOWN)
         exp[LIEDOWN] = {"ros__parameters": liedown_params(src["neural_controller_default"]["ros__parameters"],
                                                           r["liedown"]["policy"])}
+    if r.get("kick"):
+        exp[KICK]["ros__parameters"]["model_path"] = r["kick"]["policy"]
     return exp
 
 
@@ -351,6 +408,17 @@ def verify_stock(r):
         names, buttons = ep["controller_names"], ep.get("switch_button_indices") or []
         if names[-1] != LIEDOWN or names.count(LIEDOWN) != 1 or len(buttons) > len(names) - 1:
             raise OverlayError("R3 list: %s must be last and no switch button may select it" % LIEDOWN)
+    if r.get("kick"):
+        k = r["kick"]
+        if hh.sha256(k["policy"]) != k["sha256"] or k["sha256"] != KICK_POLICY_SHA:
+            raise OverlayError("kick policy changed after copying or is not the pinned policy")
+        _check_kick_policy(json.load(open(k["policy"])), os.path.join(hh.STOCK_NC, "default_policy.json"))
+        kp, wp = got[KICK]["ros__parameters"], got["neural_controller_default"]["ros__parameters"]
+        if kp.get("init_kps") != wp.get("init_kps") or kp.get("init_kds") != wp.get("init_kds") \
+                or kp.get("default_joint_pos") != wp.get("default_joint_pos"):
+            raise OverlayError("kick slot init gains or stance differ from the walker's")
+        if KICK not in got[ESTOP_NODE]["ros__parameters"]["controller_names"]:
+            raise OverlayError("R3 list does not cover %s" % KICK)
     if r["speed_cap"] is not None:
         for w in STOCK_WALKERS:
             p = got[w]["ros__parameters"]
@@ -361,7 +429,8 @@ def verify_stock(r):
             if got[w]["ros__parameters"].get("max_vx_backward") != r["back_cap"]:
                 raise OverlayError("back cap not applied to %s" % w)
     hh._same(r["launch"], hh.STOCK_LAUNCH_PAT.sub(json.dumps(r["config"]),
-                                                   _stock_launch_src(bool(r["liedown"]), r.get("removed", []))),
+                                                   _stock_launch_src(bool(r["liedown"]), r.get("removed", []),
+                                                                     bool(r.get("kick")))),
              "stock overlay launch")
     text = open(r["launch"]).read()
     compile(text, r["launch"], "exec")
@@ -386,7 +455,7 @@ def _node_list(text):
 
 
 def build(kind, out_dir, root, speed_cap=None, heading_hold="on", liedown=False, lean="off", camera="off",
-          back_cap=None):
+          back_cap=None, kick=False):
     """Build + verify one overlay inside root. Returns the JSON-able record."""
     if heading_hold not in ("on", "off"):
         raise OverlayError("heading hold must be on|off")
@@ -404,7 +473,7 @@ def build(kind, out_dir, root, speed_cap=None, heading_hold="on", liedown=False,
     if os.path.exists(out_dir):
         raise OverlayError("%s already exists; refusing" % out_dir)
     if kind == "stock":
-        r = build_stock(out_dir, speed_cap, heading_hold, liedown, lean_removed(lean, camera), back_cap)
+        r = build_stock(out_dir, speed_cap, heading_hold, liedown, lean_removed(lean, camera), back_cap, kick)
         verify_stock(r)
     else:
         raise OverlayError("unknown kind %r" % kind)
@@ -414,6 +483,8 @@ def build(kind, out_dir, root, speed_cap=None, heading_hold="on", liedown=False,
             # walker max_vx_backward: the start's --back-cap, else the stock 0.3
             "back_cap": r["back_cap"], "back_cap_effective": r["back_cap"] if r["back_cap"] is not None else DEFAULT_BACK_CAP,
             "heading_hold": heading_hold, "liedown": r["liedown"], "launch": r["launch"], "config": r["config"],
+            # --kick on: the leg-kick controller record (controller, init_s, fade_s, policy, sha256); else null
+            "kick": r.get("kick"),
             # --lean: launch node-list entries not started; camera = the onboard camera node is launched
             **({"lean": lean, "not_launched": r["removed"], "camera": CAMERA_NODE not in r["removed"]}
                if kind == "stock" else {"lean": None, "not_launched": [], "camera": None}),
@@ -432,11 +503,12 @@ def main(argv=None):
     ap.add_argument("--liedown", default="off", choices=("on", "off"))
     ap.add_argument("--lean", default="off", choices=("on", "off"))
     ap.add_argument("--camera", default="off", choices=("on", "off"))
+    ap.add_argument("--kick", default="off", choices=("on", "off"))
     ap.add_argument("--root", default=os.environ.get("FC_ROOT") or hh.HOME + "/fc-v1")
     a = ap.parse_args(argv)
     try:
         r = build(a.kind, a.out_dir, a.root, a.speed_cap, a.heading_hold, a.liedown == "on", a.lean, a.camera,
-                  a.back_cap)
+                  a.back_cap, a.kick == "on")
     except OverlayError as e:
         print("stack_overlay: " + str(e.code), file=sys.stderr)
         return 1

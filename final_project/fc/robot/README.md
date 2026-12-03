@@ -15,6 +15,7 @@ gamepad `/teleop_cmd_vel` wins) → `/cmd_vel` → walker. Contract: [../SPEC.md
 | `profiles/stock.sh` | Class platform: monorepo `ros2 launch neural_controller launch.py teleop:=False` + teleop→`/teleop_cmd_vel` + `cmd_vel_mux_node`. Domain 0. Default because it is the simplest stack known to walk (25 min on Nov 19, no driver fault), with the stock driver `01813d58` and policy `ecf3a4ab`; the Pi's neural_controller has local changes, so it is "as installed", not pristine. `FC_IMU_FILTER=1` by default ([below](#imu-driver-v5-on-both-robots-since-2026-11-28-operator-approved)). |
 | `profiles/stock_hh0.sh` | Alias of the base profile with `--heading-hold off` (set `FC_HEADING_HOLD=0`, source the base; `--heading-hold on` with an alias is refused). |
 | `stack_overlay.py` | The one per-start overlay builder (generalises `imu/heading_hold.py`, whose kp=0 policy helper it reuses): `--speed-cap`, `--back-cap`, `--heading-hold off`, and (stock) the lie-down controller, in `<run>/overlay/`, re-read and verified (YAML parsed and compared with the source plus exactly the intended edits; launch text compared; policies compared; gains/limits never wider). Any failure refuses the start before motion. Details: [Stack options](#stack-options-spec-v11). |
+| `policies/leg_kick.json` | The leg-kick tracking policy (sha256 `9c841f26…`, byte copy of `gemini_pupper/tricks/operator/leg_kick/policy.json`; a test checks that both match). Used only with `--kick on`. [Free-kick leg kick](#free-kick-leg-kick). |
 | `sim/liedown_sim.py` | Laptop only (not staged): MuJoCo check of the gentle lie-down. [Gentle lie-down](#gentle-lie-down-stock-down-and-stop). |
 | `stage.sh <host>` | Laptop: rsync this dir (minus `provision/`, `sim/`; files removed here are removed on the Pi) to `<host>:~/fc-v1/robot/`, print changes; copy `fc/config/link.key` (0600) and write `robot_id` from the `robots.json` entry for `<host>` (or `FC_ROBOT_ID`). Keeps the Pi-side `imu_params.json` (excluded from `--delete`). `sha_check.sh <host>` (read-only) then compares every staged file's sha256 and prints MATCH. |
 | `provision/` | Laptop: `provision.sh [--check] <host> <id> <team> <tag>` takes a new Pi to game-ready (read-only probe + readiness report; stages via `stage.sh`; writes only `~/fc-v1/` unless `--fix-clone-identity` or `--apply-os`, which applies the Pi OS items below to a fresh card via `provision/os_items.sh`). Second-robot plan, clone vs class card, and per-robot calibration: [provision/PROVISION.md](provision/PROVISION.md). Not staged to the Pi. |
@@ -258,7 +259,7 @@ Power-on autostart and the homing-posture finding: [boot/README.md](boot/README.
 
 ## Stack options (SPEC v1.1)
 
-`fcctl.sh start <profile> --confirm [--speed-cap X] [--back-cap X] [--heading-hold on|off] [--lean on|off] [--camera on|off]` and the same options on `ready`
+`fcctl.sh start <profile> --confirm [--speed-cap X] [--back-cap X] [--heading-hold on|off] [--lean on|off] [--camera on|off] [--kick on|off]` and the same options on `ready`
 (any order, also after `--confirm`). Values outside 0.30..1.50 (back cap 0.30..0.60) / on|off are refused before anything starts.
 `stack_overlay.py` builds one verified overlay in `<run>/overlay/`; `<run>/stack.json` records the options either
 way (no overlay = stock defaults: cap 0.49, back cap 0.3, hold on).
@@ -285,8 +286,67 @@ way (no overlay = stock defaults: cap 0.49, back cap 0.3, hold on).
   option = the stock launch. Status: `lean`, `not_launched`, `camera`.
 - **Heat** (`status` field `heat`, `heat.py`): CPU governor and MHz, fan state/rpm, top 5 processes by CPU over
   0.5 s (pct per core). `python -m fc.ctl pi <robot>` prints it as a second line.
+- **Kick** (stock only; `--kick on|off`, default off): load the inactive leg-kick controller. Status: `kick`.
+  [Free-kick leg kick](#free-kick-leg-kick).
 - `ready` on a running stack with different options fails at `profile` ("down first": a new start re-homes).
 - stock: src and installed launch/config/policies must be identical (the overlay is built from `src/`).
+
+## Free-kick leg kick
+
+Off by default. Built Dec 2 (device-free: unit tests and a fake-ROS run of the bridge main loop). **Not run on a
+robot.** The policy has no recorded course approval: get it, then do a stand test, before the floor.
+
+**Controller.** `fcctl.sh start|ready stock --kick on` makes `stack_overlay.py` point the course student slot
+`neural_controller_student` at a run-dir copy of `policies/leg_kick.json` (sha256 pinned; clips `stand_idle`,
+`kick_right`, `kick_left`, 3.0 s each). This is the configuration of the Nov 16 robot kicks on the course stack (2 of 2
+hits). Every other slot parameter stays the course's: blend 2 s + 2 s, the walker's stance and gains. No new controller
+is added (Dec 3: with a new kick instance blue stood leaning forward; cause not found). The overlay refuses the start
+if the policy kp/kd are above the walker's, its joint limits are wider, or its stance differs. The slot is already in
+the R3 list and in `PROFILE_LEG_CONTROLLERS`. Gamepad square also selects it: do not press square. `bridge start`
+passes `--kick neural_controller_student --kick-blend-s 4.0` only when the run's `stack.json` has `kick`.
+
+**Bridge sequence** (`drive_bridge.py` `KickPlay`, driven at 20 Hz). A NEW kick id (SPEC.md wire protocol) starts
+only if all of these are true, else it ends `refused` with the reason:
+- a kick controller is configured, the bridge is not e-stopped or parked, no hold (IMU, mux), no IMU lie-down;
+- the switch service is discovered; the cached controller list is at most 1 s old, the kick controller is
+  `inactive`, and the walker is the only active leg controller;
+- no motion command for at least 0.3 s, and the measured gyro |wz| is at most 0.3 rad/s (when known).
+
+Then, with zero motion published all the time (`hold: "kick"`):
+1. `switching`: STRICT switch, activate the kick controller, deactivate the walker. Refused: `failed` (STRICT
+   changed nothing). No answer in 1 s: a fresh controller list decides. No list in 2 s more: R3 action
+   (reason `kick_unknown`).
+2. `blending`: wait for the blend (4.0 s), the slot's first `/neural_controller_student/clip_status`
+   (std_msgs/String, first word = clip) and a subscriber on `/neural_controller_student/clip`. Not all within
+   blend + 2 s: switch back, `failed`.
+3. `playing`: publish `kick_<side>` once on the clip topic; once more if clip_status does not show it in 1.5 s.
+   The clip is over 0.3 s after clip_status is back at `stand_idle`. Cap 5 s from the last publish (`failed`).
+   The stock plugin starts a requested clip at the next `stand_idle` loop end (0 to 1 s).
+4. `returning`: a fresh controller list, then STRICT switch, activate the walker, deactivate the kick
+   controller. Refused or unanswered: one more try from a fresh list, then the R3 action and the latch
+   (reason `kick_return`). After the switch, zero motion for 4.2 s (walker init 2 s + fade 2 s), then `done`.
+
+Expected time from the request to `done`: approximately 0.1 + 1.5 + (0 to 1) + 3.0 + 0.3 + 4.2 = 9 to 10 s. Contact is
+approximately 1.45 s into the clip.
+
+**Interlocks.**
+- Laptop abort (same id, `abort: true`): switch back at once, end `aborted`. Laptop loss: the clip finishes, then
+  the bridge switches back by itself (motion packets and the ttl do not change a running kick).
+- Link E-STOP, ssh E-STOP, fallen cutoff, `kick_return`: the R3 action. Its deactivation list always names the kick
+  controller (BEST_EFFORT skips inactive names). The kick ends `aborted` and never switches back.
+- Gamepad R3 (both controllers inactive) or X (walker active again) seen in a controller list: `aborted`, no switch.
+- Park (`down`/`stop`): `aborted` with no switch back. `down` then owns the legs: its STRICT switch to the lie-down
+  deactivates the kick controller.
+- IMU lie-down during a kick: the kick counts as an active walker. The STRICT switch deactivates the kick
+  controller and activates the lie-down. The kick ends `aborted`.
+- After an e-stop, park or IMU lie-down, the bridge drops every later kick action except the R3 action: a late
+  switch answer cannot re-stand the robot or start a clip.
+
+**Untested** (check on first use): the bridge-driven switch on the stock `libneural_controller.so` (the robot runs
+used the 2 + 2 s student slot); the clip_status format and the clip queue of the stock plugin; a `kick_left` on a
+placed ball on the stock stack; ROS timing of the switch answers on the Pi; the fcctl `--kick` test
+(`tests/test_fcctl.py`, Linux only, not run on the Mac). The joint-speed watchdog of `leg_kick_buttons.py` is not
+built (time caps only).
 
 ## Robot-POV feed (`cam`, measured on mts 2026-11-25)
 

@@ -80,6 +80,7 @@ U16 / U17 at the ball pick, U19 / U20 / U18 at Ready, U15 in the first match.
 | U11 | **Fence play** (body footprint, dribble ramp, own-end push, corner latch) | DEMO test 15 | No attacker parked > 3 s at a fence ball; ball moves along the fence; corners left to the referee | `c.<robot>` vx near 0 while `d.<robot>.role` is attack and the ball is by a fence = pinned again: keep the run folder and its time; `corner_hold` flapping = corner latch |
 | U12 | **Body size guess** (`body_half_w` 0.12, `body_half_l` 0.17 m) | DEMO test 16 (ruler) | Measured values in `brain.py` TUNE | Too small: bodies scrape the fence; too big: the robot won't reach a fence ball |
 | U13 | **Turning at a fence is not guarded** (known gap, not a change) | Watch in test 15 | No body corner hits the fence while it turns | Note the time; it is a later fix |
+<<<<<<< HEAD
 | U14 | **The app picks the phone's 0.5× lens** (085bd07, from Tej; needs `pyobjc-framework-AVFoundation`, installed Dec 3) | Step 3 | Terminal: `camera lens: lens ultra-wide, zoom 1.0, center_stage False`; Fit field lens ~101° | `lens unchanged (...)` names why. Off: start with `FC_CAM_LENS=0`. `run.sh` installs missing packages; offline it warns and starts (be07acc) |
 | U15 | **Blind-at-goal hold ignores a late whole frame** (912ee42; from Tej's replay: holds 24 % → 0.9 % of near-goal ticks on his laptop, ours 3.0 % → 2.3 %) | Every match | Robots near a goal keep playing; they stop there only while their tag or the ball is really hidden | `d.<robot>.blind == "goal"` while every fix in the frame is equally old = the rule; a robot driving on with its tag hidden under the goal frame = too loose. Rollback: `git revert 912ee42` |
 | U16 | **Pick colour covers the shaded rim** (62c3ae7) | Camera card **Pick colour**: click the centre of the still ball, before the first match | `ev` `ball colour calibrated ... 1 candidate(s)` and the ball tracked where it is (the `covers N %` is measured around the click: an off-centre click reads low; Fit field first, else it measures a 12 px guess) | Candidates > 1 or the ball seen where it isn't: start with `FC_BALL_WIDEN=0` and pick again (the old narrow pick); keep the run folder |
@@ -101,6 +102,35 @@ U16 / U17 at the ball pick, U19 / U20 / U18 at Ready, U15 in the first match.
 | U24 | **Ready stays READY when one status ssh is lost** | Step 5 on eduroam | After READY the card stays READY and Start is offered | Card back to NOT CHECKED with `Link <ms>` shown: `_refresh_status` in `app.py` |
 | U25 | **Buttons hold still** (no status on hover; E-stop at the row's right end; double click = one press) | Steps 5-6 | Pointing at Home / Ready changes nothing; the click shows Checking…, then the question; a double click on Pause pauses once | Ready takes ~5 s longer to ask over Tailscale (the status now starts at the click) |
 | U26 | **Get up after your own E-STOP** (the card's big button, Dec 3; before: Stack off) | DEMO test 14, after the E-STOP check, robot set on its belly or feet | Card BLUE STOPPED with the 3 steps; **Get up** stands it and it is READY in ~45 s, no homing | Get up refused or it does not stand: **Stack off** beside it, on the stand, then Home (the old path). Revert: `robot_state` in `play.py` |
+=======
+| U14 | **Free kick** (off by default; [below](#free-kick-optional)) | DEMO test 18 | Kick card phases switching → blending → playing → returning → done in ~9–10 s; ball moves; walker back; result banner right | The banner `why` and the run folder `ev` lines `Free kick: …`; robot `~/fc-v1/logs/bridge.log` lines `KICK`. "no kick controller": the stack was homed before the free kick was set (Stack off, Home on the stand). "refused: motion in the last 0.3 s" / "turning": the robot was still settling; GO NOW later. "failed: clip never started": the stock controller took no clip request: keep the bridge log, free kick off |
+
+## Free kick (optional)
+
+Off by default (`free_kick` off). Before the first kickoff of Pupper vs Pupper, one robot keeps goal and the other
+kicks a placed ball with the leg-kick policy (the course student slot, as in the Nov 16 kicks). Goal: the kicker gets
+the first ball. No goal: the goalie gets it. The free-kick goal does not count. No homing after the kick: the kicker
+switches back to its walker (~4 s) and the match goes on.
+
+1. Robot files changed: stage both robots and do a check (checklist step 2).
+2. Set **Free kick** on the game column (Blue kicks / Red kicks / Coin toss; Right paw) **before Home all**: Home loads
+   the kick policy into the student slot. A robot homed before that: Stack off, then Home on the stand. Ready all.
+3. **Start**. The goalie walks into its goal; the kicker walks to its spot 0.9 m out, facing 0.45 m off the goal centre
+   on its paw's side (`free_kick_aim_side` foot).
+4. **PLACE THE BALL** at the kicker's paw (the ring). Right paw: ball centre 26 cm ahead of the body centre, 4.6 cm right
+   of the midline (it almost touches the chest). The countdown starts when the ball is still within 6 cm of the ring;
+   **GO NOW** if the camera does not agree.
+5. 3-2-1, then the kick: blend 4 s, swing ~1.5 s later; the walker is back ~13 s after the request. From the kick on,
+   the goalie is slow and late (`free_kick_keeper_*`): it moves toward the shot but should not reach it.
+   The banner says GOAL / SAVED / NO GOAL and who gets the first ball.
+6. Both walk to their kickoff spots. Put the ball on the ring 40 cm toward the winner (`free_kick_ball_m`); the
+   countdown starts when it is still there (**GO NOW** if not). Play.
+
+Stops: Space aborts the kick (switch back to the walker). Esc / E-STOP and R3 drop the robot as always. Do not press
+square on the kicker's gamepad (it selects the kick slot). A refused or failed kick gives a normal kickoff.
+Tuning on the floor (`python -m fc.ctl set KEY=VALUE`): `free_kick_aim_side` left|right, `free_kick_aim_m`,
+`free_kick_keeper_vmax`, `free_kick_keeper_lag_s`.
+>>>>>>> 5aaae3e (fc free kick (squash of tej/fc-live-free-kick over tej/fc-floor-dec2))
 
 ## Gait mode (optional)
 

@@ -74,6 +74,23 @@ rate since bridge start, samples integrated, sample age; omitted while the IMU i
 without it ignore the field; bridges without it get the commanded-turn heading. Residual risk: a bridge restart forgets retired
 sessions, so a recorded session could be replayed until the laptop sends again.
 
+**Leg kick (Dec 2, additive, `v` stays 2, off unless the stack started with `--kick on`).** A packet may carry
+`"kick": {"id": "<[A-Za-z0-9_.-]{1,32}>", "side": "left"|"right"}` (request) or `"kick": {"id": "...", "abort": true}`
+under the MAC. A packet with `kick` has `vx = vy = wz = 0`: the bridge refuses nonzero motion with `kick`, any
+other key, side or id as a bad packet (`bad_kick`, not acked). `estop: true` wins over `kick`. A NEW id (not among
+the last 32 ids this bridge process took) starts one kick if every precondition holds (robot/README.md "Free-kick leg kick"), else
+that id ends `refused`. The same id again does nothing; a new id while a kick runs waits until it ends. An abort
+for the running id switches back to the walker at once. Packets without `kick` never change a running kick: after
+laptop loss the clip finishes and the bridge returns to the walker by itself. The laptop repeats the request in
+every packet while it wants the kick (UDP can lose packets).
+Ack (once any id was seen; it keeps the last id's final state until a new id):
+`"kick": {"id", "side", "phase", "ok", "why", "ms"}`, `phase` in
+`switching|blending|playing|returning|done|aborted|failed|refused` (terminal: `done`, `aborted`, `failed`,
+`refused`), `ok` true only for `done`, false for the other terminal phases, null while running; `why` = short
+reason or null; `ms` = ms since the bridge took the id. The ack `bridge` block adds `"kick_ctl"`: the kick
+controller name, or null (no kick controller: every request ends `refused`). While a kick runs the ack `hold`
+is `"kick"` (zero motion). Older bridges ignore `kick` and send no `kick_ctl`: the laptop must not wait for them.
+
 ## Safety (never relaxed)
 
 Gamepad has mux priority; mux 500 ms timeout; bridge ttl dead-man; UI Stop and
@@ -135,5 +152,9 @@ Each run writes `fc/runs/<UTC timestamp>-<test>/` (gitignored): `params.json`,
   on a robot the laptop's backward clamp (`brain.shape` `max_vx_back`) follows the reported `back_cap`.
   stock also takes `--lean on|off` (default on: no foxglove_bridge, no onboard camera node) and `--camera on|off`
   (default off); `status` adds `lean`, `camera`, `not_launched` and `heat` (governor, MHz, fan, top 5 processes).
+  stock also takes `--kick on|off` (default off): the course student slot `neural_controller_student` runs the leg kick
+  (pinned policy `robot/policies/leg_kick.json`); `stack.json` records it as `kick` (null when off), `status`
+  reports `"kick": "on"|"off"`, and `bridge start` then passes `--kick neural_controller_student` (kick requests
+  above). `ready` on a running stack refuses a different `--kick` (down first).
 - Presets may set `_stack: {"speed_cap": 0.8, "back_cap": 0.45, "heading_hold": "off"}`; the app passes them to
   `ready` (`ctl ready <robot> --home --back-cap X` overrides `back_cap` for one start).

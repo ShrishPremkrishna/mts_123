@@ -48,7 +48,14 @@ Scripted human (for one-robot play): `kick(x, y, vx, vy)` places the ball and ro
 (tx, ty) still moving at v_end; `schedule(t, **shoot_kwargs)` does that at sim time t (with
 `spot=(x, y)`: from the ball if no robot is within 0.45 m of it, else from the spot). `hide[id or "ball"] = t_until` makes the
 camera miss a robot or the ball until then (a human body in the way; sim_eval vs_human). Each logs a
-"kick" event. Scenarios "return" (first robot upfield, ball at rest in its attack half, a shot at our
+"kick" event.
+
+Leg kick (free kick): `kick_request(rid, id, side)` / `kick_abort(rid, id)` / `kick_status(rid)` emulate the robot
+bridge's kick (the same status dict as the ack "kick" block): switching 0.1 s, blending 4.0 s (student slot 2 + 2 s), playing (queue 0.5 s,
+paw contact 1.45 s into the 3.0 s clip: `leg_kick`), returning 4.2 s, done. The robot stands still while it kicks.
+`leg_kick(rid, side)`: a ball within +/-0.03 m ahead and +/-0.015 m sideways of the paw target (play.PAW) rolls at
+sim_kick_v along the robot heading, turned 6.5 deg per cm of sideways offset (ball right of the paw line -> to the
+left) plus N(0, sim_kick_dir_sd_deg); else a miss. Logs a "leg_kick" event. Scenarios "return" (first robot upfield, ball at rest in its attack half, a shot at our
 goal at a random 1-4 s) and "rolling_ball" (first robot in its own half, ball rolled across the field
 from a sideline) use them.
 """
@@ -59,6 +66,7 @@ import random
 from collections import deque
 
 from .core import Ball, Field, Pose, RobotCfg, RobotObs, World, wrap
+from .play import KICK_TERMINAL, PAW
 
 SIM_DEFAULTS = {
     "sim_errors": 1, "sim_dt": 0.01,
@@ -76,6 +84,7 @@ SIM_DEFAULTS = {
     "sim_fast_wobble": 0.5, "sim_fast_wobble_hz": 2.5, "sim_gait_kick": 0.3, "sim_gait_kick_s": 0.3,
     "sim_fast_dir_deg": 0.0, "sim_ball_curve": 0.0, "sim_goal_bounce": 0.35,
     "sim_body_half_w": 0.12, "sim_body_half_l": 0.17, "sim_tip_v": 0.15, "sim_tip_pen": 0.04,
+    "sim_kick_v": 1.3, "sim_kick_dir_sd_deg": 3.0,
 }
 POST_R = 0.02   # goal post radius (m): the ball bounces off it
 OFF = {"sim_gain_vx": 1.0, "sim_gain_vy": 1.0, "sim_gain_wz": 1.0, "sim_lag_s": 0.0,
@@ -85,7 +94,11 @@ OFF = {"sim_gain_vx": 1.0, "sim_gain_vy": 1.0, "sim_gain_wz": 1.0, "sim_lag_s": 
        "sim_drop_far": 0.0, "sim_burst_per_s": 0.0, "sim_ball_drop": 0.0,
        "sim_ball_noise": 0.0, "sim_ball_vel_noise": 0.0,
        "sim_speed_curve": 0, "sim_fast_wobble": 0.0, "sim_gait_kick": 0.0, "sim_fast_dir_deg": 0.0,
-       "sim_ball_curve": 0.0}
+       "sim_ball_curve": 0.0, "sim_kick_dir_sd_deg": 0.0}
+# leg kick emulator (the bridge's KickPlay timings), s
+KICK_SWITCH_S, KICK_BLEND_S, KICK_QUEUE_S, KICK_CONTACT_S, KICK_CLIP_S, KICK_RETURN_S = 0.1, 4.0, 0.5, 1.45, 3.0, 4.2
+KICK_FWD_M, KICK_SIDE_M = 0.03, 0.015    # leg_kick hit window around the paw target
+KICK_TURN_DEG_PER_CM = 6.5
 SCENARIOS = ("kickoff", "attack_solo", "shot_on_goal", "random", "return", "rolling_ball", "wall_balls")
 
 
@@ -154,6 +167,7 @@ class Sim:
         self.score = {"blue": 0, "red": 0}
         self.hide: dict[str, float] = {}  # occlusion: robot id or "ball" -> sim time until which the camera misses it
         self.keep_ball = False  # after a goal: no kickoff reset; the ball rests in the net or bounces back out (autoplay)
+        self.kicks: dict[str, dict] = {}   # leg kick per robot (kick_request); the last one stays until a new id
         self.reset("kickoff")
 
     def set_params(self, params: dict) -> None:
@@ -175,6 +189,9 @@ class Sim:
         if ids is None and scenario in ("attack_solo", "shot_on_goal", "return", "rolling_ball", "wall_balls"):
             cfgs = cfgs[:1]
         self.bots = {c.id: _Bot(c) for c in cfgs}
+        for k in self.kicks.values():   # a reset moves the robots: a running kick ends at once
+            if k["phase"] not in KICK_TERMINAL:
+                k.update(phase="aborted", ok=False, why="sim reset")
         bx = by = bvx = bvy = 0.0
         self.scheduled: list[tuple[float, dict]] = []
         if scenario in ("return", "rolling_ball"):
@@ -287,6 +304,70 @@ class Sim:
         self.scheduled.append((t, shot))
         self.scheduled.sort(key=lambda e: e[0])
 
+    # ------------------------------------------------------------------ leg kick
+    def kick_request(self, rid: str, kid: str, side: str) -> None:
+        """The bridge's kick request: a new id starts a kick (or ends "refused"); the same id again does nothing."""
+        k = self.kicks.get(rid)
+        if k is not None and k["id"] == kid:
+            return
+        why = ("not on the field" if rid not in self.bots else "bad side" if side not in PAW
+               else "busy: another kick runs" if k is not None and k["phase"] not in KICK_TERMINAL else None)
+        if why and k is not None and k["phase"] not in KICK_TERMINAL:
+            return   # the running kick keeps its status (the bridge refuses the new id; one status block only)
+        self.kicks[rid] = {"id": kid, "side": side, "phase": "refused" if why else "switching", "ok": False if why else None,
+                           "why": why, "t0": self.t, "t_ret": None, "hit": None}
+
+    def kick_abort(self, rid: str, kid: str) -> None:
+        """Abort for the running id: back to the walker now (ends "aborted")."""
+        k = self.kicks.get(rid)
+        if k is not None and k["id"] == kid and k["phase"] not in KICK_TERMINAL and k["phase"] != "returning":
+            k.update(phase="returning", t_ret=self.t, why="aborted")
+
+    def kick_status(self, rid: str) -> dict | None:
+        k = self.kicks.get(rid)
+        if k is None:
+            return None
+        return {"id": k["id"], "side": k["side"], "phase": k["phase"], "ok": k["ok"], "why": k["why"],
+                "ms": int(round((self.t - k["t0"]) * 1000))}
+
+    def kicking(self, rid: str) -> bool:
+        k = self.kicks.get(rid)
+        return k is not None and k["phase"] not in KICK_TERMINAL
+
+    def _kick_tick(self) -> None:
+        for rid, k in self.kicks.items():
+            if k["phase"] in KICK_TERMINAL:
+                continue
+            el = self.t - k["t0"]
+            t_play = KICK_SWITCH_S + KICK_BLEND_S
+            if k["phase"] != "returning":
+                if el >= t_play + KICK_QUEUE_S + KICK_CONTACT_S and k["hit"] is None:
+                    k["hit"] = self.leg_kick(rid, k["side"]) if rid in self.bots else False
+                if el >= t_play + KICK_QUEUE_S + KICK_CLIP_S:
+                    k.update(phase="returning", t_ret=self.t)
+                else:
+                    k["phase"] = "switching" if el < KICK_SWITCH_S else "blending" if el < t_play else "playing"
+            if k["phase"] == "returning" and self.t - k["t_ret"] >= KICK_RETURN_S:
+                aborted = k["why"] == "aborted"
+                k.update(phase="aborted" if aborted else "done", ok=not aborted)
+
+    def leg_kick(self, rid: str, side: str) -> bool:
+        """Paw contact now: hit if the ball is in the window around the paw target (see the module docstring)."""
+        b, p = self.bots[rid], self.p
+        c, s = math.cos(b.yaw), math.sin(b.yaw)
+        dx, dy = self.ball[0] - b.x, self.ball[1] - b.y
+        fwd, left = c * dx + s * dy, -s * dx + c * dy
+        px, py = PAW[side]
+        off = left - py
+        hit = abs(fwd - px) <= KICK_FWD_M and abs(off) <= KICK_SIDE_M and not self.netted and self.pause_until < 0
+        v = p["sim_kick_v"] if hit else 0.0
+        if hit:
+            ang = b.yaw + math.radians(-KICK_TURN_DEG_PER_CM * off * 100 + self.rng.gauss(0.0, p["sim_kick_dir_sd_deg"]))
+            self.kick(self.ball[0], self.ball[1], v * math.cos(ang), v * math.sin(ang))
+        self.events.append({"t": round(self.t, 3), "type": "leg_kick", "robot": rid, "side": side, "hit": hit,
+                            "v": round(v, 3)})
+        return hit
+
     # ------------------------------------------------------------------ stepping
     def step(self, cmds: dict, dt: float) -> None:
         h = self.p["sim_dt"]
@@ -294,13 +375,18 @@ class Sim:
         h = dt / n
         for k, c in cmds.items():
             if k in self.bots:
-                self.bots[k].cmd = (c.vx, c.vy, c.wz)
+                self.bots[k].cmd = (0.0, 0.0, 0.0) if self.kicking(k) else (c.vx, c.vy, c.wz)
         for _ in range(n):
             self._substep(h)
 
     def _substep(self, h: float) -> None:
         p, f, r = self.p, self.f, self.rng
         self.t += h
+        if self.kicks:
+            self._kick_tick()
+            for rid, b in self.bots.items():
+                if self.kicking(rid):    # the walker is off: the robot stands still
+                    b.cmd = (0.0, 0.0, 0.0)
         if self.pause_until > 0 and self.t >= self.pause_until:
             self.reset("kickoff", robots=list(self.bots))
             return

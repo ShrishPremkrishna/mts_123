@@ -79,6 +79,56 @@ def test_one_p_op_enabled_in_every_flow_phase(app):
                         ("paused", "match.resume")):
         app.flow.phase = phase
         assert enabled() == [want], phase
+    with app.lock:                  # the free kick: GO NOW only while it waits for the ball at the paw
+        app._play_action("end", {})
+        app.params["free_kick"] = "blue"
+    assert ops.call(app, "match.kickoff")["ok"] and app.flow.phase == "free_kick"
+    for stage, want in (("walk", "match.pause"), ("place", "match.start_now"), ("countdown", "match.pause"),
+                        ("kick", "match.pause"), ("result", "match.pause")):
+        app.flow.fk["stage"] = stage
+        assert enabled() == [want], stage
+    app.flow.fk["stage"] = "place"
+    assert ops.call(app, "match.start_now")["ok"] and app.flow.fk["stage"] == "countdown"
+    assert ops.call(app, "match.pause")["ok"] and enabled() == ["match.resume"]
+
+
+class _KickLink:
+    """Robot-source stand-in: acks whose bridge block says whether a kick controller is loaded."""
+
+    def __init__(self, ctl):
+        self.ctl = {"blue": ctl, "red": ctl}
+
+    def status(self):
+        return {rid: {"connected": True, "bridge": {"kick_ctl": c}, "extra": {}} for rid, c in self.ctl.items()}
+
+    def stop_all(self, burst=3):
+        pass
+
+    def close(self):
+        pass
+
+
+def test_free_kick_refused_without_a_kick_controller_on_the_robot_source(app):
+    app.params["free_kick"] = "blue"
+    app.link = _KickLink(None)
+    app._lstat = app.link.status()
+    why = "Free kick: Blue's stack has no kick controller. Set the free kick before Home (stack kick on), or set it off"
+    for name in ("match.kickoff", "match.play_here"):
+        r = ops.call(app, name)
+        assert r["code"] == "unavailable" and r["error"] == why, name
+    with app.lock:
+        assert app._play_action("kickoff", {})["error"] == why and app.flow is None   # the legacy path too
+    assert app.start_mode("pvp")["error"] == why and app.flow is None
+    app.link.ctl["blue"] = "neural_controller_kick"                          # only the kicker needs it
+    app._lstat = app.link.status()
+    assert ops.call(app, "match.kickoff", {})["ok"] and app.flow.phase == "free_kick"
+    with app.lock:
+        app._play_action("end", {})
+        app.params["free_kick"] = "toss"                                     # a toss: either robot may kick
+    assert ops.call(app, "match.kickoff")["error"].startswith("Free kick: Red's stack")
+    app.params["free_kick"] = "off"
+    assert ops.call(app, "match.kickoff")["ok"] and app.flow.fk is None and app.flow.phase == "kickoff"
+    app.link = None
 
 
 def test_a_running_match_is_only_replaced_by_restart_which_asks(app):

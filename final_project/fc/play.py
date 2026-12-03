@@ -13,6 +13,11 @@ Match flow (one `match` run with flow=True):
                                     ends the match like End match (the floor, Nov 30: a forgotten pause kept the run
                                     and its video open for 12 min)
     play --clock out--> full_time
+    free_kick (free_kick param: blue | red | toss, two robots): walk --kicker at its spot--> place --ball at rest at
+                                    the kicker's paw (or GO NOW)--> countdown --> kick --goal / saved / missed /
+                                    unclear / failed--> result --> kickoff. The winner gets the first ball: the other
+                                    robot holds in the first play until the winner touches the ball, the ball moves or
+                                    FIRST_BALL_HOLD_S. A free-kick goal does not count in the score.
 
 The clock runs only in play. Robots hold still in countdown, goal, restart, paused (an ordinary stop: it ramps
 down at decel_vx; only the operator STOP / E-STOP and a halt or lost link zero at once, App._decide).
@@ -22,6 +27,7 @@ Warmup (show.warmup): a short move table per robot at its kickoff spot while the
 from __future__ import annotations
 
 import math
+import random
 import time
 from collections import deque
 
@@ -39,12 +45,31 @@ FLOW_DEFAULTS = {
     "celebrate_wz": 1.5,         # ...turn rate, rad/s (brain.shape clamps to max_wz and ramps by accel_wz)
     "celebrate_other": "still",  # the robot scored on: still | walk (to its kickoff spot, WALK_VX)
     "pause_end_s": 180.0,        # a match paused this long with no resume ends by itself (summary + video closed)
+    "free_kick": "off",          # before the first kickoff (two robots): off | blue | red (kicker) | toss
+    "free_kick_foot": "right",   # kicking paw: right | left (right is the foot proven on the stock stack)
+    "free_kick_dist_m": 0.9,     # ball centre to the goalie's goal line, on the goal centre line
+    "free_kick_aim_m": 0.45,     # the kicker aims this far off the goal centre (side drawn at random): past the
+                                 # keeper's reach (a sideways Pupper covers ~0.27 m each side), inside the post
+    "free_kick_aim_side": "foot",    # foot | random | left | right (the kicker's own side). foot = the kicking
+                                     # paw's side: a right-paw kick pushes the ball right (sim -3.4 deg, Nov 16);
+                                     # aimed the other way it bends back into the keeper (sim Dec 3: 0 of 9 scored)
+    "free_kick_place_tol_m": 0.06,   # placed ball centre within this of the paw target (camera gate)
+    # the goalie during the free kick only (show): it moves toward the ball, late and slow, so the shot can go in
+    "free_kick_keeper_dist_m": 0.12,  # guard line this far in front of the goal line (play: goalie_dist 0.25)
+    "free_kick_keeper_vmax": 0.15,    # top speed along the line, m/s (play: goalie_vmax 0.45)
+    "free_kick_keeper_lag_s": 0.5,    # reacts to the ball as it was this long ago (play preset: gk_lag_s)
+    "free_kick_ball_m": 0.4,     # first kickoff after a free kick: the ball spot this far toward the winner's side
 }
 FLOW_LIMITS = {"countdown_s": (0.0, 10.0), "goal_pause_s": (0.5, 10.0), "ball_settle_s": (0.2, 5.0),
                "ball_rest_m": (0.01, 0.3), "ball_centre_tol_m": (0.05, 0.5), "kickoff_x_frac": (0.1, 0.45),
-               "celebrate_s": (0.5, 6.0), "celebrate_wz": (0.3, 2.0), "pause_end_s": (10.0, 1800.0)}
+               "celebrate_s": (0.5, 6.0), "celebrate_wz": (0.3, 2.0), "pause_end_s": (10.0, 1800.0),
+               "free_kick_dist_m": (0.6, 1.6), "free_kick_aim_m": (0.0, 0.5), "free_kick_place_tol_m": (0.02, 0.20),
+               "free_kick_keeper_dist_m": (0.12, 0.4), "free_kick_keeper_vmax": (0.05, 0.45),
+               "free_kick_keeper_lag_s": (0.0, 1.0), "free_kick_ball_m": (0.0, 0.8)}
 RESTART_MODES = ["ball_rest", "kickoff"]
-FLOW_CHOICES = {"celebrate_style": ["none", "spin", "wiggle"], "celebrate_other": ["still", "walk"]}
+FLOW_CHOICES = {"celebrate_style": ["none", "spin", "wiggle"], "celebrate_other": ["still", "walk"],
+                "free_kick": ["off", "blue", "red", "toss"], "free_kick_foot": ["right", "left"],
+                "free_kick_aim_side": ["foot", "random", "left", "right"]}
 SHOW_MARGIN_M = 0.28      # fence margin for show moves when the brain's wall_margin_m is 0 (off)
 # Every show walk (kickoff spot, celebrate step-in and walk to the spot, warm-up back to the spot): one calm speed in
 # the slow gait (below the brain's gait_lo 0.45). The brain's goto keeps the fence and robot guards like play.
@@ -53,6 +78,24 @@ CEL_STEP_IN_S = 3.0       # celebrate: at most this long stepping back inside th
 CEL_SLACK_M = 0.08        # ...spin only this far inside it (a scoring robot coasts on; the camera pose lags)
 CEL_WIGGLE_S = 0.35       # wiggle: turn direction flips this often
 JOBS = ["auto", "attack", "defend"]
+# Free kick (MatchFlow phase "free_kick")
+FK_RESULT_S = 2.5         # result banner at least this long
+FK_RESULT_CAP_S = 10.0    # ...and at most this much longer while the kicker's walker comes back (2 + 2 s)
+FK_JUDGE_S = 5.0          # after the ball first moves: no goal by then = no goal
+FK_NO_KICK_S = 28.0       # after the kick request: the ball never moved and no terminal status = the kick failed
+                          # (longer than the bridge's own worst case, ~22 s with the 2 + 2 s slot, so its "failed" decides first)
+FK_ACK_S = 1.5            # no kick status at all this long after the request = the kick failed
+FK_MOVED_M = 0.10         # the ball moved this far from where it rested (or rolls at FK_MOVED_V) = kicked
+FK_MOVED_V = 0.3
+FK_BACK_M = 0.15          # ball this much farther from the goal line than its closest point = no goal
+FK_UNSEEN_S = 1.0         # ball not seen this long after it moved (no goal) = unclear
+FK_NEAR_M = 0.12          # goalie this close to the ball (beyond the two radii) after the kick = a save
+FIRST_BALL_HOLD_S = 4.0   # the free-kick loser holds at most this long in the first play
+FIRST_BALL_NEAR_M = 0.05  # ...until the winner's body comes this close to the ball (beyond the two radii)
+FIRST_BALL_MOVED_M = 0.20  # ...or the ball moves this far
+# paw target (ball centre) in the kicker's body frame (x ahead, y left), m; notes/kick-integration-study.md
+PAW = {"right": (0.258, -0.046), "left": (0.258, 0.040)}
+KICK_TERMINAL = ("done", "aborted", "failed", "refused")
 
 # brain debug phase -> short action label (robot card, field chip)
 ACTION = {
@@ -69,7 +112,8 @@ STOP_ACTION = {
     "brain_error": "stopped: error", "benched": "benched", "countdown": "get ready", "goal": "goal!",
     "wait_ball": "waiting for ball", "paused": "paused", "full_time": "full time", "idle": "idle",
     "celebrate": "celebrating", "warmup": "warming up", "rejoining": "back up: rejoining",
-    "tilt": "tilted: holding speed",
+    "tilt": "tilted: holding speed", "fk_place": "waiting for the ball", "kick": "kicking",
+    "fk_result": "free kick over", "first_ball": "waits: other robot has the first ball",
 }
 # brain phase -> ticker sentence (what it decided, in plain words)
 TICKER = {
@@ -129,7 +173,11 @@ def action_label(dbg: dict | None, tag: str = "") -> str:
 
 class MatchFlow:
     def __init__(self, robots: list[RobotCfg], field: Field, now: float, kickoff: bool = True,
-                 restart_mode: str = "ball_rest"):
+                 restart_mode: str = "ball_rest", free_kick: str | None = None, rng: random.Random | None = None,
+                 params: dict | None = None):
+        """free_kick: the kicker team, "toss" (drawn here with rng) or None. A free kick needs two robots of two
+        teams; it starts the match, then the kickoff follows. params: the flow params at the start (the free-kick
+        geometry; update() refreshes them every tick)."""
         self.cfg = {r.id: r for r in robots}
         self.field = field
         self.restart_mode = restart_mode
@@ -152,7 +200,30 @@ class MatchFlow:
         self.cel: dict[str, dict] = {}              # celebrate: per robot {"stage", "t"}
         self.want: dict[str, tuple] = {}            # celebrate: per robot command (see command())
         self.out: dict[str, str] = {}               # robots the kickoff does not wait for {id: reason} (update())
-        self._set("kickoff" if kickoff else "countdown", now)
+        self.rng = rng or random.Random()
+        self.p = {**FLOW_DEFAULTS, **(params or {})}
+        self.fk: dict | None = None                 # the free kick (kept after it ends, for the UI)
+        self.fb_due: str | None = None              # free-kick winner (its first kickoff: the ball nearer it)
+        self.ball_spot = (0.0, 0.0)                 # kickoff ball spot: the centre, or nearer the free-kick winner
+        self.hold: dict | None = None               # first-ball hold while it runs (play only)
+        kicker = self._fk_kicker(free_kick)
+        if kicker:
+            teams = {c.team: rid for rid, c in self.cfg.items()}
+            goalie = "red" if kicker == "blue" else "blue"
+            self.fk = {"kicker": kicker, "goalie": goalie, "krid": teams[kicker], "grid": teams[goalie],
+                       "toss": free_kick == "toss"}
+            self._set("free_kick", now)
+        else:
+            self._set("kickoff" if kickoff else "countdown", now)
+
+    def _fk_kicker(self, free_kick: str | None) -> str | None:
+        """Kicker team, or None: no free kick unless two robots of the two teams play."""
+        teams = sorted({c.team for c in self.cfg.values()})
+        if not free_kick or free_kick == "off" or len(self.cfg) != 2 or teams != ["blue", "red"]:
+            return None
+        if free_kick == "toss":
+            return self.rng.choice(teams)
+        return free_kick if free_kick in teams else None
 
     # ---- phase control ----------------------------------------------------------------
     def _set(self, phase: str, now: float) -> None:
@@ -163,6 +234,11 @@ class MatchFlow:
             self.in_pos = {}
         if phase == "celebrate":
             self.cel, self.want = {}, {}
+        if phase == "free_kick":
+            self._fk_begin(now)
+        self.hold = None                # (first-ball hold: replaced by the ball spot nearer the winner, Dec 3)
+        if phase == "play":             # the first kickoff after the free kick is over: later kickoffs use the centre
+            self.ball_spot, self.fb_due = (0.0, 0.0), None
 
     def pause(self, now: float, why: str = "") -> bool:
         if self.phase in ("paused", "full_time"):
@@ -183,7 +259,11 @@ class MatchFlow:
     def resume(self, now: float) -> bool:
         if self.phase != "paused":
             return False
-        self._set("countdown" if self.paused_from in ("play", "countdown") else self.paused_from, now)
+        fk = self.fk
+        if self.paused_from == "free_kick" and fk and (fk["result"] or not {fk["krid"], fk["grid"]} <= set(self.cfg)):
+            self._fk_end(now)    # over, or Who plays left one robot: the kickoff (the winner, if any, keeps its ball)
+        else:            # a free kick with no result starts again at its walk, with a new kick id
+            self._set("countdown" if self.paused_from in ("play", "countdown") else self.paused_from, now)
         return True
 
     def reposition(self, now: float) -> bool:
@@ -191,13 +271,18 @@ class MatchFlow:
         countdown: Reset used to send a paused match straight into the kickoff walk) and at full time."""
         if self.phase in ("paused", "full_time"):
             return False
+        if self.phase == "free_kick" and self.fk["result"]:
+            self.fb_due = self.fk["winner"]
         self._set("kickoff", now)
         return True
 
     def force_start(self, now: float) -> bool:
-        """Operator: start now without waiting for positions / the ball."""
+        """Operator: start now without waiting for positions / the ball (free kick: without the ball gate)."""
         if self.phase in ("kickoff", "restart"):
             self._set("countdown", now)
+            return True
+        if self.phase == "free_kick" and self.fk["stage"] == "place":
+            self._fk_stage("countdown", now)
             return True
         return False
 
@@ -215,7 +300,13 @@ class MatchFlow:
             return "goto", (*self.spot(rid), WALK_VX)
         if ph == "celebrate":
             return self.want.get(rid, ("stop", "celebrate"))
+        if ph == "free_kick" and self.fk:
+            return self._fk_command(rid)
         if ph == "play":
+            if self.hold and rid == self.hold["lrid"]:
+                return "stop", "first_ball"
+            if self.hold and rid == self.hold["wrid"] and self.roles.get(rid, "auto") == "auto":
+                return "brain", "attack"    # the winner goes for the ball (the Coach could make it the keeper)
             return "brain", self.roles.get(rid, "auto")
         return "stop", {"countdown": "countdown", "goal": "goal", "restart": "wait_ball",
                         "paused": "paused", "full_time": "full_time"}.get(ph, "idle")
@@ -226,7 +317,7 @@ class MatchFlow:
         f = self.field
         if (b is None or now - b.t > 0.4 or abs(b.x) > f.length / 2 - f.ball_radius
                 or abs(b.y) > f.width / 2 - f.ball_radius
-                or (centre and math.hypot(b.x, b.y) > p["ball_centre_tol_m"])):
+                or (centre and math.hypot(b.x - self.ball_spot[0], b.y - self.ball_spot[1]) > p["ball_centre_tol_m"])):
             self._ball.clear()
             return False
         self._ball.append((now, b.x, b.y))
@@ -235,15 +326,20 @@ class MatchFlow:
         return now - self._ball[0][0] >= p["ball_settle_s"]
 
     def update(self, now: float, dt: float, world: World | None, debug: dict, goals: list[str],
-               params: dict, out: dict | None = None) -> list[str]:
-        """Advance the flow. Returns event names: "goal:<team>", "play", "full_time". `out` {robot: reason}:
-        playing robots that cannot reach their spot (halted, link-dead, not seen): the kickoff does not wait."""
+               params: dict, out: dict | None = None, kicks: dict | None = None) -> list[str]:
+        """Advance the flow. Returns event names: "goal:<team>", "play", "full_time", "free_kick:<result>".
+        `out` {robot: reason}: playing robots that cannot reach their spot (halted, link-dead, not seen): the
+        kickoff does not wait, and a free kick is abandoned. `kicks` {robot: latest kick status dict or None}."""
         self.out = dict(out or {})
-        p = {**FLOW_DEFAULTS, **params}
+        p = self.p = {**FLOW_DEFAULTS, **params}
         self.frac = p["kickoff_x_frac"]
         out = []
         ph, el = self.phase, now - self.t_phase
-        if ph == "play":
+        if ph == "play" and self.hold:
+            self._first_ball(now, world)
+        if ph == "free_kick" and self.fk:
+            out += self._free_kick(now, world, debug, goals, p, kicks or {})
+        elif ph == "play":
             out += self._count(goals)
             if goals:
                 self.scorer = goals[-1]
@@ -331,19 +427,218 @@ class MatchFlow:
             self.want[rid] = ("stop", "celebrate")
         return done or now - self.t_phase > p["celebrate_s"] + CEL_STEP_IN_S + 1.0
 
+    # ---- free kick -------------------------------------------------------------------------
+    def _fk_begin(self, now: float) -> None:
+        """(Re)start the free kick at its walk: a new kick id, a new aim side, the spots from the live params."""
+        fk, f, p = self.fk, self.field, self.p
+        foot = p.get("free_kick_foot") if p.get("free_kick_foot") in PAW else "right"
+        s = 1.0 if fk["goalie"] == "red" else -1.0          # the goalie's goal is east (red) or west (blue)
+        xg = s * f.length / 2
+        bx, by = xg - s * p["free_kick_dist_m"], 0.0
+        # the aim side: drawn at random, or the kicker's own left / right (blue faces east: left = +y)
+        side = p.get("free_kick_aim_side", "foot")
+        side = foot if side == "foot" else side
+        a = self.rng.choice((-1.0, 1.0)) if side not in ("left", "right") else (1.0 if side == "left" else -1.0) * s
+        ay = a * p["free_kick_aim_m"]
+        psi = math.atan2(ay - by, xg - bx)
+        px, py = PAW[foot]
+        c, sn = math.cos(psi), math.sin(psi)
+        fk.update(stage="walk", t=now, id=f"{self.rng.getrandbits(32):08x}", foot=foot, aim_y=ay,
+                  spot=(bx - (c * px - sn * py), by - (sn * px + c * py), psi), ball=(bx, by), target=(bx, by),
+                  ball_off_m=None, kick=None, result=None, winner=None, why=None, asking=False, b0=None, b_rest=None,
+                  t_sent=None, t_move=None, t_seen=None, t_done=None, min_depth=None, near=False,
+                  ball_m=p["free_kick_ball_m"])
+
+    def _fk_stage(self, stage: str, now: float) -> None:
+        self.fk.update(stage=stage, t=now)
+        self._ball.clear()
+        self.ball_ok = False
+
+    def _fk_command(self, rid: str) -> tuple[str, object]:
+        fk, st = self.fk, self.fk["stage"]
+        if rid != fk["krid"]:
+            return ("stop", "fk_result") if st == "result" else ("brain", "defend")
+        if st == "walk":
+            return "goto", (*fk["spot"], WALK_VX)
+        if st == "kick" or (st == "result" and fk["asking"]):
+            # the result stage keeps asking for the same id while the kick runs: a dropped request means abort
+            return "kick", {"id": fk["id"], "side": fk["foot"]}
+        return "stop", {"place": "fk_place", "countdown": "countdown"}.get(st, "fk_result")
+
+    def _paw_target(self, world: World | None, now: float) -> tuple[float, float] | None:
+        """Where the ball centre goes, from the kicker's live pose (None when the pose is older than 0.6 s)."""
+        o = world.robots.get(self.fk["krid"]) if world else None
+        if o is None or now - o.t > 0.6:
+            return None
+        px, py = PAW[self.fk["foot"]]
+        c, s = math.cos(o.pose.yaw), math.sin(o.pose.yaw)
+        return o.pose.x + c * px - s * py, o.pose.y + s * px + c * py
+
+    def _free_kick(self, now: float, world: World | None, debug: dict, goals: list[str], p: dict,
+                   kicks: dict) -> list[str]:
+        fk, st = self.fk, self.fk["stage"]
+        el = now - fk["t"]
+        k = kicks.get(fk["krid"])
+        if isinstance(k, dict) and k.get("id") == fk["id"]:
+            fk["kick"] = {"phase": k.get("phase"), "why": k.get("why")}
+        b = world.ball if world else None
+        fresh = b if b is not None and now - b.t <= 0.4 else None
+        if st == "result":
+            if fk["kicker"] in goals and fk["result"] in ("saved", "missed", "unclear"):   # a late roll-in
+                return self._fk_result(now, "goal", fk["kicker"], "goal")
+            fk["asking"] = fk["asking"] and not self._kick_over()
+            if el >= FK_RESULT_S and (self._kick_over() or el >= FK_RESULT_S + FK_RESULT_CAP_S):
+                self._fk_end(now)
+            return []
+        # "rejoining" is the 2 s zero hold after a Get up / Ready (Resume right after it is the normal path): wait it out
+        gone = [r for r in (fk["krid"], fk["grid"]) if r in self.out and self.out[r] != "rejoining"]
+        if gone:
+            return self._fk_result(now, "abandoned", None, f"{name(gone[0])}: {self.out[gone[0]]}")
+        if st == "walk":
+            if (debug.get(fk["krid"]) or {}).get("done"):
+                self._fk_stage("place", now)
+        elif st == "place":
+            tgt = self._paw_target(world, now)
+            if tgt is not None:
+                fk["target"] = tgt
+            off = math.hypot(fresh.x - tgt[0], fresh.y - tgt[1]) if fresh and tgt else None
+            fk["ball_off_m"] = None if off is None else round(off, 3)
+            rest = self._ball_at_rest(world, now, p, centre=False)
+            self.ball_ok = rest and off is not None and off <= p["free_kick_place_tol_m"]
+            if self.ball_ok:
+                fk["b_rest"] = (fresh.x, fresh.y)
+                self._fk_stage("countdown", now)
+        elif st == "countdown":
+            if el >= p["countdown_s"]:
+                fk["b0"] = (fresh.x, fresh.y) if fresh else fk["b_rest"]
+                self._fk_stage("kick", now)
+                fk["t_sent"] = now
+        elif st == "kick":
+            if fk["kicker"] in goals:
+                return self._fk_result(now, "goal", fk["kicker"], "goal")
+            return self._fk_judge(now, world, fresh, p)
+        return []
+
+    def _kick_over(self) -> bool:
+        k = self.fk["kick"]
+        return k is None or k.get("phase") in KICK_TERMINAL
+
+    def _fk_judge(self, now: float, world: World | None, b, p: dict) -> list[str]:
+        """Kick stage, no goal yet: judge from the ball and the kick status. The result event, or []."""
+        fk, f = self.fk, self.field
+        s = 1.0 if fk["goalie"] == "red" else -1.0
+        depth = None
+        if b is not None:
+            fk["t_seen"] = now
+            depth = f.length / 2 - s * b.x
+            if fk["b0"] is None and fk["t_move"] is None:
+                fk["b0"] = (b.x, b.y)
+            if fk["t_move"] is None and (math.hypot(b.x - fk["b0"][0], b.y - fk["b0"][1]) > FK_MOVED_M
+                                         or math.hypot(b.vx, b.vy) >= FK_MOVED_V):
+                fk["t_move"], fk["min_depth"] = now, depth
+                self._ball.clear()
+            if fk["t_move"] is not None:
+                fk["min_depth"] = min(fk["min_depth"], depth)
+                g = world.robots.get(fk["grid"]) if world else None
+                if g is not None and now - g.t <= 0.6 and math.hypot(g.pose.x - b.x, g.pose.y - b.y) <= (
+                        f.robot_radius + f.ball_radius + FK_NEAR_M):
+                    fk["near"] = True
+        ph = (fk["kick"] or {}).get("phase")
+        if ph == "done" and fk["t_done"] is None:
+            fk["t_done"] = now
+        unseen = now - (fk["t_seen"] if fk["t_seen"] is not None else fk["t_sent"]) > FK_UNSEEN_S
+        no_goal = "saved" if fk["near"] else "missed"
+        if fk["t_move"] is not None:
+            if unseen:
+                return self._fk_result(now, "unclear", None, "ball not seen after the kick")
+            if b is None:
+                return []
+            if self._ball_at_rest(world, now, p, centre=False):
+                return self._fk_result(now, no_goal, fk["goalie"], "ball stopped outside the goal")
+            if depth > fk["min_depth"] + FK_BACK_M:
+                return self._fk_result(now, no_goal, fk["goalie"], "ball came back out")
+            if now - fk["t_move"] >= FK_JUDGE_S:
+                return self._fk_result(now, no_goal, fk["goalie"], f"no goal in {FK_JUDGE_S:g} s")
+            return []
+        el = now - fk["t_sent"]
+        if ph in ("refused", "failed", "aborted"):
+            return self._fk_result(now, "failed", None, str((fk["kick"] or {}).get("why") or f"kick {ph}"))
+        if fk["kick"] is None and el > FK_ACK_S:
+            return self._fk_result(now, "failed", None, "no kick status from the robot")
+        # only "done" proves the clip played: the bridge says "playing" when it asks for the clip, before it starts
+        if fk["t_done"] is not None and now - fk["t_done"] >= 1.0:
+            if unseen:
+                return self._fk_result(now, "unclear", None, "ball not seen after the kick")
+            return self._fk_result(now, "missed", fk["goalie"], "the kick did not move the ball")
+        if el > FK_NO_KICK_S:
+            return self._fk_result(now, "failed", None, "the kick never played")
+        return []
+
+    def _fk_result(self, now: float, result: str, winner: str | None, why: str) -> list[str]:
+        fk = self.fk
+        fk.update(result=result, winner=winner, why=why)
+        # a kick that happened keeps running to its end; a failed / abandoned one is aborted (the app's abort)
+        fk["asking"] = result not in ("failed", "abandoned") and not self._kick_over()
+        if fk["stage"] != "result":
+            self._fk_stage("result", now)
+        return [f"free_kick:{result}"]
+
+    def _fk_end(self, now: float) -> None:
+        self.fb_due = self.fk["winner"]
+        if self.fb_due:     # the first kickoff: the ball nearer the winner (blue's side is west, x < 0)
+            m = float(self.fk.get("ball_m", FLOW_DEFAULTS["free_kick_ball_m"]))
+            self.ball_spot = (-m if self.fb_due == "blue" else m, 0.0)
+        self._set("kickoff", now)
+
+    def _first_ball(self, now: float, world: World | None) -> None:
+        """Release the first-ball hold: the winner touches the ball, the ball moves, or FIRST_BALL_HOLD_S."""
+        h, f = self.hold, self.field
+        b = world.ball if world else None
+        b = b if b is not None and now - b.t <= 0.4 else None
+        if b is not None and h["b0"] is None:
+            h["b0"] = (b.x, b.y)
+        w = world.robots.get(h["wrid"]) if world else None
+        touch = b is not None and w is not None and now - w.t <= 0.6 and math.hypot(w.pose.x - b.x, w.pose.y - b.y) <= (
+            f.robot_radius + f.ball_radius + FIRST_BALL_NEAR_M)
+        moved = b is not None and math.hypot(b.x - h["b0"][0], b.y - h["b0"][1]) > FIRST_BALL_MOVED_M
+        if touch or moved or now - h["t0"] >= FIRST_BALL_HOLD_S:
+            self.hold = None
+
     def waiting(self) -> list[str]:
         """What the flow is waiting for, in plain words."""
+        if self.phase == "free_kick" and self.fk:
+            fk, k = self.fk, name(self.fk["kicker"])
+            if fk["stage"] == "walk":
+                return [f"{k} to the free-kick spot"]
+            if fk["stage"] == "place":
+                off = fk["ball_off_m"]
+                return [f"ball at {k}'s {fk['foot']} paw" + ("" if off is None else f" ({off * 100:.0f} cm off)")]
+            return ["kick"] if fk["stage"] == "kick" else []
         if self.phase == "kickoff":
             w = [f"{name(r)} to its spot" for r, ok in self.in_pos.items() if not ok]
-            return w + ([] if self.ball_ok else ["ball at the centre spot"])
+            spot = "ball at the centre spot" if self.ball_spot == (0.0, 0.0) else \
+                f"ball {abs(self.ball_spot[0]) * 100:.0f} cm toward {name(self.fb_due or '')}".rstrip()
+            return w + ([] if self.ball_ok else [spot])
         if self.phase == "restart":
             return [] if self.ball_ok else ["ball placed and still"]
         return []
+
+    def _fk_json(self) -> dict | None:
+        fk = self.fk
+        if fk is None:
+            return None
+        r = lambda v: round(v, 3)   # noqa: E731
+        return {"stage": fk["stage"], "kicker": fk["kicker"], "goalie": fk["goalie"], "foot": fk["foot"],
+                "aim_y": r(fk["aim_y"]), "spot": [r(v) for v in fk["spot"]], "ball_target": [r(v) for v in fk["target"]],
+                "ball_off_m": fk["ball_off_m"], "kick": dict(fk["kick"]) if fk["kick"] else None,
+                "result": fk["result"], "winner": fk["winner"], "why": fk["why"]}
 
     def json(self, now: float, params: dict) -> dict:
         p = {**FLOW_DEFAULTS, **params}
         el = now - self.t_phase
         pl = self.pause_end_left(now, p)
+        fk_cd = self.phase == "free_kick" and self.fk and self.fk["stage"] == "countdown"
+        cd = el if self.phase == "countdown" else now - self.fk["t"] if fk_cd else None
         return {"phase": self.phase, "phase_s": round(el, 2), "paused_from": self.paused_from,
                 "pause_why": self.pause_why if self.phase == "paused" else None,
                 "pause_end_left": None if pl is None else round(pl, 1), "pause_end_s": p["pause_end_s"],
@@ -352,10 +647,15 @@ class MatchFlow:
                 "match_s": p["match_s"], "score": dict(self.score), "touches": self.touches,
                 "goals": self.goals[-10:], "roles": dict(self.roles), "playing": list(self.cfg),
                 "in_pos": dict(self.in_pos), "ball_ok": self.ball_ok, "waiting": self.waiting(), "out": dict(self.out),
-                "countdown_left": round(max(0.0, p["countdown_s"] - el), 2) if self.phase == "countdown" else None,
+                "countdown_left": round(max(0.0, p["countdown_s"] - cd), 2) if cd is not None else None,
                 "goal_left": round(max(0.0, p["goal_pause_s"] - el), 2) if self.phase == "goal" else None,
                 "restart_mode": p.get("restart_mode", self.restart_mode), "scorer": self.scorer,
-                "celebrate": {rid: c["stage"] for rid, c in self.cel.items()} if self.phase == "celebrate" else None}
+                "celebrate": {rid: c["stage"] for rid, c in self.cel.items()} if self.phase == "celebrate" else None,
+                "free_kick": self._fk_json(),
+                "ball_spot": [round(v, 3) for v in self.ball_spot],
+                "first_ball": {"winner": self.hold["winner"], "loser": self.hold["loser"],
+                               "left_s": round(max(0.0, FIRST_BALL_HOLD_S - (now - self.hold["t0"])), 1)}
+                if self.hold else None}
 
 
 AUTO_DEFAULTS = {
@@ -951,7 +1251,8 @@ HOLD_WORDS = {"imu_stale": "balance sensor data stopped", "imu_tilt": "balance s
               "imu_stall": "balance sensor paused (standing, resumes by itself)",
               "imu_stall_long": "balance sensor stopped",
               "mux_unseen": "motion channel not found", "mux_not_subscribed": "motion channel not listening",
-              "no_cmd_vel_publisher": "motion channel dropped", "mux_stalled": "motion channel stalled"}
+              "no_cmd_vel_publisher": "motion channel dropped", "mux_stalled": "motion channel stalled",
+              "kick": "kicking (free kick)"}
 
 
 def banners(cfg: dict[str, RobotCfg], playing, moving: bool, cmds: dict, imu_bad, mux_lost,

@@ -77,6 +77,7 @@ Untested changes to check on first use, with troubleshooting: [RUNBOOK "Untested
 | 17 | **One screen, by buttons only** (new Dec 2): Home all → Ready all → Start → Pause → Resume → Restart → It fell (on a robot standing still) → Get up → Resume → End | Every step from a visible button; nothing clipped on the projector; note anything confusing |
 | 18 | **Dec 3 fixes, one at a time** (RUNBOOK U14-U20; restage both robots first, owner's OK): lens at start, Pick colour on the still ball, Ready on both, one match | Each row's Pass; a failing one is switched off alone (its switch / commit in the row) |
 | 13 | **Gait mode** (optional, after 1 passes; [RUNBOOK](RUNBOOK.md#gait-mode-optional)): blue alone, `gait_mode` trot, then preset `gallop`, 3 min each | Trot: no command ≥ 0.45. Gallop: 0 falls, `tilt20_frac` < 0.5 %, gait crossings ≤ 4/min, no overrun of the ball after a fast run; decide the show's mode (c) |
+| 18 | **Free kick** (optional, off by default; [RUNBOOK](RUNBOOK.md#free-kick-optional)). First: course approval for the leg-kick policy, stage both robots, set Free kick before Home all. Then Pupper vs Pupper with each robot as kicker, 3 kicks each | Each kick: the card shows the kick, the walker is back within ~10 s, no fall; the result banner matches what happened (goal / saved / no goal); the winner goes to the ball first |
 
 ### (b) Hardware, field, venue (Shrish)
 
@@ -103,6 +104,7 @@ Settled Dec 1 (see "Decided Dec 1" above). Still open:
 2. **Gait for the show** (`gait_mode`): auto (today, default), trot (safest), or gallop, after test 13. Sim: gallop is
    fast only a few % of the time on this field, so it buys little speed; trot costs little in goals.
 3. **Shot** (`shot_vx`, off): leave off unless a floor run shows it scores without stalling at the keeper.
+<<<<<<< HEAD
 4. **Which ball for the show**: purple (active, 0.089 m) or orange (Tej's Dec 2 range, 0.103 m). Switch with Ball on
    the camera card, then Pick colour on the still ball under the show lights.
 5. **Keeper strength**: hold `gk_lag_s` 0.35 (Tej's 0.6 was measured while robots froze near the goals from laptop lag,
@@ -111,6 +113,9 @@ Settled Dec 1 (see "Decided Dec 1" above). Still open:
    no reachable push stage; the attacker circles or presses it and only the 5 cm corner box makes it stand off.
    Today: the referee moves those balls. Option: treat "no reachable stage" as a corner ball (a clean hold, bigger
    referee zone); needs the owner's yes and a sim pass.
+=======
+4. **Free kick in the show** (Tej, Dec 2; this list deferred the kick until after Dec 3): use it only if test 18 passes on the floor. Off by default; set before Home all.
+>>>>>>> 5aaae3e (fc free kick (squash of tej/fc-live-free-kick over tej/fc-floor-dec2))
 
 ### (d) Explorations
 

@@ -8,7 +8,7 @@ import time
 import pytest
 
 from fc.core import Cmd, RobotCfg
-from fc.link import CEIL, RESOLVE_RETRY_S, Link, clamp_cmd, packet
+from fc.link import CEIL, RESOLVE_RETRY_S, Link, clamp_cmd, kick_field, packet
 from fc.robot import drive_bridge as db
 from fc.robot.keygen import write_key
 
@@ -33,6 +33,22 @@ def test_packet_format_and_ttl():
     assert json.loads(packet(KEY, "b", "s", 1, Cmd(), {"ttl_s": 99}))["ttl"] == 0.5      # ttl clamped
     assert json.loads(packet(KEY, "b", "s", 1, Cmd(), {"ttl_s": 0.0}))["ttl"] == 0.25    # missing/zero -> default
     assert abs(json.loads(packet(KEY, "b", "s", 1, Cmd(), {}))["t"] - time.time()) < 5   # laptop wall clock
+
+
+def test_kick_key_zeroes_motion_and_never_rides_an_estop():
+    p = {"max_vx": 0.3, "max_vy": 0.15, "max_wz": 1.0}
+    msg = json.loads(packet(KEY, "blue", "abc", 8, Cmd(0.3, 0.1, 0.5), p, t=1.0, kick={"id": "a1b2c3d4", "side": "right"}))
+    assert msg["kick"] == {"id": "a1b2c3d4", "side": "right"} and (msg["vx"], msg["vy"], msg["wz"]) == (0.0, 0.0, 0.0)
+    assert db.verify(KEY, msg)                                               # the MAC covers the kick key
+    ab = json.loads(packet(KEY, "blue", "abc", 9, Cmd(0.3), p, t=1.0, kick={"id": "a1b2c3d4", "abort": True, "side": "x"}))
+    assert ab["kick"] == {"id": "a1b2c3d4", "abort": True} and ab["vx"] == 0.0
+    es = json.loads(packet(KEY, "blue", "abc", 10, Cmd(), p, t=1.0, estop=True, kick={"id": "k", "side": "left"}))
+    assert es["estop"] is True and "kick" not in es                          # an e-stop packet stays an e-stop packet
+    assert "kick" not in json.loads(packet(KEY, "blue", "abc", 11, Cmd(0.2), p, t=1.0))   # off: today's packet
+    for bad in ({"id": "x y", "side": "right"}, {"id": "", "side": "left"}, {"id": "k" * 33, "side": "left"},
+                {"id": "k1", "side": "middle"}, {"id": "k1"}, {"id": 7, "side": "left"}, {"id": "k1", "abort": 1}, "k1"):
+        with pytest.raises(ValueError):
+            kick_field(bad)
 
 
 def test_hard_ceilings_override_params():
@@ -108,6 +124,29 @@ def test_send_ack_status_and_stop_all(key_file):
         assert all(m["vx"] == m["vy"] == m["wz"] == 0 for m in echo.got[3:6])
         assert echo.got[-1]["ttl"] == 0.5
         assert link.drain_acks() and not link.drain_acks()
+    finally:
+        link.close()
+        echo.close()
+
+
+def test_send_with_kicks_reaches_the_bridge_and_kick_acks_land_in_extra(key_file):
+    echo = FakeBridge(forge=False)
+    link = Link([RobotCfg("blue", "blue", 10, "127.0.0.1", "stock")], {"max_vx": 0.3}, port=echo.port,
+                resolve=lambda h: h, key_file=key_file)
+    try:
+        assert _wait(lambda: link.status()["blue"]["addr"] == "127.0.0.1")
+        link.send({"blue": Cmd(0.3)}, kicks={"blue": {"id": "k1", "side": "right"}})
+        link.send({"blue": Cmd(0.3)}, estop={"blue"}, kicks={"blue": {"id": "k1", "side": "right"}})
+        link.send({"blue": Cmd(0.3)})
+        assert _wait(lambda: len(echo.got) >= 3)
+        assert echo.got[0]["kick"] == {"id": "k1", "side": "right"} and echo.got[0]["vx"] == 0.0
+        assert "kick" not in echo.got[1] and echo.got[1]["estop"] is True
+        assert "kick" not in echo.got[2] and echo.got[2]["vx"] == 0.3
+        st = link._st["blue"]                       # an ack "kick" block (newer bridges) reaches status extra
+        msg = {"v": 2, "robot": "blue", "sid": link.sid, "ack": st["seq"] + 100, "ok": True,
+               "kick": {"id": "k1", "side": "right", "phase": "playing", "ok": None, "why": None, "ms": 1700}}
+        assert link.handle_ack(db.sign(KEY, msg), "127.0.0.1", time.monotonic()) == "blue"
+        assert link.status()["blue"]["extra"]["kick"]["phase"] == "playing"
     finally:
         link.close()
         echo.close()

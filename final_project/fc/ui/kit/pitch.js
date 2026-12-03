@@ -308,6 +308,25 @@ export function createPitch(cv, opts) {
         cx.save(); cx.setLineDash([6 * dpr(), 5 * dpr()]); cx.lineDashOffset = CALM ? 0 : -now / 60; cx.strokeStyle = SOFT[team]; cx.lineWidth = 2.5 * dpr();
         cx.globalAlpha = .6 + .4 * Math.sin(now / 300); poly(circlePts(x, 0, F.robot_radius)); cx.stroke(); cx.restore();
       }
+      const bs = f.ball_spot;
+      if (Array.isArray(bs) && (bs[0] || bs[1])) {   // after a free kick: the ball spot nearer the winner, a ring
+        cx.save(); cx.strokeStyle = VOLT; cx.lineWidth = Math.max(2, px(0.012)); cx.globalAlpha = CALM ? .9 : .65 + .35 * Math.sin(now / 300);
+        poly(circlePts(bs[0], bs[1], F.ball_radius * 1.5, 28)); cx.stroke(); cx.restore();
+      }
+    }
+    const fk = f && f.phase === "free_kick" ? f.free_kick : null;
+    if (fk && (fk.stage === "walk" || fk.stage === "place") && Array.isArray(fk.spot)) {   // free kick: the kicker's spot, breathing, with its heading
+      const [x, y, yaw] = fk.spot, team = fk.kicker === "red" ? "red" : "blue", r = F.robot_radius;
+      cx.save(); cx.setLineDash([6 * dpr(), 5 * dpr()]); cx.lineDashOffset = CALM ? 0 : -now / 60; cx.strokeStyle = SOFT[team]; cx.lineWidth = 2.5 * dpr();
+      cx.globalAlpha = .6 + .4 * Math.sin(now / 300); poly(circlePts(x, y, r)); cx.stroke();
+      if (isFinite(yaw)) { cx.setLineDash([]); poly([[x + Math.cos(yaw) * r * .6, y + Math.sin(yaw) * r * .6], [x + Math.cos(yaw) * r * 1.35, y + Math.sin(yaw) * r * 1.35]], false); cx.stroke(); }
+      cx.restore();
+    }
+    if (fk && fk.stage === "place" && Array.isArray(fk.ball_target)) {   // where the ball goes: a ring at the paw
+      const [x, y] = fk.ball_target, r = F.ball_radius;
+      cx.save(); cx.strokeStyle = VOLT; cx.lineWidth = Math.max(2, px(0.012)); cx.globalAlpha = CALM ? .9 : .65 + .35 * Math.sin(now / 300);
+      poly(circlePts(x, y, r * 1.5, 28)); cx.stroke();
+      cx.setLineDash([px(0.02), px(0.015)]); cx.lineDashOffset = CALM ? 0 : -now / 60; poly(circlePts(x, y, r * 2.2, 36)); cx.stroke(); cx.restore();
     }
   }
 
