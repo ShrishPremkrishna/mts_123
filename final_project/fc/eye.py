@@ -2635,11 +2635,15 @@ class Eye:
         r_px = r_px or 12.0 * frame.shape[1] / 1920.0
         px = ballcal.sample_disk(frame, u, v, 0.7 * r_px)
         colors = ballcal.hsv_ranges(px, k)
+        cover = {}
+        if os.environ.get("FC_BALL_WIDEN", "1") != "0":   # ballcal.widen_for_coverage: the shaded rim too
+            hsv = self.cv2.cvtColor(frame, self.cv2.COLOR_BGR2HSV)
+            colors, cover = ballcal.widen_for_coverage(hsv, u, v, r_px, colors, roi)
         self.set_ball_colors(colors)
         self.ball_color_source = "ballcal (live)"
         out = self.ball_show()
         out.update({"how": how, "u": round(float(u), 1), "v": round(float(v), 1), "r_px": round(r_px, 1),
-                    "n_pixels": int(len(px)), "frame": [int(frame.shape[1]), int(frame.shape[0])]})
+                    "n_pixels": int(len(px)), "frame": [int(frame.shape[1]), int(frame.shape[0])], **cover})
         return out
 
     def robot_show(self, rid: str) -> dict:

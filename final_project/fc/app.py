@@ -1718,7 +1718,9 @@ class App:
             if warn:
                 res["warnings"] = warn
             self.say(f"ball colour calibrated ({res['how']} at {res['u']:.0f},{res['v']:.0f}): {res['colors']}"
-                     f", {res['candidates']} candidate(s)")
+                     f", {res['candidates']} candidate(s)"
+                     + (f", covers {res['cover']:.0%} of the ball (pick {res['cover_before']:.0%})"
+                        if res.get("cover") is not None else ""))
             return {"ok": True, **res}
         except (ValueError, TypeError) as e:
             return {"ok": False, "error": str(e)}

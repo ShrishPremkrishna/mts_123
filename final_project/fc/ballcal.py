@@ -76,6 +76,74 @@ def sample_disk(bgr: np.ndarray, u: float, v: float, r: float) -> np.ndarray:
     return px
 
 
+# Pick coverage (Dec 2 floor): sample_disk keeps the more saturated half of the ball, so a pick's S / V floors sit
+# above the ball's shaded rim; a one-pixel orange pick covered 56 % of the ball and the outline fit then locked onto
+# an inner ring. widen_for_coverage lowers the floors to what the ball's own pixels need, and backs off before the
+# range takes in other things (an S floor of 130 on Dec 2 added a 34,000 px patch of floor). FC_BALL_WIDEN=0: off.
+COVER_TARGET = 0.85   # share of the ball's disk the range should cover (Dec 2 hand-widened orange: 91 %)
+COVER_DISK = 0.85     # measured inside this fraction of the ball's radius (its outline blends into the floor)
+SPILL_AWAY = 1.5      # "outside the ball" = farther than this x radius from its centre
+SPILL_MAX = 0.25      # the widening may add at most this x the ball disk's area of in-range pixels outside it
+
+
+def _in_range(hsv: np.ndarray, colors: list[dict]) -> np.ndarray:
+    m = np.zeros(hsv.shape[:2], bool)
+    for c in colors:
+        m |= cv2.inRange(hsv, np.array(c["lo"], np.uint8), np.array(c["hi"], np.uint8)) > 0
+    return m
+
+
+def _floors(colors: list[dict], s: float, v: float) -> list[dict]:
+    """`colors` with each box's S / V floor lowered to s / v (never raised, never below S_FLOOR / V_FLOOR)."""
+    return [{"lo": [c["lo"][0], int(max(S_FLOOR, min(c["lo"][1], s))), int(max(V_FLOOR, min(c["lo"][2], v)))],
+             "hi": list(c["hi"])} for c in colors]
+
+
+def widen_for_coverage(hsv: np.ndarray, u: float, v: float, r: float, colors: list[dict],
+                       roi: np.ndarray | None = None, target: float = COVER_TARGET) -> tuple[list[dict], dict]:
+    """Lower the S / V floors of `colors` until `target` of the ball's disk (COVER_DISK x r around (u, v), px) is in
+    range: the floors come from the S and V of the disk's pixels whose hue is already in range (each channel only as
+    low as the ball needs), at the lowest quantile that reaches the target. If that adds more than SPILL_MAX x the
+    disk's area of in-range pixels outside the ball (farther than SPILL_AWAY x r, inside roi), the floors move back
+    toward the pick's until it does not. Hue never changes. Returns (colors, {"cover_before", "cover", "spill_px"}):
+    spill_px = in-range pixels outside the ball the widening added."""
+    h, w = hsv.shape[:2]
+    yy, xx = np.ogrid[0:h, 0:w]
+    d2 = (xx - u) ** 2 + (yy - v) ** 2
+    disk = d2 <= (COVER_DISK * r) ** 2
+    away = d2 > (SPILL_AWAY * r) ** 2
+    if roi is not None:
+        away &= roi > 0
+    n_disk = int(disk.sum())
+    if n_disk < 10:
+        return colors, {"cover_before": None, "cover": None, "spill_px": 0}
+
+    def stats(cols):
+        m = _in_range(hsv, cols)
+        return float(m[disk].mean()), int(m[away].sum())
+
+    cov0, spill0 = stats(colors)
+    info = {"cover_before": round(cov0, 3), "cover": round(cov0, 3), "spill_px": 0}
+    hue_ok = _in_range(hsv, [{"lo": [c["lo"][0], 0, 0], "hi": [c["hi"][0], 255, 255]} for c in colors])
+    ball = hsv[disk & hue_ok]
+    if cov0 >= target or len(ball) < 10:
+        return colors, info
+    # a joint S-and-V floor covers >= 1 - 2q of the hue-matched disk; past q 0.05 the pixels left are the outline
+    # blending into the floor (Dec 2 replay: q 0 took a purple pick to S 50 / V 66), not ball worth chasing
+    for q in (0.15, 0.10, 0.05):
+        want = _floors(colors, np.quantile(ball[:, 1], q), np.quantile(ball[:, 2], q))
+        if stats(want)[0] >= target:
+            break
+    s0, v0 = colors[0]["lo"][1], colors[0]["lo"][2]
+    s1, v1 = want[0]["lo"][1], want[0]["lo"][2]
+    for f in (1.0, 0.8, 0.6, 0.4, 0.2):       # too much outside the ball: back toward the pick's floors
+        cols = _floors(colors, s0 + f * (s1 - s0), v0 + f * (v1 - v0))
+        cov, spill = stats(cols)
+        if spill - spill0 <= SPILL_MAX * n_disk:
+            return cols, {"cover_before": round(cov0, 3), "cover": round(cov, 3), "spill_px": spill - spill0}
+    return colors, info
+
+
 def find_blob(bgr: np.ndarray, roi_mask: np.ndarray | None = None, min_area: float = 30.0,
               max_area: float | None = None) -> tuple[float, float, float] | None:
     """(u, v, radius px) of the most colourful compact blob (inside roi_mask if given), or None.
