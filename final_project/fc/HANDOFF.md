@@ -38,9 +38,11 @@ Read this first, then [AGENTS.md](../../AGENTS.md) (rules: git, docs, robot safe
   no longer fed by guard trims, own-end and corner rules, dead mechanisms deleted); Ready's stand retries; E-STOP over
   ssh when no bridge runs; the Pi times out before the laptop; `fc/run.sh camera` finds the robots itself; camera
   reconnect fix. List and evidence: [STATUS "NOT floor-tested"](STATUS.md#since-the-dec-2-floor-session-not-floor-tested).
-- **Robots (robot):** Tej staged the bridge start-crash fix (395ecea) on both Dec 2 afternoon and turned the robots'
-  Wi-Fi power save off (not in the repo yet); re-check `sha_check` against fc-v1 at power-on. The laptop app's checkout
-  (`~/workspace/cs123`, fc-v1) is current; the app picks it up on its next start.
+- **Robots (robot):** Tej staged the bridge start-crash fix (395ecea) on both Dec 2 afternoon and turned power save off
+  by hand. Dec 3 changed robot files again (a dead bridge receiver exits; Ready turns power save off; status reports
+  both): **restage both robots** at power-on (owner's OK), then `sha_check` MATCH. The laptop app's checkout
+  (`~/workspace/cs123`, fc-v1) is current; the app picks it up on its next start. Dec 3 fixes, one at a time:
+  RUNBOOK U14-U20.
 - **Off / sim only:** `shot_vx` 0, `gait_mode` auto (trot / gallop untested on the floor).
 - **UI (device-free + sim, Dec 2 night):** one screen at `/`: STOP ALL / E-STOP ALL, the field, Start / Pause-Resume /
   Restart / End, a robot strip (state, battery, link, every action visible, It fell → Get-up steps) and a Camera card.

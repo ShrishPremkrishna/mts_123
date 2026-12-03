@@ -75,6 +75,7 @@ Untested changes to check on first use, with troubleshooting: [RUNBOOK "Untested
 | 15 | **Fence play** (Dec 2 fixes): Pupper vs Pupper 5 min, ball placed on each side fence and an own end fence | No attacker parked at a fence ball > 3 s; ball moves along the fence; no body pressed into the fence; corner balls left for the referee |
 | 16 | **Measure the body** (ruler): half-width with the legs at stance, half-length nose to centre | Put them in `brain.py` TUNE `body_half_w` / `body_half_l` (now 0.12 / 0.17 m guesses) |
 | 17 | **One screen, by buttons only** (new Dec 2): Home all → Ready all → Start → Pause → Resume → Restart → It fell (on a robot standing still) → Get up → Resume → End | Every step from a visible button; nothing clipped on the projector; note anything confusing |
+| 18 | **Dec 3 fixes, one at a time** (RUNBOOK U14-U20; restage both robots first, owner's OK): lens at start, Pick colour on the still ball, Ready on both, one match | Each row's Pass; a failing one is switched off alone (its switch / commit in the row) |
 | 13 | **Gait mode** (optional, after 1 passes; [RUNBOOK](RUNBOOK.md#gait-mode-optional)): blue alone, `gait_mode` trot, then preset `gallop`, 3 min each | Trot: no command ≥ 0.45. Gallop: 0 falls, `tilt20_frac` < 0.5 %, gait crossings ≤ 4/min, no overrun of the ball after a fast run; decide the show's mode (c) |
 
 ### (b) Hardware, field, venue (Shrish)
@@ -97,6 +98,10 @@ Settled Dec 1 (see "Decided Dec 1" above). Still open:
 2. **Gait for the show** (`gait_mode`): auto (today, default), trot (safest), or gallop, after test 13. Sim: gallop is
    fast only a few % of the time on this field, so it buys little speed; trot costs little in goals.
 3. **Shot** (`shot_vx`, off): leave off unless a floor run shows it scores without stalling at the keeper.
+4. **Which ball for the show**: purple (active, 0.089 m) or orange (Tej's Dec 2 range, 0.103 m). Switch with Ball on
+   the camera card, then Pick colour on the still ball under the show lights.
+5. **Keeper strength**: hold `gk_lag_s` 0.35 (Tej's 0.6 was measured while robots froze near the goals from laptop lag,
+   now fixed); re-judge by goals in today's matches before changing it.
 
 ### (d) Explorations
 
@@ -132,7 +137,15 @@ Settled Dec 1 (see "Decided Dec 1" above). Still open:
    - **Site calibration**: one git-ignored `config/site/` (eye_cal, field size + goal_edit, one ball file, robot
      colours) over tracked defaults the app never writes; Dec 2 the current values were committed instead.
    - **app.py**: cut out whole blocks (robot ops over ssh, step / deadman analysis + ShotCounter, HTTP); no redesign.
-6. **Test pruning** (deferred): move ~117 off-demo tests (overhead_perception appearance / approach / net and pipeline
+6. **Ball dead at a post, keeper beside it** (Tej's Dec 2 logs: the longest stall, ~12 s; also holds the attacker
+   0.28-0.35 m off the keeper): the keeper clears a dead ball near its own goal approaching from the goal side (extend
+   `gk_sweep`). Needs floor evidence that it still happens after the Dec 3 link and blind-goal fixes. Not Tej's spin
+   clear (rejected: a 2 rad/s spin by the goal, 12 settings, and it skips this case on purpose).
+7. **Robots' power save, permanent**: `provision.sh --apply-os` on each robot (owner types the hostname) writes the
+   NetworkManager drop-in; until then Ready turns power save off at every start.
+8. **Flaky test**: `test_estop_ros.py::test_imu_freeze_lies_down_then_legs_off_and_latches` fails ~3 in 5 in Docker
+   on the code before Dec 3 too (latch file not written within the wait); find why after the demo.
+9. **Test pruning** (deferred): move ~117 off-demo tests (overhead_perception appearance / approach / net and pipeline
    off-path groups, robot clone_live / provision, sim_eval smokes, rollcal_live) behind an opt-in marker.
 
 ## Failures on stage

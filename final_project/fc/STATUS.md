@@ -39,8 +39,8 @@ evening run in California is named after the next day). Run folders stay on the 
 ## Since the Dec 2 floor session: NOT floor-tested
 
 How to check each on the floor and where to look when one fails: [RUNBOOK "Untested on the floor"](RUNBOOK.md#untested-on-the-floor-built-dec-2-night-check-on-first-use).
-All of it is on fc-v1; the robot side is staged on both robots (`sha_check` MATCH; no robot file changed since). The app
-picks it up on its next start.
+All of it is on fc-v1. The robot side changed on Dec 3 (bridge exit, power save): **restage both robots** and check
+`sha_check` MATCH before the floor. The app picks up the rest on its next start.
 
 | Change | Verified by |
 |---|---|
@@ -48,7 +48,7 @@ picks it up on its next start.
 | **Fence rules**: a ball on our own end fence is pushed away from our mouth (was toward it); a corner ball = touching both fences, latched until it moves 0.15 m (was a 0.32 m box that flipped 11× in 70 s); never a push more than 60° into a fence. **Deleted**: the fence back-off (`wall_room_*`), the bank shot, the stuck-escape (`_unstick`, dead since the crawl), `corner_vmax`; `wall_along_deg` is a constant | **device-free**: `105229Z` replay corner holds 14 → 2; own-end set piece: ball into our mouth area 36 → 0 of 60 |
 | **Shot** (`shot_vx`): through the ball at trot speed near the goal; the re-strike loop near the keeper fixed. **Off** in the presets | **sim** only |
 | **Gait mode** (`gait_mode`, default auto = unchanged): trot or gallop; preset `gallop` | **sim** only (DEMO test 13) |
-| **Bridge start crash** (in 8e47eaf, found by Tej on the Dec 2 afternoon floor): the UDP thread called `legs_off_now` before it was defined, so a bridge started while the app was sending died on its first packet ("READY RAN, NO LINK", both robots). Fixed in 395ecea (Tej), staged by Tej on both robots | **robot** (Tej, Dec 2: both linked after the fix). Not yet re-checked with `sha_check` against fc-v1 (robots were off) |
+| **Bridge start crash, and a dead receiver now fails loudly**: 8e47eaf's UDP thread called `legs_off_now` before it was defined, so a bridge started while the app was sending died silently on its first packet ("READY RAN, NO LINK"; found by Tej Dec 2, fixed 395ecea). Since 6ac5b2a a dead receiver exits the bridge (code 1, `[bridge] FATAL` in `bridge.log`, the card says `Bridge stopped: ...`) | **robot** (395ecea, Tej Dec 2: both linked). Exit path **device-free** (real bridge process with a fake ROS: the 8e47eaf ordering exits 1; Docker ROS tests). Not staged yet |
 | **Ready**: the software stand retries through ROS discovery (10 s budget per lookup, ~10 s of retries, then "nothing moved, press Ready again"); no 180 s gamepad wait; one missed status answer reads "unknown", not a fault | **device-free** (fcctl tests in Docker, 70 passed) |
 | **E-STOP with no bridge**: for a robot with no bridge acks or a Home / Ready / Get up in flight, the app also runs `fcctl.sh estop` over ssh: latch, cancel the Ready, legs off via the bridge if one runs, else stop homing or switch the legs off and confirm. The card says "NOT CONFIRMED, press again" otherwise. Over ssh it takes seconds, not ms | **device-free** (Docker: fcctl + ROS e-stop tests). First floor check: E-STOP mid-stand, robot on the stand |
 | **Timeouts**: the Pi always times out before the laptop (ready / getup 300 s, down 150 s); IMU first-sample wait +8 s; bridge R3 retries only once the service is found, ack says `legs_off` | **device-free** |
@@ -56,6 +56,11 @@ picks it up on its next start.
 | **Camera reconnect**: a reopening phone that shows frozen warm-up frames gets 15 s, not 1 s | **device-free** |
 | **One operator screen** (`/`): top bar with STOP ALL / E-STOP ALL; field; game column Start / Pause-Resume / Restart / End, Who plays, match length; robot strip (state, battery always, link, tilt, seen, last error, every action visible, It fell → Get-up steps) and Camera card. No Home screen, drawer, More, modes strip, robot-camera tiles; no match keys (Space / Esc only). Every press shows Sending / Sent at once (was: nothing until the next poll) | **device-free** + **sim**: the whole flow clicked through at 1440×900 and 1280×800 (Start, Pause, Restart, It fell, Get up, Resume, End); UI tests. Real ssh timing and battery display not seen |
 | **Match controls**: one match at a time (K / Start, tests, free play, preset load refused mid-match; Restart asks); Reset refused while paused; a playing robot's link drop or no robot seen 3 s pauses the match (`114551Z` ran to full time with both links lost); a goal during a pause from play counts | **device-free** (tests) + **sim** |
+| **Link finds a working address** (469a5c3): each robot's packets go to the best of --udp-host, robots.json udp_host, mDNS, ssh host, Tailscale that answered in 2.5 s (and every better one, so it moves back when a better address answers); with none, all get the same packet until one acks; acks are matched by their signed robot name, so one robot's stale address cannot block the other (Dec 2: a Tailscale fallback with Tailscale off got 0 acks for a whole start). `FC_LINK_PROBE=0` = one address | **device-free** (fake socket + resolver; bridge drops the duplicates) |
+| **Wi-Fi power save off** (7f297c6): provision drop-in for every profile, Ready turns it off, status and the card report it (Dec 2: on on both, 187 / 323 ms to the router) | **robot** by hand (Tej, Dec 2). Repo side **device-free** (Docker fcctl tests). Not staged yet |
+| **Phone 0.5× lens chosen by the app** (085bd07, Tej; private AVFoundation call, never raises, `FC_CAM_LENS=0` off); `run.sh` reads platform markers and starts offline (be07acc) | **robot** (Tej, Dec 2: switched at once); API checked on this Mac Dec 3 |
+| **Blind-at-goal hold ignores a late whole frame** (912ee42, from Tej) | **device-free**; log replay: Dec 2 holds 3.0 % → 2.3 % of near-goal ticks (Tej's laptop 24 % → 0.9 %) |
+| **Ball pick**: covers the shaded rim (62c3ae7, `FC_BALL_WIDEN=0` off), refuses the other saved ball's colour, the active profile sets the radius at start (9d4dea9); Tej's orange range in the orange profile | **device-free**; replay on 9 Dec 2 frames: 1 candidate each, ≤ 3 px added outside the ball |
 
 ## Robot 2 (`red`, tag 11)
 
