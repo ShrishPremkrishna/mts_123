@@ -101,7 +101,8 @@ Open threads, physical tasks and decisions before Dec 3: **[DEMO.md → Open thr
 - Orchestrate: focused subagents with disjoint file ownership; Fable for reviews/audits, Opus (high) for building.
   Every safety-path change gets an independent review.
 - The owner runs all physical tests; agents prepare software, sim and the exact floor checks.
-- Test: `cd final_project && ../.venv-fc/bin/python -m pytest -q fc/tests fc/robot/tests overhead_perception/tests`
+- Test: `cd final_project && ../.venv-fc/bin/python -m pytest -q --fast fc/tests fc/robot/tests` before a push;
+  everything (no `--fast`, plus `overhead_perception/tests`) before a robot restage
   (a few wall-clock tests fail while the live app loads the Mac: rerun them alone). When robot files change: `fc/robot/stage.sh mts` and
   `fc/robot/stage.sh pupper-red`, then `fc/robot/sha_check.sh` each.
 - Communicate with the owner short and plain; explain the "why"; push back when the evidence says so; when the owner says

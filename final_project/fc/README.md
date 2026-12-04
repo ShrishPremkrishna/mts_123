@@ -9,7 +9,8 @@ Contract: [SPEC.md](SPEC.md). Run everything from `final_project/`.
 ```bash
 fc/run.sh                     # makes/repairs <repo>/.venv-fc from requirements.txt, then serves http://127.0.0.1:8800/
 ../.venv-fc/bin/python -m fc.ctl test step vx=0.2 --wait     # from a 2nd shell: one sim test, prints its summary
-../.venv-fc/bin/python -m pytest -q fc/tests fc/robot/tests overhead_perception/tests   # full suite, ~4 min
+../.venv-fc/bin/python -m pytest -q --fast fc/tests fc/robot/tests                       # pre-push set, ~1.5 min
+../.venv-fc/bin/python -m pytest -q fc/tests fc/robot/tests overhead_perception/tests   # everything, ~5 min
 ```
 
 Below, `python` means `../.venv-fc/bin/python` (macOS has no bare `python`; or `source ../.venv-fc/bin/activate`).
@@ -314,4 +315,5 @@ Eye offline check (error vs. truth on rendered frames):
 `python -m fc.eye --source synthetic --seconds 8 --save /tmp/eye.jpg`; calibration on a recording (tag moved / camera moved / pose re-solves, frame by frame):
 `python -m fc.eye --source fc/runs/<run>/overhead.mp4 --fast --seconds 999`
 
-Tests: `python -m pytest -q fc/tests fc/robot/tests overhead_perception/tests`
+Tests: `python -m pytest -q --fast fc/tests fc/robot/tests` before a push; without `--fast` and with
+`overhead_perception/tests` before a robot restage (`final_project/conftest.py` lists what `--fast` skips).

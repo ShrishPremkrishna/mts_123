@@ -1,5 +1,6 @@
 """App endpoints in-process with the sim source, plus runlog and param validation."""
 import json
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -46,7 +47,7 @@ def server(tmp_path):
     assert wait(lambda: app.world is not None and len(app.world.robots) == 2, 3)  # sim latency
     yield app, base
     app.close()
-    srv.shutdown()
+    threading.Thread(target=srv.shutdown, daemon=True).start()   # it waits up to 0.5 s for the serve loop
 
 
 def get(base, path):

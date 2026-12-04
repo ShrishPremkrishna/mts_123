@@ -184,8 +184,10 @@ Settled Dec 1 (see "Decided Dec 1" above). Still open:
    0.05: try 0.23 from the bench if a robot circles a ball near a corner); a bridge-side ramp after its own ttl
    zero; the keeper standing at zero by a dead ball the Coach gave to a blocked attacker (item 6); a goal edit
    moves the end fence with the goal line; `App.robot_op` has no sim guard (`/ops` in sim reaches the real robot).
-11. **Test pruning** (deferred): move ~117 off-demo tests (overhead_perception appearance / approach / net and pipeline
-   off-path groups, robot clone_live / provision, sim_eval smokes, rollcal_live) behind an opt-in marker.
+11. **Tests**: `--fast` (Dec 3, `final_project/conftest.py`) is the pre-push set; everything still runs without it.
+   Open: `test_fcctl.py` and `test_estop_ros.py` (86 tests: the fcctl lock and the real-ROS E-STOP) need Linux and
+   only run in Docker, not run Dec 3 though both files changed; six tests timed by the wall clock fail on a busy Mac
+   (deadman speed, camera reconnect, recorder frame count, rollcal, two eye tests): drive them from a frame counter.
 
 ## Failures on stage
 

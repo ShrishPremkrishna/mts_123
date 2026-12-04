@@ -75,34 +75,3 @@ def test_rectified_color_heading_is_signed_and_lost_nose_never_coasts_as_measure
         assert robot["visible"] and not robot["measured_this_frame"]
         assert "nose patch" in robot["tracking_detail"]
     assert after["tracking"] == "colors"
-
-
-def test_snapshot_is_bound_to_camera_revision_and_required_for_corner_mode():
-    # ArenaCamera/lobby lived in final_project/pupper_fc, removed from the tree on 2026-11-24
-    # (restore from tag archive/pre-fc-v1-cleanup to run this).
-    arena_camera = pytest.importorskip("final_project.pupper_fc.arena_camera")
-    ArenaCamera, camera_settings = arena_camera.ArenaCamera, arena_camera.camera_settings
-    PROFILE = pytest.importorskip("final_project.pupper_fc.lobby").PROFILE
-    p = json.loads(PROFILE.read_text())
-    anchor = dict(corner="west_north", tag_id=0, length=2.6, width=1.6, inset_x=.15, inset_y=.15,
-                  rotation=30, tag_size=.40, goal_width=.6)
-    p["field_setup"], p["robot_tracking"] = camera_settings(dict(field_mode="corner", anchor=anchor), p)
-    worker = ArenaCamera(p, "sim")
-    worker.start()
-    try:
-        deadline = time.monotonic() + 5
-        while not worker.jpeg() and time.monotonic() < deadline:
-            time.sleep(.01)
-        snap = worker.capture_setup()
-        assert snap["image"].startswith("data:image/jpeg;base64,") and snap["fit_valid"]
-        assert worker.snapshot()["needs_confirm"] and not worker.snapshot()["frame"]["calibration_valid"]
-        with pytest.raises(ValueError):
-            worker.confirm_field(dict(token="other"))
-        worker.confirm_field(dict(token=snap["token"]))
-        while worker.snapshot()["needs_confirm"] and time.monotonic() < deadline:
-            time.sleep(.01)
-        assert worker.snapshot()["frame"]["calibration_valid"] and not worker.snapshot()["live"]
-        with pytest.raises(ValueError):
-            worker.confirm_field(dict(token=snap["token"]))
-    finally:
-        worker.close()

@@ -79,6 +79,7 @@ def make_env(tmp_path, profiles, *, active="TP-Link_03CC_5G", in_range=("TP-Link
         "tailscale": '#!/bin/sh\necho \'{"BackendState":"Running","Self":{"TailscaleIPs":["100.92.219.105","fd7a::1"]}}\'\n',
         "ip": '#!/bin/sh\necho "3: wlan0    inet 10.5.6.37/24 brd 10.5.6.255 scope global dynamic wlan0"\n',
         "hostname": "#!/bin/sh\necho pupper-red\n",
+        "sleep": "#!/bin/sh\nexit 0\n",   # net.sh waits 3 s after a rescan; nothing to wait for here
         "journalctl": f"#!/bin/sh\ncat {tmp_path / 'journal'} 2>/dev/null\n",   # wpa_supplicant's log
         "curl": (f'#!/usr/bin/env bash\necho "curl $*" >> {argv}\n'
                  f'if [[ " $* " == *" -X POST "* ]]; then echo 1 > {online}; exit 0; fi\n'

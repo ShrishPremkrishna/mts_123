@@ -27,6 +27,8 @@ if HAVE_CV2:
     from fc import eye as eye_mod
     from fc.eye import Eye, SyntheticSource
 
+    eye_mod._fieldcam()   # fieldcam on the path: these tests import it directly, also when run alone
+
 BLUE = RobotCfg("blue", "blue", 10, "", "stock")
 W, H = 1920, 1080
 

@@ -22,7 +22,9 @@ The user's current request sets the task; older plans are history.
 - State consequential assumptions and what result would prove the change works. Ask when the answer changes the goal
   or needs new access; decide reversible details yourself.
 - Prefer small, understandable changes. Check them in the sim (`fc/run.sh`) and with the tests:
-  `cd final_project && ../.venv-fc/bin/python -m pytest -q fc/tests fc/robot/tests overhead_perception/tests`.
+  `cd final_project && ../.venv-fc/bin/python -m pytest -q --fast fc/tests fc/robot/tests` before a push (~1.5 min;
+  the slow tests it skips are listed in `final_project/conftest.py`); everything, before a robot restage:
+  `../.venv-fc/bin/python -m pytest -q fc/tests fc/robot/tests overhead_perception/tests`.
 - Challenge the premise when the evidence says so. Verify consequential claims against code, logs or run folders,
   and label them **robot** / **device-free** / **sim** as STATUS does.
 - Parallel agents get explicit file ownership; edit and `git add` only your files.

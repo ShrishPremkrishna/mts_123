@@ -1,6 +1,7 @@
 """fc.ctl: parsing, formatting, batch control flow, and a live run against the sim app (dry-run robot ops)."""
 import json
 import math
+import threading
 
 import pytest
 
@@ -380,7 +381,7 @@ def live(tmp_path):
     assert app.world and len(app.world.robots) == 2, "sim never delivered both robots"
     yield app, url
     app.close()
-    srv.shutdown()
+    threading.Thread(target=srv.shutdown, daemon=True).start()   # it waits up to 0.5 s for the serve loop
 
 
 def ctl_presets(tmp_path):

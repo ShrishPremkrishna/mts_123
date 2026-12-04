@@ -1,5 +1,6 @@
 """The operation registry: manifest shape, validation, availability, and /api/op over HTTP."""
 import json
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -27,7 +28,7 @@ def server(tmp_path):
         time.sleep(0.02)
     yield a, f"http://127.0.0.1:{srv.server_address[1]}"
     a.close()
-    srv.shutdown()
+    threading.Thread(target=srv.shutdown, daemon=True).start()   # it waits up to 0.5 s for the serve loop
 
 
 def http(base, path, body=None):
