@@ -82,9 +82,9 @@ a built browser bundle.
 
 ## Branches and tags
 
-- `fc-v1` and `main` are identical. Three teammates' course-lab branches remain: `tej/opt-lab-3`,
-  `tej/opt-lab1-implicit-compliance`, `markus/opt-lab-2`.
-- Every retired branch is kept as an annotated tag `archive/<branch>` (`git tag -l 'archive/*'`, 32 tags). Restore
+- `fc-v1` and `main` are identical and are the only branches.
+- Every retired branch is kept as an annotated tag `archive/<branch>` (`git tag -l 'archive/*'`, 32 tags; teammates' course-lab
+  branches included: `archive/tej/opt-lab-3`, `archive/tej/opt-lab1-implicit-compliance`, `archive/markus/opt-lab-2`). Restore
   one with `git branch <name> archive/<name>`.
 - `demo-2026-12-03` is the release that ran at the demo.
 

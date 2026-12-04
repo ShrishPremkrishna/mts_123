@@ -116,7 +116,7 @@
   },
   "repo": {
     "release_tag": "demo-2026-12-03",
-    "branches": "fc-v1 and main (identical); teammates' course-lab branches tej/opt-lab-3, tej/opt-lab1-implicit-compliance, markus/opt-lab-2",
+    "branches": "fc-v1 and main (identical), the only branches; every retired branch, teammates' course-lab branches included, is an annotated tag archive/<branch>",
     "retired_branches": "each kept as an annotated tag archive/<branch> (git tag -l 'archive/*'; restore: git branch <name> archive/<name>). pupper-foundation is one of them.",
     "worktrees": "none besides the main checkout (Dec 3)",
     "run_folders": "final_project/fc/runs/ on the owner's laptop only (git-ignored)"

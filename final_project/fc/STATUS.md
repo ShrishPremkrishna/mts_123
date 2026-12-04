@@ -12,7 +12,9 @@ Labels: **robot** = observed on the physical robots; **device-free** = automated
 Pi / Docker run with no motion; **sim** = our kinematic sim (`fc.sim_eval`). Run IDs are `fc/runs/<id>` (UTC: an
 evening run in California carries the next day's date; subtract 8 h). Run folders stay on the laptop that ran them
 (git-ignored), so a fresh clone has none: each holds `events.jsonl` (`ev` = what the app said, `m` = match phase and
-score), `summary.json`, `params.json` and `overhead.mp4`.
+score), `summary.json`, `params.json` and `overhead.mp4`. **The owner's run folders, the demo-day ones and their
+videos included, were deleted at the wrap-up (Dec 4).** The run IDs below are kept as names for what was read from
+them before that; the claims can no longer be re-checked against the logs.
 
 ## Demo day (Dec 3, 2026, CODA)
 
@@ -65,7 +67,7 @@ router); the profiles are still there. eduroam and Stanford Visitor were not use
 | Nov 27 | Speed ladder: `max_vx` 1.0 / 1.2 clean, **1.4 fell**. Solo dribble 3/3. Goalie against Shrish 14/18. Show flow against Shrish **blue 5-1**. False IMU tilt fixed ([RCA](notes/rca-20261127-tilt.md)); a corner ball walked into the fence and **tipped** |
 | Nov 24-25 | Homing, link E-STOP, dead-man, goto within 7 cm, `ballcal`, `rollcal`, dribble 6/6 solo |
 
-Run folders from before Dec 1 night were deleted on purpose (disk space).
+Run folders from before Dec 1 night were deleted on purpose (disk space); the rest at the wrap-up (Dec 4).
 
 ## What works
 

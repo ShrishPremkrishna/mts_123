@@ -64,7 +64,8 @@ overhead phone camera ─> eye.py ─> World (robots + ball, field frame)
 - **Camera**: a phone overhead on its 0.5× lens, on a USB cable (over Wi-Fi it wrecked the robot link).
 - **Balls**: purple (radius 0.089 m) and orange (0.103 m); both were used on Dec 3.
 - **Run folders** (`fc/runs/<UTC>-<test>/`) hold each run's events, summary and video. They stay on the laptop that
-  made them and are not in git. Those from before Dec 1 night were deleted on purpose.
+  made them and are not in git. The owner's were all deleted at the wrap-up (Dec 4), so the run IDs cited in these
+  docs name folders that no longer exist: what the docs quote from them is the record.
 
 ## Where everything lives
 
