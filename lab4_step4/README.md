@@ -1,5 +1,17 @@
 # Lab 4, Step 4 and 5 package (group 1, from-scratch policy)
 
+## In this repo
+
+- **What this is:** the record of one Lab 4 training run: a walking policy (a neural network that turns sensor
+  readings into joint targets) trained from scratch in simulation. It holds the course notebook with the team's
+  settings, the reward weights and the metrics of two runs. No training code lives here; that is
+  [`pupper-mjlab`](../pupper-mjlab/README.md).
+- **Status:** finished lab, historical. One commit, 2026-10-19.
+- **Who:** Tej (git author `TK-ES`). Our work, built on the course notebook.
+- **Pupper FC:** not used by Pupper FC (the final project, [`final_project/fc`](../final_project/fc/README.md)).
+- **Run:** nothing runs locally. Open the notebook in Colab ([Files](#files)); the deploy command is under
+  [Deploy on the robot](#deploy-on-the-robot).
+
 Summary. Everything a teammate needs to reproduce, replay, compare against, or deploy the from-scratch Pupper walking policy: the exact notebook settings, the W&B runs, the result numbers, and the deploy command. Trained 2026-10-19 by Tej.
 
 ## Runs

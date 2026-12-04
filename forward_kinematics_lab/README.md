@@ -1,5 +1,18 @@
 # CS 123: Forward Kinematics Lab
 
+## In this repo
+
+- **What this is:** the week 2 lab (Lab 2): compute where each of Pupper's four feet is from its joint angles.
+  Course starter code that the team filled in. The rest of this README is the course's text, plus one section the
+  team added ([Record and export foot motion](#record-and-export-foot-motion)).
+- **Status:** finished lab, historical. Commits 2026-09-28 to 2026-10-27.
+- **Who:** Shrish Premkrishna (all 7 commits).
+- **Pupper FC:** not used by Pupper FC (the final project, [`final_project/fc`](../final_project/fc/README.md)).
+- **Run:** on the robot, with its ROS 2 stack: see [Running](#running). Without a robot:
+  `foundation/tests/test_forward_kinematics.py` and `foundation/tests/test_recorded_motion.py` load this folder's code.
+- **Team additions:** `record_motion.py` (2026-10-27) and `wave_01/` (a recorded ROS 2 bag, 2026-10-05). `.gitignore`
+  is the only file not described below.
+
 Student code for the forward kinematics lab. You will implement the forward kinematics of
 all four of Pupper's legs (`leg_front_l`, `leg_front_r`, `leg_back_l`, `leg_back_r`, each with
 joints `_1`, `_2`, `_3`) and visualize the end-effector (foot) positions, either in your

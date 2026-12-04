@@ -1,5 +1,34 @@
 # Gemini Pupper
 
+## In this repo
+
+- **What this is:** the week 6 lab (Lab 6): talk to Pupper. A browser app sends voice and camera to Google's Gemini
+  model; when the model wants the robot to move, the app calls a small server on the robot. Course starter code (Peng
+  Xu's, credited below) that the team filled in and extended a lot.
+- **Status:** finished lab, historical. Commits 2026-10-27 to 2026-11-20. The Lab 6 write-up material is in
+  [`foundation/submission/lab6`](../foundation/submission/lab6/README.md).
+- **Who:** Shrish Premkrishna (all 93 commits). The `leg_kick` clips are Tej's
+  ([below](#operator-soccer-kick-candidate)).
+- **Pupper FC:** the final project ([`final_project/fc`](../final_project/fc/README.md)) does not import this
+  folder. One file is shared: `final_project/fc/robot/policies/leg_kick.json` is a byte copy of
+  `tricks/operator/leg_kick/policy.json`, and an fc test compares the two. `robot/fc_walk_kick.py` and
+  `robot/fc_release_profile.py` belong to the earlier, superseded FC stack (they import
+  [`final_project/pupper_fc`](../final_project/pupper_fc/README.md) and
+  [`final_project/behaviors`](../final_project/behaviors/README.md)).
+- **Run:** no robot and no API key needed for [Offline checks](#offline-checks). On the robot:
+  [Robot operation](#robot-operation).
+
+| Path | What it is |
+| --- | --- |
+| `lab/` | The robot tools the model may call (`part2_walk.py` … `part8_secrets.py`), the model's instructions (`prompt.md`), the course checks (`test.py`) |
+| `robot/` | Server on the robot: tool registry, HTTP API, job queue, ROS bridge, start / stop scripts, `launch/` |
+| `web/` | Browser app (TypeScript, Vite) and its tests (`npm --prefix gemini_pupper/web test`) |
+| `tricks/` | One folder per trick: `trick.yaml` plus a trained policy (`policy.json`) or a reference motion |
+| `tests/` | Python tests of the server, run with a fake robot |
+| `docs/` | [Architecture](docs/architecture.md), [technical reference](docs/foundation.md), the original write-up |
+| `notebooks/` | `Meet_the_Loop.ipynb`, the course's Lab 6 Part 0 notebook (chat with a fake robot) |
+| `conversation_guard.json`, `requirements-dev.txt` | Word patterns used to screen the model's spoken replies; pinned Python packages for the offline checks |
+
 Pupper is the Stanford CS 123 robot dog. Gemini Live hears and sees through the browser app and moves the robot only through server-validated Python tools.
 
 Gemini Pupper was created by [Peng Xu](https://scholar.google.com/citations?user=460NWeQAAAAJ&hl=en) (Google DeepMind). See the original repository [sippeyxp/gemini-pupper](https://github.com/sippeyxp/gemini-pupper) and the write-up [Interactive Robot Dog with Gemini Live](docs/interactive-robot-dog.md).

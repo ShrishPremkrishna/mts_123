@@ -1,5 +1,18 @@
 # IK & Heuristic Walking Lab
 
+## In this repo
+
+- **What this is:** the week 3 lab (Lab 3): inverse kinematics (joint angles from a wanted foot position) on one leg,
+  then a hand-designed trot on all four. Course starter code that the team filled in. The rest of this README is the
+  course's text, plus one section the team added ([Replay recorded foot motion](#replay-recorded-foot-motion)).
+- **Status:** finished lab, historical. Commits 2026-10-05 to 2026-10-27.
+- **Who:** Shrish Premkrishna (10 commits), Markus (1 commit, 2026-10-05).
+- **Pupper FC:** not used by Pupper FC (the final project, [`final_project/fc`](../final_project/fc/README.md)).
+- **Run:** on the robot, with its ROS 2 stack: see [Running](#running). Without a robot: `python3 kinematics.py`, and
+  `foundation/tests/test_single_leg.py`, `test_position_controllers.py` and `test_recorded_motion.py` load this
+  folder's code.
+- **Team additions:** `controller_support.py` and `recorded_motion.py` (2026-10-27), not listed under Layout below.
+
 CS 123 lab code: inverse kinematics on one leg, then a heuristic (Raibert-style)
 trotting gait on all four. Follow the lab spec on the course website — this repo is
 where you write the code.

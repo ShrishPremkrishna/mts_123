@@ -1,5 +1,20 @@
 # Follow Me Pupper
 
+## In this repo
+
+- **What this is:** the week 5 lab (Lab 5): Pupper finds a person with its own camera and walks after them. Course
+  starter code that the team filled in (`lab/`) and extended (`robot/`). The rest of this README is the course's
+  text with team edits.
+- **Status:** finished lab, historical. Commits 2026-10-19 to 2026-11-20.
+- **Who:** Shrish Premkrishna (13 commits), rli007 (1 commit, 2026-10-26).
+- **Pupper FC:** not used by Pupper FC (the final project, [`final_project/fc`](../final_project/fc/README.md)); it
+  tracks the robots with an overhead camera instead. `robot/onboard_ball.py` and `robot/pink_ball.py` (2026-11-20) are
+  an onboard pink-ball detector (topic `/fc/onboard_ball`) added for the earlier, superseded FC stack; its only other
+  user is `gemini_pupper/robot/fc_release_profile.py`.
+- **Run:** on the robot: see [Running](#running). Without a robot: `python3 lab/test.py` from this folder, and
+  `foundation/tests/test_follow_runtime.py`, `test_onboard_ball.py` and `test_classical.py` load this folder's code.
+- **Not in git:** `robot/yolov8n_seg.hef` (the detector model); `scripts/download_model.sh` fetches it.
+
 The Pupper finds an object with its camera, stays on the *same* person when
 there are several, and walks up to them and stops at a comfortable distance.
 Two optional steps go further: telling people apart by the color of their

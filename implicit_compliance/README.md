@@ -4,6 +4,27 @@ tags: [cs123, foundation]
 ---
 # Implicit compliance
 
+## In this repo
+
+- **What this is:** the team's implementation of the course's Optional Lab 1: train small models that tell, from one
+  leg's joint readings (or from a tactile camera in the foot), whether the foot is touching something and what the
+  surface is (its incline and material). Our work; a Python package with its own tests.
+- **Status:** finished experiment, historical. All 4 commits on 2026-10-27. The results are on the course dataset,
+  not on our robot ([Results](results/2026-10-27/Results.md)).
+- **Who:** Shrish Premkrishna.
+- **Pupper FC:** not used by Pupper FC (the final project, [`final_project/fc`](../final_project/fc/README.md)).
+- **Run:** see [Reproduce](#reproduce) (needs `requirements.txt` and the course dataset, which is not in the repo).
+  Tests: `python -m pytest implicit_compliance/tests -q` from the repo root.
+
+| Path | What it is |
+| --- | --- |
+| `data.py` | Prepares the dataset: splits recordings, builds windows, writes the manifest |
+| `models.py`, `train.py` | The two models; train, evaluate and export |
+| `audit.py`, `ablation.py` | Split audit; frozen-feature comparison |
+| `streaming.py`, `shadow.py` | Live prediction and pause clock; read-only logger for a running robot |
+| `results/2026-10-27/` | Saved run outputs (JSON) and `Results.md` |
+| `tests/` | Unit tests |
+
 This implements Optional Lab 1 as a reproducible experiment and an opt-in streaming capability. It does **not** establish general terrain understanding or stable walking from a fixed right-front-leg dataset. Source: [course handout](https://cs123-stanford.readthedocs.io/en/latest/schedule/labs/fall-26/opt-lab-1.html), retrieved October 27, 2026. The supplied notebooks are preserved in the course library; this package replaces their incomplete execution path.
 
 ## Data contract and evaluation

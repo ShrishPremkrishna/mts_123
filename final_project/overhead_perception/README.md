@@ -1,5 +1,23 @@
 # Overhead perception
 
+## In this repo
+
+- **What this is:** the camera library for Pupper FC. A phone looks down at the field; this code finds the paper
+  tags (AprilTags) on the floor and on the robots, and the ball, and turns pixels into field positions. Our work.
+- **Status:** in use, as a library. The final project ([`../fc/`](../fc/README.md)) loads the `fieldcam/` package
+  from [`fc/eye.py`](../fc/eye.py) (camera model, capture, tag and ball detection, the simulated arena) and runs
+  this folder's tests in its full test command. `fieldcam/` code last changed 2026-11-28. The standalone app
+  described below (`scripts/run_perception.py`, the UDP output, the dashboard, the approach planner, `ros2/`) is the
+  earlier way of using it and is not what Pupper FC runs; `fieldcam/gameplay.py` feeds the superseded
+  [`../pupper_fc/`](../pupper_fc/README.md). The "Status — November 20" and "What is verified" sections are from
+  that earlier stage; current results are in [fc/STATUS.md](../fc/STATUS.md).
+- **Who:** rli007 (Ryan; 11 commits, 2026-11-18 to 2026-11-19) wrote it; Shrish Premkrishna (9 commits, through
+  2026-12-03) connected it to FC. Commits 2026-11-18 to 2026-12-03.
+- **Run:** with no hardware, see [Try it with no hardware](#try-it-with-no-hardware). From `final_project/`, as part
+  of the fc suite: `../.venv-fc/bin/python -m pytest -q overhead_perception/tests`.
+- **Layout:** [at the end of this file](#layout). Also `tests/`, `tags/` (printable tag pages) and
+  `requirements.txt`.
+
 One overhead iPhone camera becomes a shared field state for Pupper FC: where
 each Pupper is and which way it faces, where the ball is and how fast it is
 moving, the goals, and the geometry of a shot. [Project brief](../README.md). The Nov 19 perception

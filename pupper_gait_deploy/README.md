@@ -1,5 +1,30 @@
 # Pupper policy deploy
 
+## In this repo
+
+- **What this is:** the code that runs a trained walking or trick policy (a neural network) on the robot, and the
+  scripts that install it there. A copy of the course's repository
+  [cs123-stanford/pupper_gait_deploy](https://github.com/cs123-stanford/pupper_gait_deploy), added 2026-10-27 and
+  then changed by the team: command timeouts, a slew limit on joint targets, stop handling, more host tests (26
+  files changed). The rest of this README is the course's text, plus the team's paragraphs on command expiry under
+  [How the controller reads a policy](#how-the-controller-reads-a-policy).
+- **Status:** historical; used for Lab 4 and Lab 6 and by the earlier, superseded FC stack. Commits 2026-10-27 to
+  2026-11-19.
+- **Who:** course staff wrote the original; Shrish Premkrishna made all 19 commits here.
+- **Pupper FC:** no code in the final project ([`final_project/fc`](../final_project/fc/README.md)) refers to this
+  folder.
+- **Run:** on a laptop, no robot: `bash pupper_gait_deploy/test/run_host_test.sh` from the repo root (it needs the
+  sibling `pupperv3-monorepo/` for one header). On the robot: `./deploy.sh`, below.
+
+| Path | What it is |
+| --- | --- |
+| `src/` | The controller (`neural_controller.cpp`, C++, a ROS 2 package) and its helper headers |
+| `policies/` | Three shipped policy files (two are about 39 MB each) |
+| `deploy.sh`, `install.py`, `download_policy.py` | Download a policy, copy this code into the robot's `pupperv3-monorepo`, rebuild, launch |
+| `launch.py`, `config.yaml`, `robot_trims.example.yaml` | ROS 2 launch file, controller settings, example of per-robot motor gain trims |
+| `test/` | Host tests (C++) and their reference data; `run_host_test.sh` builds and runs them |
+| `docs/` | The gamepad diagram shown below |
+
 Deploys neural-network policies trained in [pupper-mjlab](https://github.com/cs123-stanford/pupper-mjlab)
 onto Pupper v3. This repo holds the on-robot controller code, the launch/config
 files, and the shipped policies; `install.py` copies them into
