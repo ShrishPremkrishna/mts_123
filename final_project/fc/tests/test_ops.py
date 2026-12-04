@@ -88,7 +88,7 @@ def test_one_p_op_enabled_in_every_flow_phase(app):
         app.flow.fk["stage"] = stage
         assert enabled() == [want], stage
     app.flow.fk["stage"] = "place"
-    assert ops.call(app, "match.start_now")["ok"] and app.flow.fk["stage"] == "countdown"
+    assert ops.call(app, "match.start_now")["ok"] and app.flow.fk["stage"] == "kick"   # KICK fires at once
     assert ops.call(app, "match.pause")["ok"] and enabled() == ["match.resume"]
 
 

@@ -319,6 +319,9 @@ Then, with zero motion published all the time (`hold: "kick"`):
 2. `blending`: wait for the blend (4.0 s), the slot's first `/neural_controller_student/clip_status`
    (std_msgs/String, first word = clip) and a subscriber on `/neural_controller_student/clip`. Not all within
    blend + 2 s: switch back, `failed`.
+   With `fire` false the kick stops here in `armed` (the kick pose, stand_idle) until a request for the same id
+   comes with `fire` true, which publishes the clip at once. No request for the id for 1 s while armed (laptop lost):
+   switch back, `aborted`. The free kick arms while the ball is placed, so KICK costs only the clip (1.45-2.45 s).
 3. `playing`: publish `kick_<side>` once on the clip topic; once more if clip_status does not show it in 1.5 s.
    The clip is over 0.3 s after clip_status is back at `stand_idle`. Cap 5 s from the last publish (`failed`).
    The stock plugin starts a requested clip at the next `stand_idle` loop end (0 to 1 s).

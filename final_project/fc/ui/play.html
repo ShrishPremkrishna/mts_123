@@ -291,7 +291,8 @@ function fkCenter(s, f) {
     const m = fk.ball_off_m, tol = s.params.free_kick_place_tol_m;
     const off = m == null ? "ball not seen" : [h("b", { class: "num", "data-level": tol != null && m <= tol ? "ok" : null }, `${Math.round(m * 100)} cm`), " off"];
     return { low: true, node: h("div", null, title("PLACE THE BALL"), sub(paw, " · ", off),
-      sub("Press KICK when the ball is at the paw")) };
+      sub(fk.kick && fk.kick.phase === "armed" ? `${K} is in the kick pose: press KICK` : fk.arm ? `${K} is getting into the kick pose`
+        : `${K} stands still, then takes the kick pose`)) };
   }
   if (fk.stage === "kick") return { low: true, node: h("div", null, title("KICK!", fk.kicker)) };
   const r = fkResult(s, fk);

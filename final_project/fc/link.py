@@ -124,6 +124,10 @@ def kick_field(kick: dict) -> dict:
         return {"id": kick["id"], "abort": True}
     if kick.get("side") not in KICK_SIDES:
         raise ValueError(f"bad kick {kick!r}: side must be one of {KICK_SIDES}, or abort true")
+    if "fire" in kick:   # false: switch in and hold the kick pose (armed); true: play the clip now
+        if not isinstance(kick["fire"], bool):
+            raise ValueError(f"bad kick {kick!r}: fire must be true or false")
+        return {"id": kick["id"], "side": kick["side"], "fire": kick["fire"]}
     return {"id": kick["id"], "side": kick["side"]}
 
 

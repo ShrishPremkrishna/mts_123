@@ -88,6 +88,7 @@ FK_JUDGE_S = 5.0          # after the ball first moves: no goal by then = no goa
 FK_NO_KICK_S = 28.0       # after the kick request: the ball never moved and no terminal status = the kick failed
                           # (longer than the bridge's own worst case, ~22 s with the 2 + 2 s slot, so its "failed" decides first)
 FK_ACK_S = 1.5            # no kick status at all this long after the request = the kick failed
+FK_ARM_DELAY_S = 1.0      # place stage: the kicker stands still this long, then switches into the kick pose (armed)
 FK_MOVED_M = 0.10         # the ball moved this far from where it rested (or rolls at FK_MOVED_V) = kicked
 FK_MOVED_V = 0.3
 FK_BACK_M = 0.15          # ball this much farther from the goal line than its closest point = no goal
@@ -284,8 +285,9 @@ class MatchFlow:
         if self.phase in ("kickoff", "restart"):
             self._set("countdown", now)
             return True
-        if self.phase == "free_kick" and self.fk["stage"] == "place":
-            self._fk_stage("countdown", now)
+        if self.phase == "free_kick" and self.fk["stage"] == "place":   # KICK: fire now (no countdown)
+            self._fk_stage("kick", now)
+            self.fk.update(t_sent=now, b0=None)
             return True
         return False
 
@@ -461,7 +463,7 @@ class MatchFlow:
                   spot=(bx - (c * px - sn * py), by - (sn * px + c * py), psi), ball=(bx, by), target=(bx, by),
                   ball_off_m=None, kick=None, result=None, winner=None, why=None, asking=False, b0=None, b_rest=None,
                   t_sent=None, t_move=None, t_seen=None, t_done=None, min_depth=None, near=False,
-                  ball_m=p["free_kick_ball_m"], keeper=keeper, keeper_set=False)
+                  ball_m=p["free_kick_ball_m"], keeper=keeper, keeper_set=False, arm=False, arm_after=None, rearms=0)
 
     def _fk_stage(self, stage: str, now: float) -> None:
         self.fk.update(stage=stage, t=now)
@@ -480,9 +482,11 @@ class MatchFlow:
             return "goto", (*fk["keeper"], WALK_VX)
         if st == "walk":
             return "goto", (*fk["spot"], WALK_VX)
+        if st == "place" and fk["arm"]:   # in the kick pose while the ball is placed: KICK only fires the clip
+            return "kick", {"id": fk["id"], "side": fk["foot"], "fire": False}
         if st == "kick" or (st == "result" and fk["asking"]):
             # the result stage keeps asking for the same id while the kick runs: a dropped request means abort
-            return "kick", {"id": fk["id"], "side": fk["foot"]}
+            return "kick", {"id": fk["id"], "side": fk["foot"], "fire": True}
         return "stop", {"place": "fk_place", "countdown": "countdown"}.get(st, "fk_result")
 
     def _paw_target(self, world: World | None, now: float) -> tuple[float, float] | None:
@@ -517,7 +521,15 @@ class MatchFlow:
         if st == "walk":
             if (debug.get(fk["krid"]) or {}).get("done"):
                 self._fk_stage("place", now)
+                fk["arm_after"] = now + FK_ARM_DELAY_S
         elif st == "place":
+            ph = (fk["kick"] or {}).get("phase")
+            if not fk["arm"] and fk["arm_after"] is not None and now >= fk["arm_after"]:
+                fk["arm"] = True
+            elif fk["arm"] and ph in KICK_TERMINAL:   # arming refused / failed / ended: try again with a new id
+                fk["why"] = f"arming {ph}: {(fk['kick'] or {}).get('why')}; trying again"
+                fk.update(id=f"{self.rng.getrandbits(32):08x}", kick=None, arm=False, arm_after=now + FK_ARM_DELAY_S,
+                          rearms=fk["rearms"] + 1)
             tgt = self._paw_target(world, now)
             if tgt is not None:
                 fk["target"] = tgt
@@ -651,7 +663,7 @@ class MatchFlow:
         return {"stage": fk["stage"], "kicker": fk["kicker"], "goalie": fk["goalie"], "foot": fk["foot"],
                 "aim_y": r(fk["aim_y"]), "spot": [r(v) for v in fk["spot"]], "ball_target": [r(v) for v in fk["target"]],
                 "ball_off_m": fk["ball_off_m"], "kick": dict(fk["kick"]) if fk["kick"] else None,
-                "result": fk["result"], "winner": fk["winner"], "why": fk["why"]}
+                "result": fk["result"], "winner": fk["winner"], "why": fk["why"], "arm": fk["arm"]}
 
     def json(self, now: float, params: dict) -> dict:
         p = {**FLOW_DEFAULTS, **params}

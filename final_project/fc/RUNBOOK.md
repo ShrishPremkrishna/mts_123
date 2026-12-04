@@ -119,9 +119,11 @@ switches back to its walker (~4 s) and the match goes on.
    holds there; the kicker walks to its spot 0.9 m out, facing 0.15 m off the goal centre on its paw's side
    (`free_kick_aim_m`, `free_kick_aim_side` foot: right paw, right of centre).
 4. **PLACE THE BALL** at the kicker's paw (the ring). Right paw: ball centre 26 cm ahead of the body centre, 4.6 cm right
-   of the midline (it almost touches the chest). No time limit: nothing starts by itself.
-5. Press **KICK**: 3-2-1, then the kick (blend 4 s, swing ~1.5 s later). Once the ball moves, the goalie goes for it,
-   slow and late (`free_kick_keeper_*`). The banner says GOAL / SAVED / NO GOAL and who gets the first ball, and stays.
+   of the midline (it almost touches the chest). Meanwhile the kicker, 1 s after it stops, switches into the kick pose
+   (~4 s; the screen says "in the kick pose: press KICK"). No time limit: nothing starts by itself.
+5. Press **KICK**: the kick plays at once (paw contact 1.45-2.45 s later; no countdown). Once the ball moves, the
+   goalie goes for it, slow and late (`free_kick_keeper_*`). The banner says GOAL / SAVED / NO GOAL and who gets the
+   first ball, and stays.
 6. Press **END FREE KICK** (any time, any stage): both walk to their kickoff spots. Put the ball on the ring 40 cm
    toward the winner (`free_kick_ball_m`); the countdown starts when it is still there (**GO NOW** if not). Play.
 

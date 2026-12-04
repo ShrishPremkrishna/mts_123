@@ -162,7 +162,7 @@ KICKOFF_ABSENT_S = 3.0     # a playing robot not seen this long is gone (a tag b
                            # waiting for it; no playing robot seen this long pauses a match (camera lost)
 KICK_ABORT_S = 3.0         # a kick the flow no longer wants: send abort until the robot reports it over, at most this
 SIM_FK_PLACE_S = 1.0       # sim free kick: the operator places the ball this long after the kicker stops
-SIM_FK_GO_S = 1.0          # ...and presses KICK this long after that
+SIM_FK_GO_S = 8.0          # ...and presses KICK once the kicker is armed (in the kick pose), at most this long after
 SIM_FK_END_S = 2.5         # ...and END FREE KICK this long after the result, once the kicker's walker is back
 
 
@@ -1428,7 +1428,7 @@ class App:
             if kind == "stop":
                 return Cmd.stop(arg), {"role": "idle", "phase": arg, "target": None}, "app"
             if kind == "kick":    # the robot's kick controller moves it: zero at once, never the brain
-                self.kick_want[r.id] = {"id": arg["id"], "side": arg["side"]}
+                self.kick_want[r.id] = {k: arg[k] for k in ("id", "side", "fire") if k in arg}   # fire: armed or fire
                 return Cmd.stop("kick"), {"role": "kick", "phase": "kick", "target": None}, "hard"
             if kind == "app":
                 flow_app = arg
@@ -2159,7 +2159,8 @@ class App:
                 c, sn = math.cos(b.yaw), math.sin(b.yaw)
                 sim.kick(b.x + c * px - sn * py, b.y + sn * px + c * py, 0.0, 0.0)
                 self.say(f"sim: the operator puts the ball at {team_name(fk['kicker'])}'s {fk['foot']} paw")
-        elif st == "place" and el >= SIM_FK_PLACE_S + SIM_FK_GO_S and t.get("fk_go") != fk["id"]:
+        elif st == "place" and t.get("fk_go") != fk["id"] and el >= SIM_FK_PLACE_S and (
+                (fk["kick"] or {}).get("phase") == "armed" or el >= SIM_FK_PLACE_S + SIM_FK_GO_S):
             t["fk_go"] = fk["id"]
             if f.force_start(now):
                 self.say(f"sim: the operator presses KICK (ball {fk['ball_off_m']} m off the paw)")
@@ -2199,7 +2200,7 @@ class App:
             self._kick_live[rid] = w["id"]
             self._kick_abort.pop(rid, None)
             if self.sim is not None:
-                self.sim.kick_request(rid, w["id"], w["side"])
+                self.sim.kick_request(rid, w["id"], w["side"], w.get("fire", True))
             else:
                 out[rid] = dict(w)
         for rid, kid in list(self._kick_live.items()):
