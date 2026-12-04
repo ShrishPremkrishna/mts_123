@@ -68,11 +68,12 @@ export function fieldKeys(ops) {
 }
 
 const D = 0.11, EXTRAP = 0.15, TRAIL_S = 1.4, PRED_H = 3.0, PRED_STEP = 0.1, TAU = Math.PI * 2;
+const CORNER_R = 0.23;   // m (3/4 ft): the out-of-bounds corner marking. Visual only, not the brain's corner rule
 
 export function createPitch(cv, opts) {
   const css = getComputedStyle(document.documentElement), tok = (n) => css.getPropertyValue(n).trim();
   const COL = { blue: tok("--c-blue"), red: tok("--c-red") }, SOFT = { blue: tok("--c-blue-soft"), red: tok("--c-red-soft") };
-  const DEEP = { blue: tok("--c-blue-deep"), red: tok("--c-red-deep") }, VOLT = tok("--c-volt"), CHALK = tok("--c-ink");
+  const DEEP = { blue: tok("--c-blue-deep"), red: tok("--c-red-deep") }, VOLT = tok("--c-volt"), CHALK = tok("--c-ink"), STOP = tok("--c-stop");
   const DISPLAY = tok("--f-display"), CALM = matchMedia("(prefers-reduced-motion: reduce)").matches;
   let cx = cv.getContext("2d"), S = null, M = null, goalFx = null, last = performance.now();
   const tracks = {}, trails = {};
@@ -161,6 +162,30 @@ export function createPitch(cv, opts) {
   const circlePts = (x, y, r, n = 28) => Array.from({ length: n }, (_, i) => [x + r * Math.cos(i / n * TAU), y + r * Math.sin(i / n * TAU)]);
   const px = (m) => m * M.s;   // metres -> canvas px (approximate on the camera image)
 
+  // The four corners are out of bounds (owner, Dec 3): a faint red quarter disc with small crosses, centred on each
+  // corner of rect (4 points in order, field m: the field lines, or the fence on the camera picture) and inside it.
+  // Display only; under the lines, robots and ball. Hidden with the lines (F) on the camera picture.
+  function drawCorners(rect) {
+    if (!Array.isArray(rect) || rect.length !== 4) return;
+    const r = CORNER_R, step = r / 4, k = step * .22;
+    cx.save(); cx.setLineDash([]); cx.lineWidth = Math.max(1, dpr()); cx.strokeStyle = STOP + "73"; cx.fillStyle = STOP + "26";
+    rect.forEach((c, i) => {
+      const a = rect[(i + 3) % 4], b = rect[(i + 1) % 4];   // the two neighbours: unit vectors u, v run along the edges
+      const du = Math.hypot(a[0] - c[0], a[1] - c[1]) || 1, dv = Math.hypot(b[0] - c[0], b[1] - c[1]) || 1;
+      const u = [(a[0] - c[0]) / du, (a[1] - c[1]) / du], v = [(b[0] - c[0]) / dv, (b[1] - c[1]) / dv];
+      const at = (p, q) => [c[0] + u[0] * p + v[0] * q, c[1] + u[1] * p + v[1] * q];
+      const arc = Array.from({ length: 13 }, (_, n) => at(r * Math.cos(n / 48 * TAU), r * Math.sin(n / 48 * TAU)));
+      cx.save(); poly([c, ...arc]); cx.fill(); cx.clip(); cx.beginPath();
+      for (let p = step / 2; p < r; p += step) for (let q = step / 2; q < r; q += step) {
+        cx.moveTo(...M.p(...at(p - k, q - k))); cx.lineTo(...M.p(...at(p + k, q + k)));
+        cx.moveTo(...M.p(...at(p - k, q + k))); cx.lineTo(...M.p(...at(p + k, q - k)));
+      }
+      cx.stroke(); cx.restore();
+      poly(arc, false); cx.stroke();
+    });
+    cx.restore();
+  }
+
   // ---- the drawn pitch, cached offscreen per size ----
   let pitchCache = null, pitchKey = "";
   function drawPitch(W, H) {
@@ -190,6 +215,7 @@ export function createPitch(cv, opts) {
       cx.strokeStyle = CHALK + "aa"; cx.lineWidth = Math.max(1.5, px(0.012)); poly(box.slice(), false); cx.stroke();
       cx.strokeStyle = COL[team]; cx.lineWidth = Math.max(4, px(0.035)); cx.lineCap = "round"; poly([[sx * L, G], [sx * L, -G]], false); cx.stroke(); cx.lineCap = "butt";
     }
+    drawCorners([[-L, Wd], [L, Wd], [L, -Wd], [-L, -Wd]]);
     cx.strokeStyle = CHALK + "e6"; cx.lineWidth = Math.max(2, px(0.018)); cx.shadowColor = "#ffffff55"; cx.shadowBlur = 6 * dpr();
     poly([[-L, Wd], [L, Wd], [L, -Wd], [-L, -Wd]]); cx.stroke();
     poly([[0, Wd], [0, -Wd]], false); cx.stroke();
@@ -281,7 +307,8 @@ export function createPitch(cv, opts) {
     if (M.cam) {
       cx.drawImage(camImg, ...M.img);
       if (!M.ok) return;
-      const lv = overlayLevel();
+      const lv = overlayLevel(), gm = S.goals && S.goals.geom;
+      if (lv) drawCorners(gm ? gm.fence : [[-L, Wd], [L, Wd], [L, -Wd], [-L, -Wd]]);
       if (lv && !drawOverlay(lv, now)) {   // (an app without goals.geom: the old thin lines)
         cx.strokeStyle = "#ffffff66"; cx.lineWidth = 1.5 * dpr();
         poly([[-L, Wd], [L, Wd], [L, -Wd], [-L, -Wd]]); cx.stroke();
