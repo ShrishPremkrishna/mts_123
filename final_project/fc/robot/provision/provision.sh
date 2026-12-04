@@ -26,6 +26,13 @@
 # Exit: 0 ready, 1 not ready (see report), 2 usage/config refusal, 3 unreachable.
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# The comment block at the top is the --help text, printed by line number (2-28; line 4 on a usage error): keep new
+# comments below this point.
+# Root: nothing here uses sudo on the laptop. On the Pi root is used in two places only, each behind its own flag
+# and a typed confirmation (or --yes): the --fix-clone-identity script below (one `sudo -n bash -s`) and
+# os_items.sh apply (--apply-os). Without those flags the only changes on the Pi are stage.sh's rsync into
+# ~/fc-v1/robot and ~/fc-v1/identity.json. No robot process is started or stopped by any path; the identity fix
+# and the driver relink refuse while a stack runs.
 robot_dir=$(cd "$here/.." && pwd)
 cfg=$(cd "$robot_dir/../config" && pwd)
 robots=$cfg/robots.json

@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # Read-only: compare final_project/fc/robot (working tree) with <host>:~/fc-v1/robot. No output + "MATCH" = identical.
 # usage: bash sha_check.sh [host]   (run after fc/robot/stage.sh <host>)
+# Runs on the laptop; its one ssh only lists and hashes. Left out on both sides: provision/ and sim/ (not staged),
+# caches, and the per-robot files link.key, robot_id and imu_params.json (so the key is never hashed or printed).
+# Diff lines: `<` laptop, `>` robot. Exit 0 with MATCH only when every compared file hashes the same; anything
+# else, including an unreachable host (every file then shows as missing on the robot), prints no MATCH.
 set -euo pipefail
 host=${1:-mts}
 cd "$(dirname "${BASH_SOURCE[0]}")"   # final_project/fc/robot, wherever the repo is cloned

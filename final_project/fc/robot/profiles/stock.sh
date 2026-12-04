@@ -9,6 +9,8 @@
 # R3 = e-stop, Options = resume), default_policy.json sha ecf3a4ab.
 # Sourced by fcctl.sh, which provides fc_spawn / fc_alive / fc_signal_group / fc_log / fc_mono (monotonic seconds:
 # use it, never $SECONDS, for any deadline).
+# Sourcing this file starts nothing: it sets PROFILE_* and defines the four functions fcctl.sh calls (profile_env,
+# profile_start, profile_alive, profile_stop). profile_start is where the launch homes the legs (robot on the stand).
 
 PROFILE_DESC="pupperv3-monorepo neural_controller launch.py + teleop->mux"
 PROFILE_CMD_TOPIC=/llm_cmd_vel
@@ -43,6 +45,10 @@ case "${FC_HEADING_HOLD:-1}" in
   *) PROFILE_HEADING_HOLD="invalid:$FC_HEADING_HOLD" ;;   # fcctl load_profile refuses it
 esac
 
+# profile_env : the ROS environment of this stack, for the launch and for every fcctl command that talks to it
+# (rosq.py, the bridge, the IMU tools). set +u around the ROS setup scripts, which read unset variables.
+# ROS_LOCALHOST_ONLY=1 is the request that this ROS graph stays on the Pi (the laptop's drive commands come in
+# through the bridge's UDP port, not ROS).
 profile_env() {
   set +u
   # shellcheck disable=SC1091
@@ -73,6 +79,10 @@ profile_start() {
     --params-file "$STOCK_CONFIG" -r cmd_vel:=/teleop_cmd_vel
   fc_spawn mux "$run/mux.log" ros2 run cmd_vel_mux cmd_vel_mux_node --ros-args \
     -p timeout_ms:=500 -p deadband:=0.05
+  # Wait up to 100 s, polling every 0.5 s. Ready = the launch log shows homing finished, the IMU broadcaster active
+  # and the walker (plus the lie-down / kick controller when configured) loaded, and then fc_topology_wait passes
+  # in the time left. A spawned process that exits, or "process has died" in the log, fails at once. On failure
+  # nothing is stopped here: the starter marks the run FAILED and `fcctl.sh stop` cleans up.
   local deadline now  # fcctl's monotonic clock (fc_mono): the boot-time NTP step must not expire it
   deadline=$(($(fc_mono) + 100))
   while now=$(fc_mono); [ "$now" -lt "$deadline" ]; do
@@ -95,9 +105,12 @@ profile_start() {
   return 1
 }
 
+# profile_alive : only the launch process counts (it runs ros2_control_node); a dead teleop or mux does not change it.
 profile_alive() { fc_alive launch; }
 
 # profile_stop RUN_DIR : fcctl has already zeroed velocity and deactivated leg controllers.
+# SIGINT to each process group in turn, waiting up to 5 / 5 / 25 s, then one SIGTERM and 5 s more (fc_signal_group;
+# never SIGKILL). Returns 1 if any of the three is still running.
 profile_stop() {
   local run=$1 rc=0
   fc_signal_group teleop INT 5 || rc=1

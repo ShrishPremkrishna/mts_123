@@ -23,6 +23,9 @@
 # ~/fc-v1/build/imu-filter-v5 from this card's own driver source + the staged patch (a few minutes) and
 # refuses if the patch does not apply. Idempotent: items already ok are not touched.
 # Exit: 0 all ok, 1 something missing (check/plan) or not done (apply), 2 usage.
+# Called only by provision/provision.sh over ssh (its os_items function): `check` in its reports, `plan` then `apply`
+# with --apply-os after the operator types the Pi's hostname. It never stops a robot stack (imu_v4 refuses while one
+# runs) and never reboots (it prints REBOOT needed). FC_* variables below exist for the tests (fake card, fake sudo).
 export LC_ALL=C   # no set -u: the Mac's bash 3.2 (tests) treats an empty array as unbound
 mode=${1:-check}
 CFG=${FC_BOOT_CONFIG:-/boot/firmware/config.txt}
@@ -156,6 +159,14 @@ case $mode in
 esac
 
 # ---------------------------------------------------------------- apply
+# Root steps, all through $SUDO (default `sudo -n`), each only for an item that reads missing:
+#   hailo/fan/touch  cp -p config.txt to a dated backup (kept if one from today exists), then append a marked block
+#                    (tee -a) or copy an edited temp file over config.txt
+#   gui              systemctl disable --now pupper-gui
+#   wifi_ps          write the NetworkManager drop-in (tee), nmcli general reload conf, iw ... set power_save off
+# imu_v4 uses no sudo: the build and the relink are under $HOME. If sudo is refused and any root item is missing,
+# nothing is applied (exit 1). A failed backup also exits 1; otherwise a failed item does not stop the others and
+# the exit code comes from `fail` and a final re-scan.
 want_sha=${2:-}
 scan
 [ ${#missing[@]} -eq 0 ] && { show; echo "  nothing to change"; exit 0; }
@@ -206,6 +217,9 @@ if need wifi_ps; then
   fi
 fi
 
+# imu_v4 runs in a subshell with set -e: a failed build or check stops before the driver link is touched (the relink
+# is the last two commands). A new build is linked only after it compiled, its test_fc tests passed, it carries both
+# markers and ldd resolves; an existing build with both markers is relinked without rebuilding.
 if need imu_v4; then (
   set -e
   if pgrep -f "$STACK_RE" >/dev/null; then echo "  imu_v4: a robot stack is running; stop it first (fcctl.sh stop)" >&2; exit 1; fi

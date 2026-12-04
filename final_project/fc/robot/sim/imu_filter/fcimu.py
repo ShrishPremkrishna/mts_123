@@ -1,5 +1,10 @@
 """ctypes wrapper that runs the driver's own rt/fc_imu_filter.hpp (taken from
-fc/robot/imu/stock-imu-filter.patch, the single source) through fcimu_shim.cpp."""
+fc/robot/imu/stock-imu-filter.patch, the single source) through fcimu_shim.cpp.
+
+Laptop analysis only (sim/ is not staged to the robots). Importing this module has side effects: it writes the
+extracted header into CACHE (~/.cache/fcimu_build or $FCIMU_CACHE), compiles the shim there with `c++` when the
+library is missing or stale, and loads it. It refuses a cache directory owned by someone else or writable by
+group or others, since the library in it is loaded into this process."""
 import ctypes, os, subprocess, numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 PATCH = os.path.join(HERE, '..', '..', 'imu', 'stock-imu-filter.patch')
@@ -12,6 +17,8 @@ INC = os.path.join(CACHE, 'include'); HDR = os.path.join(INC, 'rt', 'fc_imu_filt
 
 
 def _extract_header():
+    """Rebuild fc_imu_filter.hpp from the '+' lines of its section in the patch; rewrite the cached copy only if
+    the text changed (so the library is not rebuilt for nothing)."""
     out, on = [], False
     for line in open(PATCH):
         if line.startswith('+++ '):
@@ -25,6 +32,7 @@ def _extract_header():
 
 
 def _build():
+    """Compile fcimu_shim.cpp against the extracted header into LIB when LIB is missing or older than either."""
     _extract_header()
     src = os.path.join(HERE, 'fcimu_shim.cpp')
     if not os.path.exists(LIB) or os.path.getmtime(LIB) < max(os.path.getmtime(src), os.path.getmtime(HDR)):
@@ -37,6 +45,7 @@ FIELDS = ('kp', 'ki', 'quiet_rate', 'spike_thresh', 'freeze_s', 'kp_frozen')
 
 
 class _P(ctypes.Structure):
+    """FcParamsC of the shim: six doubles in FIELDS order."""
     _fields_ = [(k, ctypes.c_double) for k in FIELDS]
 
 
@@ -49,6 +58,8 @@ DEFAULTS = dict(kp=2.0, ki=0.3, quiet_rate=0.03, spike_thresh=0.015, freeze_s=0.
 
 
 class Filter:
+    """One AttitudeFilter of the driver header, behind the shim. Keyword arguments override DEFAULTS."""
+
     def __init__(self, **kw):
         p = dict(DEFAULTS, **kw); self.h = _L.fcimu_new(ctypes.byref(_P(**p)))
 
@@ -64,5 +75,6 @@ class Filter:
         return q, r, fl
 
     def stats(self):
+        """The filter's counters since creation, as a dict."""
         o = np.zeros(6); _L.fcimu_stats(self.h, o)
         return dict(zip(['samples', 'despiked', 'frozen_samples', 'accel_frozen_samples', 'accel_skipped', 'longest_freeze_s'], o.tolist()))

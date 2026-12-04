@@ -16,6 +16,9 @@ DEFAULT_OUT = Path(__file__).resolve().parent.parent / "config" / "link.key"
 
 
 def write_key(path: Path, force: bool = False) -> Path:
+    """Create the key file at path, mode 0600, and return the path. Without force an existing file is left as it
+    is (FileExistsError); with force it is overwritten in place and the old key is gone. The key is written to the
+    file only: never printed, logged or returned."""
     path.parent.mkdir(parents=True, exist_ok=True)
     flags = os.O_WRONLY | os.O_CREAT | (os.O_TRUNC if force else os.O_EXCL)
     fd = os.open(path, flags, 0o600)
@@ -28,6 +31,7 @@ def write_key(path: Path, force: bool = False) -> Path:
 
 
 def main(argv=None) -> int:
+    """CLI, run on the laptop. Prints the path, never the key. Exit 1 if the file exists and --force was not given."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT)
     parser.add_argument("--force", action="store_true", help="replace an existing key (re-stage every robot)")

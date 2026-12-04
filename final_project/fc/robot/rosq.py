@@ -26,6 +26,12 @@ Host-wide DDS participants: under ROS_LOCALHOST_ONLY=1 rmw_fastrtps (Jazzy) anno
 participant ids on 127.0.0.1 (udp maxInitialPeersRange = 32), and Fast DDS 2.14 allocates ids host-wide
 across domains (one UDP port 7000+id each). Two participants with ids >= 32 never discover each other, so
 the probe reports the count and warns near the limit.
+
+Called only by fcctl.sh (its rosq function: `timeout 30`, ROS environment from the profile). probe and controllers
+only read. switch and estop change which controllers drive the legs: switch can stand the robot up (walker on) or
+drop it (legs off); estop only turns legs off. This file has no gate of its own (no --confirm, latch or tilt
+check): those are fcctl.sh's, before it calls here. Exit code 0 whenever a JSON line was printed, also for
+"ok":false; 2 = usage. A run killed by the outer timeout prints nothing.
 """
 import json
 import os
@@ -76,6 +82,7 @@ def dds_participant_ids(proc_net_udp):
 
 
 def dds_summary(ids):
+    """{"participants", "max_id", "warn"}: warn is set once the highest id is within 4 of the discovery limit."""
     out = {"participants": len(ids), "max_id": max(ids) if ids else None, "warn": None}
     if ids and max(ids) >= MAX_INITIAL_PEERS - 4:
         out["warn"] = ("DDS participant id %d (limit %d for localhost discovery): too many ROS processes; "
@@ -110,6 +117,7 @@ class Settle:
         self.snap, self.since = None, 0.0
 
     def update(self, t, snap, is_complete):
+        """Feed the graph snapshot seen t seconds into the probe; True = stop spinning now."""
         if snap != self.snap:
             self.snap, self.since = snap, t
         if t >= self.max_s:
@@ -118,6 +126,8 @@ class Settle:
 
 
 def missing_mux_reason(cv, mux_running, waited):
+    """Why the mux is not among the /cmd_vel publishers (None if it is). mux_running: True / False / None
+    (unknown, treated as running): no process at all versus a process this participant has not discovered."""
     if MUX_NODE in cv:
         return None
     if mux_running is False:
@@ -127,6 +137,7 @@ def missing_mux_reason(cv, mux_running, waited):
 
 
 def mux_process_running(proc="/proc"):
+    """True if some process's argv[0] is named cmd_vel_mux_node, False if none, None if /proc cannot be listed."""
     try:
         pids = [p for p in os.listdir(proc) if p.isdigit()]
     except OSError:
@@ -143,6 +154,7 @@ def mux_process_running(proc="/proc"):
 
 
 def read_dds():
+    """dds_summary for this host from /proc/net/udp, or None if it cannot be read."""
     try:
         with open("/proc/net/udp") as f:
             return dds_summary(dds_participant_ids(f.read()))
@@ -152,6 +164,8 @@ def read_dds():
 
 # ---------------------------------------------------------------- rclpy
 def main(argv):
+    """Run one command (module docstring) as node fcctl_query, print one JSON line, return the exit code.
+    Every service wait is cut by budget() so the whole run ends within TOTAL_S of rclpy coming up."""
     import rclpy
     from controller_manager_msgs.srv import ListControllers, SwitchController
     rclpy.init()
@@ -160,6 +174,7 @@ def main(argv):
     t_up = time.monotonic()
 
     def call(srv, name, req):
+        """One service call: the response, or None if the service was not discovered or did not answer in time."""
         cli = node.create_client(srv, name)
         if not cli.wait_for_service(timeout_sec=budget(WAIT_S, t_up, time.monotonic())):
             return None
@@ -170,6 +185,7 @@ def main(argv):
     unreachable = "controller_manager not reachable (no answer within %.0f s)" % WAIT_S
 
     def controllers():
+        """{controller name: state} from a fresh list_controllers call, or None without an answer."""
         res = call(ListControllers, "/controller_manager/list_controllers", ListControllers.Request())
         return None if res is None else {c.name: c.state for c in res.controller}
 
@@ -208,6 +224,9 @@ def main(argv):
         out["controllers"] = controllers()
         out["ok"] = out["controllers"] is not None
     elif cmd == "switch":
+        # Only the difference is requested: activate what is not active, deactivate what is active and not wanted
+        # on. Nothing to do = ok without a service call. "ok" is the manager's answer to the request; the fresh
+        # list in "controllers" (None if that call got no answer) is what the caller confirms the result from.
         want_on = argv[1].split() if len(argv) > 1 else []
         want_off = argv[2].split() if len(argv) > 2 else []
         states = controllers()
@@ -248,6 +267,8 @@ def main(argv):
         states = controllers()
         out = {"emergency_stop": {"published": sent, "subscribers": pub.get_subscription_count()},
                "waited_s": round(time.monotonic() - t0, 1)}
+        # No list = nothing deactivated: only the /emergency_stop messages above went out, with no confirmation
+        # that any controller received them ("subscribers" is the matched count at that moment).
         if states is None:
             out.update(ok=False, error=unreachable, controllers=None)
         else:

@@ -51,6 +51,19 @@ sys.path.insert(0, os.path.join(HERE, "imu"))
 
 from imu_health import ImuHealth, raw_axes, tilt_deg  # noqa: E402
 
+# Who runs it: the operator through `fcctl.sh imu-test <seconds> [options]` (which sets the profile's ROS environment
+# when a profile is active), or by hand. It is a measurement tool: it never commands a motor and publishes nothing.
+# What it changes, by mode:
+#   ros / replay  nothing on the robot (a subscriber node / a file read); files under --out.
+#   bno           talks to the IMU chip itself. "Read-only" in the help above means no calibration or flash
+#                 write: every bno run still soft-resets the chip (unless --no-reset) and enables the --reports
+#                 streams, and holds the driver lock file for its duration. --gyro-dyncal changes chip RAM; the
+#                 run then ends with a soft reset and a re-read that is recorded in summary.calibration (recorded,
+#                 not compared; a run that raises midway skips that reset). --clear-dcd erases calibration in the
+#                 chip's flash and is not undone.
+# bno mode refuses (preflight_bno) while a stack process, another holder of the I2C device or the driver lock is
+# found. The refusal is a check at start plus the lock; nothing re-checks during the run.
+
 DRIVER_LOCK = "/tmp/control_board_hardware.lock"
 DEFAULT_REPORTS = "07:100,01:50,05:25,15:25"
 PULSE_THR = 0.02            # rad/s below the axis median = pulse sample
@@ -59,6 +72,7 @@ STILL_ACCEL_STD = 0.15      # m/s^2; above this the robot moved during the test
 
 
 def log(*a):
+    """Progress to stderr: stdout carries only the one JSON summary line."""
     print(*a, file=sys.stderr, flush=True)
 
 
@@ -94,6 +108,7 @@ def axis_stats(ts, xs, thr=PULSE_THR):
 
 
 def per_minute_median(ts, xs):
+    """Median of xs per whole minute since ts[0], in order (minutes without samples are skipped)."""
     out, t0 = [], ts[0] if ts else 0
     buckets = {}
     for t, x in zip(ts, xs):
@@ -104,6 +119,7 @@ def per_minute_median(ts, xs):
 
 
 def stream_stats(ts):
+    """Sample count, mean rate (Hz), largest gap (ms) and number of gaps over 100 ms for one stream's times (s)."""
     if len(ts) < 2:
         return {"n": len(ts)}
     gaps = [b - a for a, b in zip(ts, ts[1:])]
@@ -120,6 +136,7 @@ def gravity_from_quat(q):
 
 
 def angle_deg(a, b):
+    """Angle between two 3-vectors, degrees (a zero vector is treated as length 1)."""
     d = sum(i * j for i, j in zip(a, b))
     na = math.sqrt(sum(i * i for i in a)) or 1.0
     nb = math.sqrt(sum(i * i for i in b)) or 1.0
@@ -205,6 +222,7 @@ def verdict(ux, others_pulsing, cal_x, bias_x, still):
 
 
 def pi_temp_c():
+    """Pi CPU temperature in C from sysfs, or None."""
     try:
         with open("/sys/class/thermal/thermal_zone0/temp") as f:
             return round(int(f.read().strip()) / 1000.0, 1)
@@ -214,7 +232,11 @@ def pi_temp_c():
 
 # ---------------------------------------------------------------- bno mode
 def preflight_bno(bus):
-    """Refuse when any robot stack or other I2C user is present."""
+    """Refuse when any robot stack or other I2C user is present.
+
+    Returns (problems, (lock fd or None, created)): problems is the list of refusal reasons (empty = go). The
+    driver lock is taken here, non-blocking, and stays held through the returned fd: the caller releases it.
+    A lock that cannot be taken is itself a problem. `created` is always False (unused)."""
     problems = []
     dev = "/dev/i2c-%d" % bus
     me = os.getpid()
@@ -250,6 +272,10 @@ def preflight_bno(bus):
 
 
 def run_bno(a, out_dir):
+    """bno mode: preflight, open the chip, soft reset (unless --no-reset), optional calibration commands, enable
+    the reports, log for a.seconds, then the end-of-run calibration read-back. Returns the summary dict (ok false
+    with "refused: ..." when the preflight found a problem; nothing was sent to the chip then). The chip handle,
+    the CSV and the driver lock are released in `finally`, also when the run raises."""
     from bno_reader import BNOReader, REPORTS, NAME_TO_ID  # noqa: F401
     problems, (lock, created_lock) = preflight_bno(a.bus)
     if problems:
@@ -329,6 +355,7 @@ def run_bno(a, out_dir):
 
 
 def _query_cal(rd, timeout_s=0.5):
+    """Ask the chip which dynamic calibrations are enabled; the decoded answer, or None after timeout_s."""
     t = time.monotonic()
     rd.query_me_calibration()
     d = rd.wait_event("me_calibration", timeout_s, after=t)
@@ -379,6 +406,9 @@ def finish_calibration(a, rd, calib):
 
 
 def summarize_bno(data, seconds):
+    """Summary of a bno run from data = {report id: (times, value tuples)}: per-stream rates and frozen runs,
+    raw / calibrated / bias statistics of the uncalibrated gyro (0x07), stillness from the accelerometer (0x01),
+    fused-gravity drift (0x05), raw counts and chip temperature (0x15), and the verdict."""
     s = {"ok": True, "seconds": seconds, "streams": {}}
     for rid, (ts, vs) in data.items():
         s["streams"]["0x%02X" % rid] = stream_stats(ts)
@@ -468,6 +498,8 @@ def summarize_base_frame(ts, quats, gyros, cmd_zero=None, seconds=None):
 
 
 def run_ros(a):
+    """ros mode: subscribe to a.topic for a.seconds (receipt time is the sample time) and analyse. Read-only on the
+    ROS graph. Fewer than 10 messages is an error result, not an exception."""
     try:
         import rclpy
         from rclpy.qos import qos_profile_sensor_data
@@ -505,6 +537,7 @@ def run_ros(a):
 
 
 def run_replay(a):
+    """replay mode: the same analysis on [a.start, a.start + a.seconds) of a recorded .npz. Touches no robot."""
     import numpy as np  # replay is a laptop/analysis path; numpy is fine here
     d = np.load(a.npz, allow_pickle=True)  # trusted: our own extract.py output
     imu = d["imu"]
@@ -519,6 +552,7 @@ def run_replay(a):
 
 
 def stack_running():
+    """True if some process's command line contains ros2_control_node (decides --mode auto)."""
     for pid in os.listdir("/proc") if os.path.isdir("/proc") else []:
         if pid.isdigit():
             try:
@@ -531,6 +565,9 @@ def stack_running():
 
 
 def main(argv=None):
+    """CLI: run one mode and print exactly one JSON line, whatever happens (an exception becomes ok false).
+    Writes <out>/<UTC>-<mode>-<condition>/summary.json (and bno.csv in bno mode) unless --out '' or replay.
+    Exit 0 if the summary says ok, else 1."""
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--seconds", type=float, default=60.0)
     ap.add_argument("--mode", choices=("auto", "bno", "ros", "replay"), default="auto")

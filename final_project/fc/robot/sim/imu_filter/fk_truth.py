@@ -1,5 +1,7 @@
 """Foot-plane body tilt from recorded joint angles (MuJoCo FK of the production model).
-Writes <out>.npz: t, up_body (unit floor normal in body frame), feet spread, jv_rms."""
+Usage: fk_truth.py <session.npz with js, jn> <out.npz> [step, default 10]
+Writes <out.npz>: t, up (unit normal of the plane through the four feet, in the body frame, pointing from the
+feet toward the body) and jv (rms of the 12 joint velocities). Laptop analysis only; input for replay.py."""
 import sys, importlib.util, numpy as np, mujoco
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[5]  # repo root

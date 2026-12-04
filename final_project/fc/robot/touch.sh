@@ -10,6 +10,9 @@
 # nothing on the Pi addresses the chip while the IMU runs; "on" binds it back. Nothing is unbound if no GT911 is
 # bound (overlays off, other screen): off/on then report "absent" and succeed. One JSON line on stdout.
 # Env (tests): FC_SYS (default /sys), FC_SUDO (default "sudo -n"), FC_RUN (default ~/fc-v1/run).
+# Root is used for one thing: `tee` into the driver's sysfs unbind / bind file ($SUDO). `on` rebinds only what the
+# state file says `off` unbound, and removes the file once every bind worked; without the file it changes nothing.
+# Exit: 0 done (also "absent"), 1 an unbind or bind failed (JSON ok:false), 2 usage.
 set -u
 SYS=${FC_SYS:-/sys}
 SUDO=${FC_SUDO:-sudo -n}

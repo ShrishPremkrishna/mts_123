@@ -10,6 +10,11 @@
 # Refuses to install while the course's robot.service is enabled or running (two stacks would fight
 # over the motors; fcctl refuses to start next to a foreign stack anyway).
 set -euo pipefail
+# Root steps (plain sudo: the operator runs this at a terminal). install: copy the rendered unit to
+# /etc/systemd/system (root:root 644), daemon-reload, enable. uninstall: disable, rm the unit, daemon-reload.
+# No command here starts or stops the service or a stack. install also writes boot.env (0600) and a rendered
+# copy of the unit under ~/fc-v1/run; print and status change nothing. The comments above this block are the
+# usage text (printed by line number): keep new comments below them.
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 UNIT=fc-boot.service
 DEST=/etc/systemd/system/$UNIT

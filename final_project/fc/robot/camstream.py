@@ -25,6 +25,10 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+# Threads: the main thread runs the camera source (ROS spin or the picamera2 loop) and puts frames into Latest; the
+# HTTP server and one thread per client only read from it. The server binds 0.0.0.0 by default and has no
+# authentication: whoever can reach the port sees the camera. It answers GET only; no request changes anything on
+# the robot. It writes no file.
 BOUNDARY = "fcframe"
 
 
@@ -37,12 +41,15 @@ class Latest:
         self.n, self.t = 0, 0.0
 
     def put(self, jpeg: bytes) -> None:
+        """Replace the frame, bump the counter and wake every waiting stream client."""
         with self.cond:
             self.jpeg, self.n, self.t = jpeg, self.n + 1, time.monotonic()
             self.cond.notify_all()
 
 
 def make_encoder(width: int, quality: int):
+    """(from_jpeg, from_bgr): functions returning a JPEG at most `width` px wide at `quality`, or None on a bad
+    frame. from_jpeg decodes at half size first. (None, None) when OpenCV / numpy are not installed."""
     try:
         import cv2
         import numpy as np
@@ -64,6 +71,8 @@ def make_encoder(width: int, quality: int):
 
 
 def run_ros(latest: Latest, topic: str, fps: float, from_jpeg) -> None:
+    """Subscribe to the compressed image topic and keep at most fps frames a second (the rest are dropped before
+    decoding). Blocks in rclpy.spin until interrupted. Subscribes only: no publisher, no service call."""
     import rclpy
     from rclpy.node import Node
     from rclpy.qos import QoSProfile, ReliabilityPolicy
@@ -88,6 +97,8 @@ def run_ros(latest: Latest, topic: str, fps: float, from_jpeg) -> None:
 
 
 def run_picamera2(latest: Latest, width: int, fps: float, from_bgr) -> None:
+    """Open the sensor here (4:3 at `width`, sensor frame rate = fps) and loop capture -> JPEG -> Latest until
+    interrupted; the camera is stopped and closed on the way out. Exits at once without OpenCV."""
     from picamera2 import Picamera2
     if from_bgr is None:
         raise SystemExit("picamera2 source needs OpenCV")
@@ -110,6 +121,9 @@ def run_picamera2(latest: Latest, width: int, fps: float, from_bgr) -> None:
 
 
 def make_handler(latest: Latest):
+    """The request handler class: /health (frame count, age in s), /frame.jpg (503 before the first frame),
+    /stream.mjpg (one part per new frame; the newest frame is sent again when none arrives within 5 s), else
+    404. A client that disconnects just ends its thread."""
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a):
             pass
@@ -153,6 +167,7 @@ def make_handler(latest: Latest):
 
 
 def main(argv=None) -> None:
+    """Start the HTTP server on a daemon thread, then run the chosen source on this thread until Ctrl-C / SIGINT."""
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--source", choices=["ros", "picamera2"], default="ros")
     ap.add_argument("--topic", default="/camera/image_raw/compressed")

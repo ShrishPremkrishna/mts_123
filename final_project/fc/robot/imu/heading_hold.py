@@ -59,6 +59,7 @@ def check_out_dir(out_dir, root):
 
 
 def sha256(path):
+    """Hex sha256 of a file's bytes."""
     h = hashlib.sha256()
     with open(path, "rb") as f:
         for b in iter(lambda: f.read(1 << 20), b""):
@@ -96,6 +97,9 @@ def policy_hh0(src, out, kp=0.0):
 
 
 def build_stock(out_dir, policy=None):
+    """The standalone heading-hold-only overlay: write the kp=0 policy, a config.yaml pointing the walkers at it and
+    launch_hh0.py reading that config. Refuses if a stock file differs between src and installed. fcctl does not
+    use this one (it builds with stack_overlay.build_stock, which reuses policy_hh0 and the constants above)."""
     out_dir = os.path.abspath(out_dir)
     os.makedirs(out_dir, exist_ok=True)
     for name in STOCK_FILES:
@@ -133,6 +137,7 @@ def _verify_policy(r, src):
 
 
 def _same(path, expected, what):
+    """Refuse unless the file's text is exactly `expected`."""
     if open(path).read() != expected:
         raise OverlayError("%s differs from what the overlay should be: %s" % (what, path))
 
@@ -163,6 +168,7 @@ def build(kind, out_dir, root, policy=None):
 
 
 def main(argv=None):
+    """CLI (module docstring): one JSON line and exit 0, or the refusal / error on stderr and exit 1."""
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("policy")

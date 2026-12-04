@@ -11,6 +11,10 @@
 # Also run automatically by the NetworkManager hook dispatcher/90-fc-visitor whenever wlan0 comes up.
 # Checks go out over wlan0 only (a cable or USB link may give internet another way). Env (tests): FC_CHECK_URL,
 # FC_IFACE, FC_SSID, FC_CURL. net.sh sources this file for probe/accept (the commands below run only when executed).
+# What it changes: nothing on the Pi's disk. accept sends one HTTP POST to the portal address taken from the
+# redirect it was just given, with no credentials (the form has none). join may turn the radio on (sudo -n) and
+# switch wlan0 to the saved Visitor profile (plain nmcli first, sudo -n if that is refused), which drops whatever
+# ran over the previous Wi-Fi network. It never talks to the robot stack.
 set -u
 IFACE=${FC_IFACE:-wlan0}
 SSID=${FC_SSID:-Stanford Visitor}
@@ -34,6 +38,8 @@ status_line() {
     "$([ "$ONLINE" = 1 ] && echo true || echo false)" "$(jesc "$PORTAL")" "${2:+,\"msg\":\"$(jesc "$2")\"}"
 }
 
+# accept : 0 = online (already, or after the POST); 1 = no answer over the interface, or still redirected after
+# one POST and a 2 s wait (no retry here; the dispatcher hook calls it again on the next up / connectivity change).
 accept() {
   probe
   [ "$ONLINE" = 1 ] && { status_line true "already online"; return 0; }

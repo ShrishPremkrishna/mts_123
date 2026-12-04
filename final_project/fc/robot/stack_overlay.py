@@ -65,6 +65,14 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "imu"))
 import heading_hold as hh  # noqa: E402
 
+# Who runs it: fcctl.sh (fc_stack_overlay), inside the detached starter and before the launch; its JSON line becomes
+# RUN_DIR/stack.json, which `status`, `down` and `bridge start` read (caps, lie-down and kick records).
+# What it changes: new files under OUT_DIR only (config.yaml, launch_fc.py, policy copies). It starts no process and
+# talks to no ROS node. The installed stack is only read: the stock config.yaml, launch.py and policies are never
+# edited, and a stock file whose src and installed copies differ is a refusal.
+# Layout: text edits of the stock config -> policy builders and their checks -> build_stock / verify_stock ->
+# build (argument checks, then both) -> CLI. Every refusal is an OverlayError (exit 1 with the message).
+
 SPEED_CAP_RANGE = (0.30, 1.50)            # top = default_policy.json command_clip vx and run_speed_cap
 DEFAULT_SPEED_CAP = 0.49                 # stock config.yaml: max_vx_forward / walk cap
 BACK_CAP_RANGE = (0.30, 0.60)             # walker-backward.md ladder: 0.3 -> 0.45 (trot) -> 0.6 (fast gait from 0.5)
@@ -111,6 +119,7 @@ OverlayError = hh.OverlayError   # one refusal type (exit status 1 with the mess
 
 
 def speed_cap_value(text):
+    """--speed-cap text -> m/s rounded to 3 places; OverlayError if not a number or outside SPEED_CAP_RANGE."""
     try:
         v = float(text)
     except (TypeError, ValueError):
@@ -121,6 +130,7 @@ def speed_cap_value(text):
 
 
 def back_cap_value(text):
+    """--back-cap text -> m/s rounded to 3 places; OverlayError if not a number or outside BACK_CAP_RANGE."""
     try:
         v = float(text)
     except (TypeError, ValueError):
@@ -131,6 +141,7 @@ def back_cap_value(text):
 
 
 def _yaml():
+    """PyYAML, or a refusal: without it the written config cannot be parsed and compared."""
     try:
         import yaml
     except ImportError:
@@ -171,6 +182,8 @@ def set_param(text, section, key, value):
 
 
 def add_manager_type(text, name):
+    """Declare controller `name` (type NEURAL_TYPE) first under controller_manager.ros__parameters; a name that is
+    already declared is a refusal."""
     a, b = _section(text, "controller_manager")
     block = text[a:b]
     if re.search(r"^    %s:" % re.escape(name), block, re.M):
@@ -225,6 +238,9 @@ def liedown_policy(src, out):
 
 
 def _verify_liedown_policy(r, walker_policy):
+    """Re-read the written lie-down policy and refuse unless: its bytes are as written; it equals its source
+    except default_joint_pos = LIE_POSE; its kp and kd are not above the walker policy's (a missing value refuses);
+    its joint limits are not wider than the walker policy's."""
     if hh.sha256(r["policy"]) != r["sha256"]:
         raise OverlayError("lie-down policy changed after writing")
     a, b = json.load(open(r["source"])), json.load(open(r["policy"]))
@@ -254,6 +270,9 @@ def kick_policy(src, out, walker_policy):
 
 
 def _check_kick_policy(k, walker_policy):
+    """Refuse a kick policy dict unless: its clips are exactly KICK_CLIPS; kp and kd are not above the walker
+    policy's (a missing value refuses); its joint limits are not wider; its default_joint_pos is the walker's
+    stance (1e-6 tolerance)."""
     clips = [c.get("name") for c in ((k.get("trick") or {}).get("clips") or []) if isinstance(c, dict)]
     if sorted(clips) != sorted(KICK_CLIPS):
         raise OverlayError("kick policy clips %s, expected %s" % (clips, list(KICK_CLIPS)))
@@ -292,6 +311,10 @@ def lean_removed(lean, camera):
 
 
 def build_stock(out_dir, speed_cap=None, heading_hold="on", liedown=False, removed=(), back_cap=None, kick=False):
+    """Write the overlay into out_dir (config.yaml, launch_fc.py and the policy copies the options need) and return
+    the record verify_stock checks. Refuses first if a stock source file differs between the src and the installed
+    tree. The config is edited as text (set_param and friends), not re-dumped, so untouched lines stay as they are.
+    Nothing is verified here: build() runs verify_stock on the result."""
     yaml = _yaml()
     out_dir = os.path.abspath(out_dir)
     os.makedirs(out_dir, exist_ok=True)
@@ -346,6 +369,9 @@ def build_stock(out_dir, speed_cap=None, heading_hold="on", liedown=False, remov
 
 
 def _stock_launch_src(liedown, removed=(), kick=False):
+    """The stock launch.py text with the overlay's launch edits, all but the config path: `removed` node-list
+    entries commented out, and for liedown the spawner defined and listed. An anchor not found exactly once is a
+    refusal. kick is unused: the kick slot needs no launch change."""
     launch = open(os.path.join(hh.STOCK_NC, "launch.py")).read()
     if len(hh.STOCK_LAUNCH_PAT.findall(launch)) != 1:
         raise OverlayError("stock launch.py layout changed; refusing to patch")
@@ -388,6 +414,11 @@ def expected_stock_config(src, r):
 
 
 def verify_stock(r):
+    """Re-read what build_stock wrote and refuse (OverlayError) on the first mismatch. Checked: the parsed config
+    equals the stock config plus exactly the intended edits; the policy copies (hh0, lie-down, kick); lie-down and
+    kick init gains equal the walker's; the R3 list has the lie-down controller last with no switch button on it,
+    and covers the kick slot; the caps read back; the launch text equals a fresh rebuild and compiles; removed
+    nodes are gone from the node list and the nodes the stack needs are still in it."""
     yaml = _yaml()
     src_text = open(os.path.join(hh.STOCK_NC, "config.yaml")).read()
     src = yaml.safe_load(src_text)
@@ -494,6 +525,8 @@ def build(kind, out_dir, root, speed_cap=None, heading_hold="on", liedown=False,
 
 
 def main(argv=None):
+    """CLI: build and verify one overlay. Prints its record as one JSON line (exit 0) or the refusal / error on
+    stderr (exit 1); fcctl refuses the start on a non-zero exit or empty output."""
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("kind", choices=("stock",))
     ap.add_argument("out_dir")

@@ -39,6 +39,7 @@ INIT_KP, INIT_KD, HOLD_KP, HOLD_KD, STAND_KP, STAND_KD, ESTOP_KD = 7.5, 0.25, 5.
 
 
 def load_model():
+    """The MuJoCo model: foundation/scripts/check_spider_handoff.make_model("full_hulls"), loaded by path."""
     spec = importlib.util.spec_from_file_location("hand", ROOT / "foundation/scripts/check_spider_handoff.py")
     hand = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(hand)
@@ -47,6 +48,8 @@ def load_model():
 
 
 class Sim:
+    """One model reused for every case; run() restores the friction and mass it changed."""
+
     def __init__(self):
         m = self.m = load_model()
         self.qadr = m.jnt_qposadr[[m.joint(n).id for n in so.JOINT_NAMES]]
@@ -59,19 +62,26 @@ class Sim:
         self.dt = m.opt.timestep
 
     def pd(self, kp, kd):
+        """Set all 12 leg position servos to tau = kp (ctrl - q) - kd qd."""
         m = self.m
         m.actuator_gainprm[self.ctl, 0] = kp
         m.actuator_biasprm[self.ctl, 1] = -kp
         m.actuator_biasprm[self.ctl, 2] = -kd
 
     def tilt(self, d):
+        """Angle between body z and world z, degrees."""
         q = d.qpos[self.rq + 3:self.rq + 7]
         return float(np.degrees(np.arccos(np.clip(1 - 2 * (q[1] ** 2 + q[2] ** 2), -1, 1))))
 
     def belly(self, d):
+        """True if the base hull touches the terrain right now."""
         return any({int(c.geom1), int(c.geom2)} == {self.hull, self.terrain} for c in d.contact[:d.ncon])
 
     def run(self, T=so.LIEDOWN_INIT_S, hold=1.0, fric=1.0, mass=0.0, kps=1.0, off=None, pitch0=0.0, r3=False):
+        """One case of the module docstring's sequence; returns its measurements (cm, deg, m/s, Nm).
+        T: blend time (s), hold: time at the lying pose (s), fric: friction scale, mass: kg added to the base,
+        kps: scale on every kp, off: stance joint offsets (rad), pitch0: initial body pitch (rad).
+        r3=True skips the lie-down (step 2): the legs go off straight from standing (the baseline)."""
         m = self.m
         m.geom_friction[:, 0] = self.fric0 * fric
         m.body_mass[self.base] = self.mass0 + mass
@@ -130,6 +140,8 @@ class Sim:
 
 
 def cases():
+    """The (name, run() keyword arguments) list: nominal plus timing, friction, mass, gain and pose variations
+    (fixed random seed, so the offsets repeat)."""
     rng = np.random.default_rng(3)
     c = [("nominal", {}), ("blend 1.5 s", dict(T=1.5)), ("blend 3.5 s", dict(T=3.5)), ("friction x0.5", dict(fric=0.5)),
          ("friction x1.5", dict(fric=1.5)), ("mass +0.3 kg", dict(mass=0.3)), ("kp x0.85", dict(kps=0.85)),
@@ -140,10 +152,12 @@ def cases():
 
 
 def passed(r):
+    """The pass rule of the module docstring applied to one case's result."""
     return (r["belly"] and r["max_tilt_deg"] < 10 and r["drop_after_off_cm"] < 2.0 and r["restand_tilt_deg"] < 10)
 
 
 def main():
+    """Run the R3 baseline and every case, print one line each and the worst values; exit 0 only if all pass."""
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--json", help="write the full result here")
     a = ap.parse_args()

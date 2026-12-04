@@ -67,6 +67,30 @@
 # Profiles: profiles/<name>.sh (*_hh0 = alias: same stack with --heading-hold off). State: ~/fc-v1/run/ (pidfiles, active,
 # estop.json latch), runs: ~/fc-v1/runs/ (stack.json = the start's options/overlay record).
 # Never touches systemd units. Never SIGKILLs a robot stack (estop SIGKILLs only a ready/getup command tree).
+#
+# (Lines 2-67 are printed as the usage text by the last line of this file: add notes below them, not inside.)
+# Who runs it: the laptop app over ssh (fc/app.py: status, ready, getup, down, start, stop, bridge start|stop,
+# imu-test, estop, cam start, battery), fc-boot.service at power-on (boot, if installed), and the operator by hand.
+# What it changes on the Pi:
+#   processes   the stack launch, teleop, cmd_vel_mux (profiles/<name>.sh), the bridge and the POV feed, each a
+#               detached session with a pidfile in run/ (fc_spawn); stopped with SIGINT (the starter: SIGTERM), then
+#               one SIGTERM, never SIGKILL
+#   motion      start = the stack homes the legs. ready / getup / walk = a leg controller is activated (the robot
+#               stands). down / stop = leg controllers deactivated, lowered first when the lie-down controller is
+#               loaded, else a damped drop; rest / estop = deactivated at once (damped drop). All of it is requests
+#               to the stock controller manager through rosq.py (estop: through the live bridge when there is one);
+#               fcctl sends no joint command itself.
+#   files       fcctl's own writes stay under ~/fc-v1 (FC_ROOT): run/ (pidfiles, active, locks, estop.json,
+#               boot.json), runs/<UTC>-<profile>/ (logs, READY | FAILED, stack.json, overlay/), logs/ (bridge.log,
+#               ready.log, archived latches)
+#   system      Wi-Fi power save off (sudo -n iw, in ready) and the touchscreen driver bind (touch.sh, sudo -n)
+# Locks: run/lock (fd 9; start, stop, bridge start, cam start, i2c-recover) and run/ready.lock (fd 8; ready, getup,
+# down). Both are non-blocking: a second command is refused, not queued. estop takes neither, so it always runs.
+# E-stop latch run/estop.json: written by the bridge (drive_bridge.py, every latch reason) and by `estop`; read by
+# ready, getup, down, stop, status and bridge start; removed only by ready / getup --confirm (step 0 of cmd_ready,
+# which archives it to logs/) and put back by _relatch if that re-arm fails early.
+# Output: JSON on stdout (one line; one line per step for ready / getup / down), log text on stderr. imu-test passes
+# imu_test.py's output through.
 set -uo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -77,6 +101,8 @@ FC_LOGS=$FC_ROOT/logs
 mkdir -p "$FC_RUN" "$FC_RUNS" "$FC_LOGS"
 chmod 700 "$FC_ROOT" "$FC_RUN" "$FC_RUNS" 2>/dev/null || true
 
+# fc_log : stderr only, so stdout stays machine-readable. die : log, one {"ok":false,"error":...} line, exit 1
+# (double quotes in the message become single quotes; ready / getup / down use ready_fail instead).
 fc_log() { echo "[fcctl $(date +%H:%M:%S)] $*" >&2; }
 die() { fc_log "$*"; printf '{"ok":false,"error":"%s"}\n' "${*//\"/\'}"; exit 1; }
 
@@ -120,6 +146,8 @@ fc_wifi_ps_off() {
 }
 
 # ---------------------------------------------------------------- process helpers
+# A pidfile holds "pid starttime" (field 22 of /proc/PID/stat, the start time in clock ticks since boot). A role
+# counts as alive only if both still match, so a pid reused by another process is never signalled.
 _starttime() { awk '{print $22}' "/proc/$1/stat" 2>/dev/null; }
 
 # fc_spawn ROLE LOG CMD... : detached session leader; pidfile holds "pid starttime".
@@ -132,6 +160,8 @@ fc_spawn() {
   # bash -c (not a background job) so the child keeps default SIGINT handling.
   setsid -f bash -c 'echo $$ > "$1.tmp"; shift; exec "$@"' fc_spawn "$pidfile" "$@" >> "$log" 2>&1 < /dev/null 9>&- 8>&-
   local i pid
+  # The child writes its own pid to ROLE.pid.tmp; wait up to 2 s (40 x 0.05) for it, then record pid + start time.
+  # No pid in time returns 1, although the child may still come up (fc_adopt_orphans picks that case up in stop).
   for i in $(seq 40); do
     if [ -s "$pidfile.tmp" ]; then
       pid=$(cat "$pidfile.tmp"); echo "$pid $(_starttime "$pid")" > "$pidfile"; rm -f "$pidfile.tmp"
@@ -165,6 +195,8 @@ fc_adopt_orphans() {
 }
 
 # fc_signal_group ROLE SIG TIMEOUT : signal ROLE's process group, wait, escalate once to TERM.
+# Waits TIMEOUT s after SIG, then 5 s after TERM. 0 = gone (or was not running; the pidfile is removed);
+# 1 = still running after both: left alone on purpose (no SIGKILL), the caller reports it.
 fc_signal_group() {
   local role=$1 sig=$2 timeout=$3 pid
   pid=$(fc_pid "$role") || { rm -f "$FC_RUN/$role.pid"; return 0; }
@@ -181,6 +213,9 @@ fc_signal_group() {
   return 1
 }
 
+# load_profile NAME : source profiles/NAME.sh into this shell (dies on an unknown name). A profile defines PROFILE_*
+# (walker, leg controller list, topics, options) and four functions: profile_env (ROS environment), profile_start
+# RUN (launch and wait until homed), profile_alive RUN, profile_stop RUN. Nothing is started by loading it.
 load_profile() {
   local name=$1
   [[ "$name" =~ ^[a-z0-9_]+$ ]] && [ -f "$HERE/profiles/$name.sh" ] || die "unknown profile '$name' (have: $(cd "$HERE/profiles" && ls *.sh | sed 's/\.sh$//' | tr '\n' ' '))"
@@ -250,6 +285,8 @@ apply_stack_opts() {
   fi
   return 0
 }
+# fc_stack_options_set : true when some option needs an overlay (the profile asks; stock also builds one for the
+# lie-down controller alone).
 fc_stack_options_set() { [ -n "$STACK_SPEED_CAP" ] || [ -n "$STACK_BACK_CAP" ] || [ "${PROFILE_HEADING_HOLD:-on}" = off ] || [ "${PROFILE_LEAN:-off}" = on ] || [ "$STACK_KICK" = on ]; }
 # _cam_effective : the onboard camera node is launched (lean off = stock list, or lean on + --camera on)
 _cam_effective() { [ "${PROFILE_LEAN:-off}" = off ] || [ "${PROFILE_CAMERA:-off}" = on ]; }
@@ -284,6 +321,8 @@ try: v=json.load(open(sys.argv[1])).get(sys.argv[2])
 except Exception: v=None
 print("" if v is None else (json.dumps(v) if isinstance(v,(dict,list)) else v))' "$1" "$2"; }
 
+# run/active = three lines: profile, run dir, boot id. Written by start before the starter is spawned, removed by
+# stop once nothing is left running. It says which stack is fcctl's; whether that stack lives is profile_alive.
 active_profile() { [ -f "$FC_RUN/active" ] && sed -n 1p "$FC_RUN/active"; }
 active_run() { [ -f "$FC_RUN/active" ] && sed -n 2p "$FC_RUN/active"; }
 boot_id() { cat /proc/sys/kernel/random/boot_id 2>/dev/null || echo unknown; }
@@ -301,6 +340,10 @@ foreign_stack() {  # robot processes fcctl did not start
   return 1
 }
 
+# The fcctl lock (fd 9 on run/lock): start, stop, bridge start, cam start and i2c-recover hold it; non-blocking, a
+# second one dies with "another fcctl command is running". It ends with the process or with unlock. ready / getup /
+# down hold their own ready.lock (fd 8) and run these commands as children (started with 8>&-, so a child never
+# holds ready.lock).
 lock() { exec 9> "$FC_RUN/lock"; flock -n 9 || die "another fcctl command is running"; }
 unlock() { exec 9>&-; }
 
@@ -449,6 +492,10 @@ cmd_battery() {
     "$(python3 -c 'import json,sys; print("true" if json.loads(sys.argv[1])["volts"] < 5 else "false")' "$b")"
 }
 
+# status : read-only, no lock, one JSON line. Gathers facts (pidfiles, the run dir's READY / FAILED, a rosq probe of
+# the live graph when the profile is alive, the latch file, temperature, Wi-Fi power save) and lets readiness.py
+# reduce them to "phase" / "light". The probe waits for the ROS graph to settle, so status takes at least 2 s on a
+# running stack. It sends nothing to the stack (FC_STATUS_BATTERY=1 adds a read of the ADC on the shared I2C bus).
 cmd_status() {
   local prof run alive=false stack=false foreign=false q='null' bpid=''
   # heat.py (0.5 s CPU sample + python start) runs while the ROS probe settles, not after it
@@ -601,6 +648,12 @@ print(json.dumps({
 PY
 }
 
+# start <profile> --confirm : HOMES THE LEGS (the robot must be on the stand; --confirm is the operator saying so).
+# Order: refuse if anything robot-like already runs (our profile, a start in progress, a foreign stack) -> new run
+# dir + run/active -> touchscreen driver off the shared I2C bus -> spawn the detached starter (it builds the
+# overlay and runs the profile's launch, so an ssh drop cannot interrupt homing) -> release the lock so `stop`
+# works during homing -> wait up to 160 s for the run dir's READY or FAILED marker, relaying starter.log.
+# On failure or timeout nothing is stopped here: the message says to run `stop`.
 cmd_start() {
   local name="" confirm=""
   while [ $# -gt 0 ]; do
@@ -674,6 +727,11 @@ cmd__starter() {  # internal: runs detached so an ssh drop cannot interrupt homi
   else touch "$run/FAILED"; fc_log "profile $name failed"; fi
 }
 
+# bridge start|stop : the drive bridge (drive_bridge.py) alone; `ready` calls `bridge start` as its last step.
+# start reads everything the bridge must agree on from the running stack: the vx ceiling, the lie-down and kick
+# controllers (run dir stack.json), the walker and leg controller names (profile), and hands it the latch file, so a
+# bridge started while e-stopped comes up latched (zero only). It does not check that the robot stands.
+# stop = SIGINT (the bridge sends one zero Twist if it was publishing), SIGTERM after 5 s.
 cmd_bridge() {
   local sub=${1:-} prof="" rid="" allow="" extra=()
   shift || true
@@ -722,6 +780,8 @@ except Exception: print("")')
         --robot-id "$rid" --key-file "$HERE/link.key" --state-file "$FC_RUN/bridge_state.json" \
         --max-vx "$maxvx" --walker "$PROFILE_WALKER" --legs "$PROFILE_LEG_CONTROLLERS" \
         --latch-file "$FC_RUN/estop.json" ${allow:+--allow-from "$allow"} "${lie[@]}" "${extra[@]}"
+      # The wait gives a bridge that refuses its arguments, key or state file time to exit. Alive after 1.5 s is all
+      # that is checked here; that the link works shows in the laptop's acks (a dead UDP thread makes the bridge exit).
       sleep 1.5
       fc_alive bridge || die "bridge exited (missing/loose link.key? bad state file?); see $FC_LOGS/bridge.log"
       [ -f "$FC_RUN/estop.json" ] && fc_log "bridge started LATCHED (run/estop.json): it publishes only zero until 'ready --confirm'"
@@ -766,6 +826,7 @@ cmd_cam() {
       fi
       fc_spawn cam "$FC_LOGS/cam.log" python3 -u "$HERE/camstream.py" --source "$src" --width "$width" --fps "$fps" \
         --quality "$quality" --port "$port" || die "could not spawn camstream"
+      # Up only when it has served a frame: poll its /health every 0.5 s for FC_CAM_WAIT_S (10) s; none = stop it.
       local i frames=0
       for i in $(seq "$(( ${FC_CAM_WAIT_S:-10} * 2 ))"); do
         sleep 0.5
@@ -791,6 +852,9 @@ except Exception: print(0)' "http://127.0.0.1:$port/health")
   esac
 }
 
+# walk | rest : a bare controller switch for hand tests. walk activates the walker (the robot stands) with none of
+# ready's checks: no --confirm, no e-stop latch check, no tilt gate. rest deactivates the leg controllers (damped
+# drop), unconfirmed. Neither takes a lock.
 cmd_walk() {  # walk | rest
   local prof; prof=$(active_profile || true); [ -n "$prof" ] || die "no running profile"
   load_profile "$prof"; profile_env
@@ -801,6 +865,18 @@ cmd_walk() {  # walk | rest
 # stop [--force] : never cuts motor power under a standing robot. If the stack has a leg controller that
 # cannot be confirmed inactive (and ros2_control_node runs and the profile reached READY), it refuses and
 # leaves the stack running. --force overrides: UNSAFE, a standing robot then drops with the motors off.
+# Order, and why:
+#   1. POV feed off. Bridge: parked if the stack is READY (it stops sending motion but can still take a link
+#      E-STOP during the lowering), otherwise stopped.
+#   2. Starter stopped (a stop during homing must not race a start that is still launching things).
+#   3. Legs: already e-stopped -> no lowering; READY -> gentle lie-down (fc_gentle_down + fc_lower_wait); never
+#      READY -> no lowering either.
+#   4. Parked bridge stopped, then fc_lie_down: deactivate and CONFIRM from a fresh controller list. From here on
+#      no bridge runs: if the confirmation fails and stop refuses, the link E-STOP is gone; gamepad R3 and
+#      `fcctl.sh estop` still work.
+#   5. Only then profile_stop (teleop, mux, then the launch, which runs ros2_control_node, the process that drives
+#      the motors). Stopping the launch under a standing robot would drop it with the motors off.
+#   6. run/active removed and the touchscreen driver bound back only if nothing fcctl started is left running.
 cmd_stop() {
   local force=0
   case "${1:-}" in --force) force=1 ;; "") ;; *) die "usage: stop [--force]" ;; esac
@@ -829,6 +905,9 @@ cmd_stop() {
       *) fc_log "gentle lie-down unavailable ($GENTLE_WHY): deactivating leg controllers, a standing robot WILL DROP (damped, same as R3)" ;;
     esac
     [ $parked = 0 ] || { fc_signal_group bridge INT 5 || rc=1; parked=0; }
+    # Confirmed lying: go on. Not confirmed: go on only if ros2_control_node is not running (motors not driven),
+    # if the stack never reached READY (still homing / loading, where the robot is expected on the stand), or
+    # with --force; else refuse and leave the stack running.
     if fc_lie_down; then
       sleep 1
     elif ! pgrep -f ros2_control_node > /dev/null; then
@@ -858,6 +937,13 @@ cmd_stop() {
 
 # ---------------------------------------------------------------- ready / down / boot (JSON-lines progress)
 # Each progress line: {"phase":P,"ok":bool,"elapsed":s,"msg":text,...}; the last line has "done":true.
+# Exit codes of ready / getup (the last line's "exit" when not 0): 0 done; 1 a step failed ("at" names it) or
+# another ready / down holds the lock; 2 bad arguments; 3 needs --confirm (homing, standing or a re-arm was not
+# confirmed); 4 the software stand was not accepted in time; 5 IMU not level at rest; 6 not upright, or no IMU
+# reading for the tilt gate; 7 no running stack (getup, --no-home); 8 getup on an IMU-fault latch; 9 a new e-stop
+# latch appeared during the command.
+# down: 0, 1 (lie-down not confirmed, or the stack stop incomplete), 2 bad arguments.
+# _elapsed : seconds since the command began (READY_T0). The escaper below makes a string safe inside JSON quotes.
 _elapsed() { awk -v a="$(_now)" -v b="${READY_T0:-0}" 'BEGIN { printf "%.1f", a - b }'; }
 jesc() { local s=${1//\\/\\\\}; s=${s//\"/\\\"}; s=${s//$'\n'/ }; s=${s//$'\t'/ }; s=${s//$'\r'/ }; printf '%s' "$s"; }
 emit() {  # emit PHASE true|false MSG [RAW_JSON_TAIL starting with ,]
@@ -962,11 +1048,29 @@ _stand_why() {
   esac
 }
 
+# getup : `ready --confirm` with GETUP=1. The flag makes cmd_ready refuse instead of homing (no running stack),
+# refuse on an IMU-fault latch, and never accept --skip-imu-check for the tilt gate.
 cmd_getup() {
   [ $# -eq 0 ] || ready_fail args "getup takes no arguments (it uses the running stack; Ready for anything else)" 2
   GETUP=1 cmd_ready --confirm
 }
 
+# ready : homed -> playing. With getup, the only command that clears the e-stop latch, and (with walk) the only one
+# that stands the robot. Steps in order; one already done is skipped, so a second press is harmless:
+#   gate  stack already homed: the tilt gate, before anything is changed (a refusal leaves the latch in place)
+#   0     latch present: needs --confirm; stop the latched bridge, move the latch to logs/ (rearmed=1)
+#   1     stack: running -> wait for READY, the requested options must match it. Not running -> needs --confirm,
+#         homes on the stand and ends at "homed" (unless --stand-now)
+#   2     stand: list the controllers; after a re-arm, deactivate legs that still read active and confirm it
+#         (rearmed=0 from there); then activate the walker (needs --confirm), with retries; wait for it to settle
+#   2b    IMU near level at rest, else stop before the bridge (robot left standing)
+#   3     Wi-Fi power save off, then the bridge. It comes last, so until here the laptop's link E-STOP has nothing
+#         to talk to: `estop` over ssh and gamepad R3 are the stops during steps 0-2
+#   4     verify walker active, velocity topology ok, bridge alive
+# _ready_estop_check runs before each controller list, each stand request and the bridge start: a latch that
+# appeared meanwhile ends the command there (exit 9). ready_fail puts an archived latch back while rearmed=1. Two
+# exits bypass it and leave the latch archived: the just-homed exit 0 and the tilt gate's exit 6 when the gate runs
+# after step 0. Both happen only right after a fresh stack start (a start by this command or one found in progress).
 cmd_ready() {
   local name="" confirm="" stand_now="" bridge=1 a rearmed=0 rearm_arch="" skip_imu="" no_home=""
   UPRIGHT_DONE=""
@@ -985,8 +1089,10 @@ cmd_ready() {
     esac
   done
   [ -z "${FC_ROS_DOMAIN_ID:-}" ] || ready_fail args "FC_ROS_DOMAIN_ID is for bridge tests only; unset it" 2
+  # ready.lock is held until this process exits. `estop` finds a running ready / getup through it (_ready_kill).
   exec 8> "$FC_RUN/ready.lock"
   flock -n 8 || ready_fail args "another 'ready' or 'down' is running" 1
+  # cur = the profile fcctl has running or starting in this boot; empty means going on would start a stack = homing.
   local cur="" prev; prev=$(active_profile || true)
   if [ -n "$prev" ] && ! active_stale && _profile_ok "$prev"; then
     if fc_alive starter || ( load_profile "$prev" > /dev/null && profile_alive "$(active_run)" ); then cur=$prev; fi
@@ -1230,6 +1336,12 @@ except Exception: print("probe failed")') (fcctl.sh status)" 1
 # abort, stack left running, exit 1 (--force stops anyway: UNSAFE, a standing robot drops with the motors off).
 # A link E-STOP / fallen cutoff during the lowering aborts it (the bridge switches the legs off: damped drop from
 # part-way down); down then carries on (confirm, stop) and its last line carries "aborted":"<reason>".
+#
+# Why this order: the bridge is parked, not stopped, before the lowering, so the laptop's E-STOP still has a
+# listener while the body is on its way down; it is stopped before the deactivation is confirmed; the stack (motor
+# drive) is stopped last, and without --force only for a robot confirmed lying (--keep-stack: not at all). The
+# e-stop latch is neither set nor cleared here.
+# _down_bridge_stop : `bridge stop` as a child, reported as the bridge_stopped line (a failure does not end down).
 _down_bridge_stop() {
   local b; b=$(bash "$HERE/fcctl.sh" bridge stop 2>> "$FC_LOGS/ready.log" 8>&- | grep '^{' | tail -1)
   if [[ "$b" == *'"ok":true'* ]]; then emit bridge_stopped true "bridge stopped (sent one zero)"
@@ -1259,6 +1371,9 @@ cmd_down() {
   fi
   if [ $alive = 1 ]; then
     profile_env
+    # g: 0 lowering started (lie-down controller active); 2 no leg controller active; 4 e-stop latch present (no
+    # hand-over: the legs are taken to be off already, fc_lie_down below still deactivates and confirms); anything
+    # else = no gentle lie-down available, the deactivation below drops a standing robot (damped).
     local g=1 gentle=false
     if _estopped; then g=4; GENTLE_WHY="e-stopped ($(_estop_why)): the legs were already switched off"
     elif [ -f "$run/READY" ]; then fc_gentle_down "$run"; g=$?; else GENTLE_WHY="stack never reached READY"; fi
@@ -1352,6 +1467,8 @@ cmd_estop() {
   [ $# -eq 0 ] || die "usage: estop"
   local t0 latch=kept killed bridge=none legs=none stack=none ok=true msg prof run q i s
   t0=$(_now)
+  # Latch first, so a ready / getup that is still running stops at its next _ready_estop_check even before it is
+  # killed below; written again if the killed command had just archived it (its step 0).
   if _estopped; then latch="kept ($(_estop_why))"; else _estop_write_latch && latch=written || { latch=FAILED; ok=false; }; fi
   killed=$(_ready_kill)
   if [ -n "$killed" ]; then
@@ -1373,6 +1490,9 @@ cmd_estop() {
     elif fc_bridge_park; then bridge="parked (older bridge: no USR2 e-stop)"
     else bridge="running (park not confirmed)"; fi
   fi
+  # The legs, by stack state. No fcctl stack: nothing to switch off (a foreign stack is reported, not touched).
+  # Starting: stop it (up to 5 tries, 0.3 s apart, while another fcctl command holds the lock). Bridge confirmed
+  # its R3 action: done. Else rosq estop, up to 3 tries 0.5 s apart, each confirmed from its own fresh list.
   prof=$(active_profile || true); run=$(active_run || true)
   if [ -z "$prof" ] || active_stale || ! _profile_ok "$prof"; then
     if foreign_stack; then legs="not touched: a robot stack fcctl did not start is running"; ok=false; fi
@@ -1472,6 +1592,10 @@ cmd_imu_test() {
   python3 -u "$tool" "$@"
 }
 
+# i2c-recover : the guard in front of imu/i2c_recover.sh (which pulses SCL as GPIO and rebinds the I2C controller,
+# with sudo). Without --check or --force it is refused while a robot stack process runs (the stack is using that
+# bus for the IMU). --check changes nothing and takes no lock, and is not refused on a running stack: it reads the
+# two line levels and, when both are high, does one 4-byte read of the IMU's address on the live bus.
 cmd_i2c_recover() {
   local a check=false force=false
   for a in "$@"; do
@@ -1510,6 +1634,7 @@ cmd_imu_level() {  # imu-level [check|show] [--seconds S] [--dry-run] [--legs-on
   FC_IMU_TOPIC=${PROFILE_IMU_TOPIC:-/imu_sensor_broadcaster/imu} python3 "$HERE/imu/imu_level.py" "$mode" ${args[@]+"${args[@]}"}
 }
 
+# Dispatch. _starter is internal (start spawns it detached). Anything else prints the header (lines 2-67) and exits 2.
 case "${1:-}" in
   status) cmd_status ;;
   battery) cmd_battery ;;

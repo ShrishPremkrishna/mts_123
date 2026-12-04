@@ -7,6 +7,9 @@ case "$2" in up|connectivity-change) ;; *) exit 0 ;; esac
 # by profile name, or by SSID for a profile saved under another name (e.g. net.sh add --replace)
 [ "${CONNECTION_ID:-}" = "Stanford Visitor" ] ||
   [ "$(nmcli -g 802-11-wireless.ssid connection show uuid "${CONNECTION_UUID:-none}" 2>/dev/null)" = "Stanford Visitor" ] || exit 0
+# Called by NetworkManager with $1 = interface, $2 = event, CONNECTION_ID / CONNECTION_UUID in the environment.
+# Every other interface, event or network exits 0 above without doing anything. The accept runs in the background
+# after 3 s (a hook must return quickly) and logs to /var/log/fc-visitor.log; this hook always exits 0.
 SCRIPT=/home/pi/fc-v1/robot/visitor.sh
 [ -x "$SCRIPT" ] || [ -f "$SCRIPT" ] || exit 0
 ( sleep 3; bash "$SCRIPT" accept >> /var/log/fc-visitor.log 2>&1 ) &

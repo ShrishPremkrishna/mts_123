@@ -18,6 +18,13 @@ see level.
       The stored file and the bias the running driver logged as applied.
 
 One JSON line on stdout. Pure helpers are tested in tests/test_imu_level.py.
+
+Run through fcctl.sh: `imu-level` (which refuses without a live stack and, for level, while a leg controller is
+active unless --legs-on) and `ready` / `getup`'s IMU checks (check mode). The only thing this file changes is
+the cal file, in level mode without --dry-run; otherwise it is a subscriber and a log reader. It moves nothing
+and does not restart the stack. It cannot know the robot is level: it only refuses a capture that moved, was
+noisy, tilted over 30 deg or gave a bias over MAX_BIAS, so a still but tilted robot yields a wrong bias.
+Exit: level 0 / 1 refused; check 0 ok / 1 over the limit / 2 no samples; show 0.
 """
 from __future__ import annotations
 
@@ -48,11 +55,12 @@ _CAL_LINE = re.compile(r"FC_IMU_CAL accel_bias_chip=\(([-0-9.eE+]+),([-0-9.eE+]+
 
 
 class Refused(Exception):
-    pass
+    """The capture is not a clean, still, upright one; the message says why. Nothing is written."""
 
 
 # ---------------------------------------------------------------- pure helpers
 def _ry(p_deg):
+    """(cos, sin) of a pitch given in degrees."""
     p = math.radians(p_deg)
     return math.cos(p), math.sin(p)
 
@@ -65,17 +73,21 @@ def chip_from_base(v, mount_pitch_deg=MOUNT_PITCH_DEG):
 
 
 def base_from_chip(v, mount_pitch_deg=MOUNT_PITCH_DEG):
+    """Chip-frame vector -> published (base) frame: the inverse of chip_from_base."""
     c, s = _ry(mount_pitch_deg)
     x, y, z = v
     return (c * x + s * z, y, -s * x + c * z)
 
 
 def tilt_from_vec(v):
+    """Angle between a measured gravity/accel vector and base z, degrees (nan for a zero vector)."""
     n = math.sqrt(sum(a * a for a in v))
     return float("nan") if n <= 0 else math.degrees(math.acos(max(-1.0, min(1.0, v[2] / n))))
 
 
 def quat_tilt_deg(q):
+    """Angle between body z and world z from quaternion (x, y, z, w), degrees: the same formula as
+    imu_health.tilt_deg."""
     x, y, z, w = q
     n = x * x + y * y + z * z + w * w
     if n <= 0:
@@ -97,6 +109,7 @@ def applied_bias_from_log(text):
 
 
 def _robust_sigma(xs):
+    """(1.4826 * median absolute deviation, median) of xs."""
     med = statistics.median(xs)
     return 1.4826 * statistics.median(abs(x - med) for x in xs), med
 
@@ -156,6 +169,8 @@ def analyse(samples, applied_bias=(0.0, 0.0, 0.0), limits=None, g=G):
 
 
 def check(samples, max_deg):
+    """Tilt verdict for check mode: ok true/false from the median quaternion tilt against max_deg (deg); ok None
+    with an error when there were no samples."""
     if not samples:   # ok None: no verdict (a missing stream is the bridge's stale guard's job)
         return {"ok": None, "error": "no IMU samples: is the stack running?", "n": 0}
     tilts = sorted(quat_tilt_deg(s[:4]) for s in samples)
@@ -169,6 +184,8 @@ def check(samples, max_deg):
 
 
 def write_cal(path, rec):
+    """Write the cal record to path (temp file + rename); an existing file is first moved to imu_cal.prev.json in
+    the same directory, replacing the previous backup."""
     d = os.path.dirname(path) or "."
     os.makedirs(d, exist_ok=True)
     if os.path.exists(path):
@@ -181,6 +198,8 @@ def write_cal(path, rec):
 
 
 def active_robot_log(run_dir_file=None):
+    """Text of robot.log in the run dir named by fcctl's run/active file (next to the cal file); "" if there is
+    no active run or the log cannot be read."""
     run_dir_file = run_dir_file or os.path.join(os.path.dirname(DEFAULT_CAL), "active")
     try:
         with open(run_dir_file) as f:
@@ -194,6 +213,8 @@ def active_robot_log(run_dir_file=None):
 
 # ---------------------------------------------------------------- ROS capture (read-only subscriber)
 def capture(seconds, topic):
+    """Subscribe to topic and return the samples of `seconds` s counted from the first one, as
+    (qx,qy,qz,qw, ax,ay,az, wx,wy,wz) tuples. Waits up to seconds + 8 s for that first sample; [] if none came."""
     import rclpy
     from rclpy.qos import qos_profile_sensor_data
     from sensor_msgs.msg import Imu
@@ -223,6 +244,8 @@ def capture(seconds, topic):
 
 
 def main(argv=None):
+    """CLI: level | check | show, one JSON line each; exit codes in the module docstring. level takes the bias the
+    running driver logged as applied into account, so re-levelling on an already corrected stream stays right."""
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("mode", choices=("level", "check", "show"))
     ap.add_argument("--seconds", type=float, default=None)

@@ -1,3 +1,6 @@
+# Usage: plot.py <out.png>, run from a directory holding data/ks4_rep100.npz and data/ks6_rep100.npz (the optional
+# out.npz of replay.py). Draws the tilt error of the stock chip output and of the FC filter against the foot-plane
+# truth for both sessions. Laptop analysis only.
 import numpy as np, matplotlib; matplotlib.use('Agg'); import matplotlib.pyplot as plt, sys
 fig, ax = plt.subplots(2, 1, figsize=(12, 6.5), sharey=True)
 for a, k in zip(ax, ['ks4', 'ks6']):

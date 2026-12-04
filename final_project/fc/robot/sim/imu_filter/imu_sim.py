@@ -7,6 +7,10 @@ foundation/scripts/check_export_locomotion.py. No robot access.
 
 Scenario knobs: command, speed cap, heading hold, ball, gyro noise/bias/x-pulses,
 foot friction scale, kp scale, added base mass.
+
+Usage: imu_sim.py <policy.json> <scenarios.json (a list of scenario dicts)> <out.json> [--replicas N] [--seconds S]
+Needs the compiled `host` binary next to this file or in $FG_SIM_DIR; importing fcimu compiles the filter shim.
+Laptop only (sim/ is not staged). Prints one JSON result per scenario and writes them all to <out.json>.
 """
 from __future__ import annotations
 import argparse, importlib.util, json, os, subprocess, sys
@@ -26,16 +30,20 @@ LOWER = np.array([LIM[n][0] for n in NAMES]); UPPER = np.array([LIM[n][1] for n 
 
 
 def quat_from_rpy(r, p, y):
+    """Roll, pitch, yaw (rad) -> quaternion [w, x, y, z]."""
     cr, cp, cy = np.cos(np.array([r, p, y]) / 2); sr, sp, sy = np.sin(np.array([r, p, y]) / 2)
     return [cr*cp*cy+sr*sp*sy, sr*cp*cy-cr*sp*sy, cr*sp*cy+sr*cp*sy, cr*cp*sy-sr*sp*cy]
 
 
 def rpy(q):
+    """Quaternion (w, x, y, z) -> (roll, pitch) in rad."""
     w, x, y, z = q
     roll = np.arctan2(2*(w*x+y*z), 1-2*(x*x+y*y)); pitch = np.arcsin(np.clip(2*(w*y-z*x), -1, 1))
     return roll, pitch
 
 
+# IMU mount: the sensor frame is the body frame pitched -135 deg about y (as imu_health.py's mount_pitch_deg).
+# qmul is the quaternion product in MuJoCo's wxyz order; the filter returns xyzw, hence xyzw2wxyz.
 QOFF = np.array([np.cos(np.radians(-135)/2), 0, np.sin(np.radians(-135)/2), 0])  # wxyz, sensor = body * QOFF
 QOFF_INV = QOFF * np.array([1, -1, -1, -1])
 c_, s_ = np.cos(np.radians(-135)), np.sin(np.radians(-135)); ROFF = np.array([[c_, 0, s_], [0, 1, 0], [-s_, 0, c_]])
@@ -48,6 +56,8 @@ class ImuChain:
     """Sensor-frame BNO model: true rates/specific force + X faults, then either the stock
     fused output (weak-accel Mahony kp 0.2 fitted to ks4/ks6) or FC_IMU_FILTER (driver header)."""
     def __init__(self, sc, rng, mode):
+        """sc: the scenario dict (fault knobs bias_x, pulse_hz, freeze_every, freeze_accel; fc_kw = FC filter
+        parameters). mode: 'truth' (no IMU error), 'filter' (FC filter output), anything else = the stock chip model."""
         self.sc, self.rng, self.mode = sc, rng, mode
         self.bno = fcimu.Filter(kp=0.2, ki=0.0, quiet_rate=0.0, spike_thresh=1e9, freeze_s=1e9)
         self.fc = fcimu.Filter(**sc.get('fc_kw', {}))
@@ -56,6 +66,10 @@ class ImuChain:
         self.gf = None; self.af = None; self.qbno_f = None
         self.out_q = np.array([1, 0, 0, 0.]); self.out_w = np.zeros(3); self.err = []
     def step(self, t, dt, q_body, w_body, f_world, fault_on):
+        """One IMU sample of dt s from the true state (body quaternion wxyz, body rates rad/s, world specific force
+        m/s^2): add noise and, while fault_on, the X-axis faults; run both filters; set out_q (body, wxyz) and
+        out_w (body, rad/s) to what `mode` would publish. Appends the tilt error (deg) of that output to err and
+        of the FC filter to errf."""
         sc, rng = self.sc, self.rng
         qs = qmul(q_body, QOFF)
         R = np.zeros(9); mujoco.mju_quat2Mat(R, qs); R = R.reshape(3, 3)
@@ -97,6 +111,13 @@ class ImuChain:
 
 
 def run(policy, sc, replicas=3, seed=7, seconds=6.0, warmup=2.0):
+    """Simulate `replicas` robots through one scenario and return its result dict.
+
+    Timeline at 520 Hz: 2 s blend to the policy's stance at kp 7.5 / kd 0.25, then the policy with a zero command
+    until 4.2 s, then sc['cmd'] (or sc['schedule']) for `seconds`. The policy runs in the external `host` process
+    every 10 ticks (52 Hz); targets are clipped to the class joint limits and delayed 16 ms; the IMU chain steps
+    every 5 ticks. A replica counts as fallen, and is dropped, at tilt > 1 rad, base height < 5 cm or a non-finite
+    state. Scoring (tracking error, slip, roll / pitch) starts `warmup` s into the command."""
     meta = json.loads(Path(policy).read_text())
     ball = sc.get('ball', False)
     mass_add = sc.get('mass_add', 0.0)

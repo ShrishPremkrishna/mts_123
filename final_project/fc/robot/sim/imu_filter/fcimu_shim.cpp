@@ -1,5 +1,8 @@
 // C shim so Python (ctypes) runs the exact driver header. Build:
 //   c++ -O2 -std=c++17 -shared -fPIC -I<include> fcimu_shim.cpp -o libfcimu.so
+// Analysis only: fc/robot/sim/imu_filter/fcimu.py builds and loads it on the laptop. It is not part of the
+// robot's driver build. Handles are raw pointers: fcimu_new allocates one filter, fcimu_free must be called once
+// for it, and no argument is checked (array lengths are the caller's business).
 #include "rt/fc_imu_filter.hpp"
 extern "C" {
 struct FcParamsC { double kp, ki, quiet_rate, spike_thresh, freeze_s, kp_frozen; };

@@ -26,6 +26,10 @@
 set -euo pipefail
 set -f                            # no globbing: exclude patterns like /proc/* stay literal
 
+# Not called by any other script: the operator runs it by hand on the source Pi. Order: validate the arguments, find
+# the target by serial and refuse anything that could be the running system, print the plan, and only then (real
+# run, root, device name typed or --yes) erase, copy, reset the clone's identity offline and verify it read-only.
+# On the source it writes only the log files and the mount point under /mnt.
 ROOT=${FC_CLONE_ROOT:-/}          # source root. Tests point it at a temp tree; on a Pi leave it as /.
 R=${ROOT%/}
 PI_HOME=/home/pi
@@ -91,6 +95,8 @@ if [ "$dry" = 0 ]; then
   exec > >(tee -a "$log") 2>&1
   echo "=== clone_live $(date -u +%FT%TZ) serial=$serial hostname=$newhost robot_id=$robot_id"
 fi
+# EXIT trap for every exit after this point: unmount the target if it is still mounted and, on a real run, write the
+# exit code to LOG.done (what a poller reads) and remove LOG.pid.
 mounted=0
 finish() {
   local code=$?
@@ -201,6 +207,8 @@ p1=$(part "$dev" 1) p2=$(part "$dev" 2)
 umount -R "$mnt" 2>/dev/null || true
 for n in $stale; do umount "$n" 2>/dev/null || true; done
 wipefs -a "$dev" >/dev/null
+# A random disk id that differs from the source's gives the clone its own PARTUUIDs; cmdline.txt and fstab on the
+# clone are rewritten to it below.
 newid=$(od -An -N4 -tx4 /dev/urandom | tr -d ' \n')
 while [ "$newid" = "$oldid" ] || [ "$newid" = 00000000 ]; do newid=$(od -An -N4 -tx4 /dev/urandom | tr -d ' \n'); done
 sfdisk -q "$dev" <<EOF
@@ -222,6 +230,7 @@ rsync -aHAXx --numeric-ids --info=progress2 $rsync_excl "$R/" "$mnt/" || { rc=$?
 rsync -rt "$R/boot/firmware/" "$mnt/boot/firmware/"
 echo "copied in $(( $(date +%s) - t0 )) s"
 
+# Identity reset: every write below is under the mounted clone ($M), never the running system.
 M=$mnt
 sed -i "s/PARTUUID=$oldid-/PARTUUID=$newid-/g" "$M/boot/firmware/cmdline.txt" "$M/etc/fstab"
 echo "$newhost" > "$M/etc/hostname"

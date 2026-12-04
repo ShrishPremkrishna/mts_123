@@ -26,6 +26,23 @@
 # Changes go through `sudo -n nmcli` (refused clearly without passwordless sudo). Changing networks drops this ssh
 # session for a few seconds; fcnet runs join/up detached and polls. Env (tests): FC_NM_DIR, FC_CA_DIR, FC_JOIN_WAIT, and
 # visitor.sh's FC_IFACE, FC_CHECK_URL, FC_CURL.
+#
+# What each root step (always `sudo -n`: it fails instead of asking for a sudo password) changes on the Pi:
+#   nmcli radio wifi on              the Wi-Fi radio (radio-on, join, up)
+#   nmcli dev wifi rescan            nothing saved: asks for a fresh scan (up)
+#   nmcli connection modify uuid     a saved profile's autoconnect and autoconnect-priority (prefer, up)
+#   sh -c 'cat > file' (two places)  writes the keyfile fc-<ssid>.nmconnection (root, 0600, holds the password) and,
+#                                    with --ca-cert, the CA certificate fc-<ssid>-ca.pem (root, 0644) (add)
+#   nmcli connection load            makes NetworkManager read that keyfile (add)
+#   nmcli connection delete uuid     removes a saved profile (add --replace, forget)
+#   nmcli connection up uuid         switches wlan0 to that network NOW (join, up): the address changes and every
+#                                    connection over Wi-Fi drops for seconds, the laptop's robot link included
+#   rm -f                            the keyfile and CA file that add wrote (forget)
+#   journalctl -u wpa_supplicant     read only: why an 802.1X join failed (join)
+# It never touches the robot stack, the bridge or fcctl's state, and it does not check whether a robot is being
+# driven: joining another network mid-drive cuts the link (the bridge's packet ttl then ends the motion command).
+# The typed password lives only in shell variables and a pipe into the root shell, and the variables are cleared
+# after the write; on disk it is in the root-only keyfile.
 set -u
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=visitor.sh
@@ -36,6 +53,9 @@ CA_DIR=${FC_CA_DIR:-/etc/NetworkManager/fc-certs}   # not in system-connections:
 JOIN_WAIT=${FC_JOIN_WAIT:-3}
 TOP=100 STEP=10 FLOOR=50      # net.sh owns autoconnect priorities FLOOR..TOP
 
+# js : a JSON string. fail MSG [EXIT] : the one error line {"ok":false,"cmd":..,"msg":..} and exit (default 1).
+# need_sudo : called before the first change of a command, so a Pi without passwordless sudo is refused before
+# anything is half done.
 js() { printf '"%s"' "$(jesc "$1")"; }
 fail() { printf '{"ok":false,"cmd":%s,"msg":%s}\n' "$(js "$CMD")" "$(js "$1")"; exit "${2:-1}"; }
 need_sudo() { sudo -n true 2> /dev/null || fail "needs passwordless sudo for NetworkManager changes (sudo -n refused)"; }
@@ -104,6 +124,10 @@ set_prio() {  # uuid priority
     fail "could not set priority $2 on profile $1"
 }
 
+# prefer: two passes over the saved profiles. First each listed SSID gets its priority (100, 90, ...; every profile
+# matching by SSID or by name). Then every profile NOT listed that sits in FLOOR..TOP drops to 0, so an earlier
+# prefer does not outrank this one. A listed SSID with no saved profile is reported in "missing" (exit 1), the rest
+# still applies. A failed nmcli modify ends the command at once (the changes made so far stay).
 cmd_prefer() {  # ssid... ; sets PREFER_MISSING
   [ $# -ge 1 ] || fail "usage: net.sh prefer <ssid>..." 2
   [ $# -le $(((TOP - FLOOR) / STEP + 1)) ] || fail "at most $(((TOP - FLOOR) / STEP + 1)) networks" 2
@@ -168,6 +192,10 @@ read_pem() {  # file|- ; sets PEM: certificate text only
   [ -z "$(printf '%s' "$PEM" | LC_ALL=C tr -d '\n\r -~')" ] || fail "--ca-cert has non-text bytes" 2
 }
 
+# add: validate everything (arguments, sudo, password length, certificate) before anything is written; then find an
+# existing profile of that name (ours = keep its uuid and priority; someone else's = refuse, or delete it with
+# --replace); write the CA file and the keyfile atomically as root; ask NetworkManager to load it. It does not
+# connect: join / up does that.
 cmd_add() {
   [ $# -ge 1 ] || fail "usage: net.sh add <ssid> [--priority N] [--open] [--replace] [--eap <user> ...] (password on stdin)" 2
   local s=$1 prio="" open=0 replace=0 psk="" eap="" anon="" domain="" ca="" nocert=0 method=peap phase2=mschapv2 eapopt=0
@@ -291,6 +319,10 @@ eap_why() {  # why the last 802.1X attempt failed, from wpa_supplicant's log (it
   fi
 }
 
+# join: radio on, then (unless already on that SSID) bring up its saved profile with the highest priority. One try,
+# nmcli waits at most 30 s; a failure reports the status and exits 1 (no retry, no fallback network chosen here).
+# Then the online check: behind Stanford Visitor's sign-in page it presses ACCEPT (visitor.sh); behind any other
+# portal it only says so. A portal does not fail the join.
 cmd_join() {  # ssid [msg-prefix]
   local s=$1 pre=${2:-} uuid prio ac name ssid file best="" bestp=-1 msg
   valid_ssid "$s"
@@ -322,6 +354,8 @@ EOF
   status_json true "$pre$msg"
 }
 
+# up: prefer (always applied), one rescan (best effort, 3 s), then join the first listed SSID that is in range.
+# None in range: exit 1 with the status, the priorities stay set.
 cmd_up() {
   [ $# -ge 1 ] || fail "usage: net.sh up <ssid>..." 2
   PREFER_MISSING=""

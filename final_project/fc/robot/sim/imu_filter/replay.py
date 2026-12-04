@@ -2,7 +2,10 @@
 Replay recorded faulty-gyro sessions through the driver filter (exact C++ header via ctypes).
 Truth = foot-plane gravity from joint FK (offset-calibrated to the BNO in a clean still window).
 Accel is synthetic (the stock driver never enabled it): truth gravity + noise (+ gait-like
-oscillation while joints move)."""
+oscillation while joints move).
+Prints one JSON line of error statistics (deg) for the chip's fused output (bno_*) and the filter (filt_*), split
+into still, moving and settled (still and more than 3 s from any motion) samples; with [out.npz] also saves the
+time series plot.py draws. Laptop analysis only: sim/ is not staged."""
 import sys, json, numpy as np
 sys.path.insert(0, sys.argv[1]); import fcimu
 name, npz, fk = sys.argv[2], sys.argv[3], sys.argv[4]

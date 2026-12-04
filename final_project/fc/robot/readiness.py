@@ -16,6 +16,11 @@ Light: off -> grey, starting/homed/standing/unknown -> amber, ready -> green, fa
 What it cannot see: the stock neural controller's own fall/e-stop flag. After a fall or R3 inside an
 active controller the robot is limp while list_controllers still says "active" (R3 also deactivates,
 so after R3 the phase drops to homed; a fall alone does not).
+Nor the E-STOP latch: phase() gets no latch input, so a latched robot whose leg controller is active and whose
+bridge runs still reads ready / green here. fcctl.sh status reports the latch next to the phase ("estopped",
+and "E-STOPPED" at the front of phase_detail).
+
+Read-only: it judges facts handed to it and touches neither ROS nor files.
 """
 import json
 import sys
@@ -25,7 +30,9 @@ LIGHT = {"off": "grey", "starting": "amber", "homed": "amber", "standing": "ambe
 
 
 def legs(controllers, walker, leg_controllers):
-    """controllers: {name: state} from list_controllers, or None if the manager did not answer."""
+    """controllers: {name: state} from list_controllers, or None if the manager did not answer.
+    Returns reachable, the walker's state, walker_active and active_legs (the leg_controllers that are "active").
+    "Active" is the manager's word only: see the module docstring for what it cannot see."""
     if controllers is None:
         return {"reachable": False, "walker": None, "walker_active": False, "active_legs": []}
     active = [c for c in leg_controllers if controllers.get(c) == "active"]
@@ -35,7 +42,9 @@ def legs(controllers, walker, leg_controllers):
 
 def phase(st):
     """st keys (missing = falsy): profile, profile_alive, starting, ready, start_failed, stale,
-    foreign_stack, ros2_control_node, ros (rosq probe dict or None), bridge_alive, walker, leg_controllers."""
+    foreign_stack, ros2_control_node, ros (rosq probe dict or None), bridge_alive, walker, leg_controllers.
+    Returns {"phase", "light", "detail"}. The checks run in the order below; the first that applies wins. A mux
+    that was not probed ("ok" missing) is not a fault; only "ok": false is."""
     def out(p, detail=""):
         return {"phase": p, "light": LIGHT[p], "detail": detail}
 
@@ -68,6 +77,8 @@ def phase(st):
 
 
 def main(argv):
+    """CLI for fcctl.sh (_legs): legs() on one rosq JSON line, plus mux_ok and switch_ok (rosq's "ok") copied
+    from it. Text that is not JSON reads as reachable false. Exit 0, or 2 for usage."""
     # readiness.py legs '<rosq json>' WALKER 'LEG1 LEG2 ...'  -> one JSON line
     if len(argv) == 4 and argv[0] == "legs":
         try:

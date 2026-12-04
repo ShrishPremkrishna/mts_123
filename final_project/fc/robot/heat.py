@@ -23,6 +23,7 @@ INTERPRETERS = ("python", "python3", "bash", "sh", "node", "ruby", "perl")
 
 
 def _read(path):
+    """Stripped text of a file, or None if it cannot be read."""
     try:
         with open(path) as f:
             return f.read().strip()
@@ -31,6 +32,7 @@ def _read(path):
 
 
 def _int(text):
+    """int(text), or None for None / non-numeric text."""
     try:
         return int(text)
     except (TypeError, ValueError):
@@ -38,6 +40,7 @@ def _int(text):
 
 
 def cpu_info(sys_root="/sys"):
+    """cpu0's governor and current / min / max frequency (MHz), plus the core count. Missing files give None."""
     d = os.path.join(sys_root, CPU0)
     khz = {k: _int(_read(os.path.join(d, "scaling_%s_freq" % k))) for k in ("cur", "min", "max")}
     return {"governor": _read(os.path.join(d, "scaling_governor")),
@@ -46,6 +49,8 @@ def cpu_info(sys_root="/sys"):
 
 
 def fan_info(sys_root="/sys"):
+    """Fan cooling device: type, current and max state, rpm from the first hwmon entry that has one. None when
+    there is no cooling_device0."""
     d = os.path.join(sys_root, FAN_DEV)
     if _read(os.path.join(d, "type")) is None:
         return None
@@ -118,6 +123,8 @@ def top(before, after, dt, n=5, clk=100):
 
 
 def sample(n=5, interval=0.5, proc="/proc", sys_root="/sys"):
+    """One full reading: CPU, fan and the n busiest processes over `interval` s (this process excluded). Blocks
+    for `interval`."""
     clk = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
     t0, a = time.monotonic(), snapshot(proc)
     time.sleep(interval)
@@ -129,6 +136,7 @@ def sample(n=5, interval=0.5, proc="/proc", sys_root="/sys"):
 
 
 def main(argv=None):
+    """CLI: print one compact JSON line; always exit 0."""
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--top", type=int, default=5)
     ap.add_argument("--interval", type=float, default=0.5)

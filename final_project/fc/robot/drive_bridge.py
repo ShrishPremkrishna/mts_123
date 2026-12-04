@@ -88,6 +88,27 @@ import time
 import traceback
 from dataclasses import dataclass
 
+# Orientation for a cold reader (the module docstring above is also the --help text, so it is left as it is).
+# Who runs it: `fcctl.sh bridge start` on the Pi (detached, log ~/fc-v1/logs/bridge.log; `ready` calls that as its
+#   last step). `fcctl.sh bridge stop` / `stop` / `down` end it with SIGINT (SIGTERM if it has not exited 5 s
+#   later). A second bridge on the same port fails to bind and exits.
+# What it does to the robot, all through ROS: publishes Twist on --topic (a cmd_vel_mux input, never /cmd_vel,
+#   except zeros for EMERGENCY_S when the mux is lost); publishes /emergency_stop and asks the controller manager to
+#   switch leg controllers (R3 action = deactivate; IMU lie-down = walker -> lie-down; kick = walker <-> kick). It
+#   writes two files: the replay state and the e-stop latch. It sends no joint command itself.
+# What it never does: clear the e-stop latch (no code path here does; a restart re-reads the latch file, and only
+#   `fcctl.sh ready --confirm` removes that file), answer a packet it did not admit, or publish a non-zero command
+#   older than its ttl.
+# Layout: pure logic first (BridgeCore, the guards, ImuLie, KickPlay, R3Tracker: no ROS, the caller passes `now` from
+#   time.monotonic()), then main() with every ROS call. Threads and loop order: main()'s docstring.
+#
+# The stops, weakest to strongest, and where each lives:
+#   ttl dead-man  BridgeCore.tick: no fresh packet -> one zero, then silence (the mux's own timeout then applies)
+#   hold          ImuGuard / MuxGuard / a running kick -> zero instead of the command, released by itself
+#   park          SIGUSR1 -> zero only until the process ends (fcctl down/stop owns the legs)
+#   e-stop latch  BridgeCore.trip -> zero only until re-arm. A trip while running also starts the R3 action (legs
+#                 off; the IMU lie-down lowers the robot first). Paths that set it: next to BridgeCore.estopped.
+#
 # Hard ceilings (softer caps live in the laptop params). vx follows the stack's walker speed cap
 # (fcctl passes --max-vx from the per-start overlay, SPEC v1.1 --speed-cap) but never above MAX_VX_CAP.
 MAX_VX = 0.5
@@ -122,7 +143,7 @@ IMU_LIE_WAIT_S = 3.5      # lie-down blend (stack.json init_s 2.5) + hold 1.0, t
 # Leg kick (KickPlay). Phases end in one of KICK_TERMINAL; ok is true only for "done".
 KICK_SIDES = ("left", "right")
 KICK_TERMINAL = ("done", "aborted", "failed", "refused")
-KICK_BLEND_S = 1.5        # kick controller init 0.5 + fade 1.0 (stack_overlay KICK_INIT_S + KICK_FADE_S)
+KICK_BLEND_S = 1.5        # default only: fcctl passes --kick-blend-s = the kick slot's init_s + fade_s (stack.json kick)
 WALKER_BLEND_S = 4.2      # stock walker init 2 + fade 2, plus margin: zero motion until the walker is back
 KICK_STILL_S = 0.3        # commanded zero at least this long before a kick starts
 KICK_STATES_AGE_S = 1.0   # the cached controller list must be this fresh for a kick to start
@@ -146,7 +167,7 @@ _MAC_RE = re.compile(r"^[0-9a-f]{64}$")
 # --------------------------------------------------------------------------- auth
 
 class KeyFileError(RuntimeError):
-    pass
+    """The link key file cannot be used (missing, loose mode, not hex, too short). main() refuses to start."""
 
 
 def load_key(path: str) -> bytes:
@@ -174,6 +195,7 @@ def canonical(msg: dict) -> bytes:
 
 
 def mac_of(key: bytes, msg: dict) -> str:
+    """Hex HMAC-SHA256 of canonical(msg). Raises ValueError if msg holds NaN/inf."""
     return hmac.new(key, canonical(msg), hashlib.sha256).hexdigest()
 
 
@@ -183,6 +205,7 @@ def sign(key: bytes, msg: dict) -> bytes:
 
 
 def verify(key: bytes, msg: dict) -> bool:
+    """True if msg["mac"] is 64 lowercase hex digits and equals the MAC of the other fields (constant-time compare)."""
     mac = msg.get("mac")
     if not isinstance(mac, str) or not _MAC_RE.match(mac):
         return False
@@ -194,6 +217,9 @@ def verify(key: bytes, msg: dict) -> bool:
 
 @dataclass(frozen=True)
 class Cmd:
+    """One authenticated packet after parse_packet. vx, vy (m/s) and wz (rad/s) are already clamped to the ceilings
+    (clamped = a value was cut); ttl (s) is already capped at max_ttl; t is the laptop's clock, used only for the
+    replay check. estop true = zero motion."""
     robot: str
     sid: str
     seq: int
@@ -208,6 +234,9 @@ class Cmd:
 
 
 class PacketError(ValueError):
+    """A datagram parse_packet refuses. reason is a short code (too_large, not_json, bad_mac, bad_<field>, ...);
+    seq is set only when the MAC was valid and seq itself was usable."""
+
     def __init__(self, reason: str, seq: int | None = None):
         super().__init__(reason)
         self.reason = reason
@@ -297,6 +326,16 @@ class BridgeCore:
         if not 0.0 < max_vx <= MAX_VX_CAP:
             raise ValueError("max_vx must be in (0, %.2f]" % MAX_VX_CAP)
         self.max_vx = max_vx
+        # E-STOP latch. Set only by trip(); nothing in this process clears it (re-arm = `fcctl.sh ready --confirm`
+        # stops this bridge, removes the latch file and starts a new one). Who calls trip(), with the reason:
+        #   on_packet            "link"          an admitted packet with "estop": true
+        #   main, at start       latch file's    the latch file exists (unreadable counts): latched, no R3 action sent
+        #   main, IMU callback   "fallen"        FallenGuard: tilt above the limit for the hold time
+        #   main, SIGUSR2        "operator_ssh"  `fcctl.sh estop`
+        #   main, lie_start      "imu_<cause>"   ImuLie fired (lowered first, legs off after)
+        #   main, kick_do        "kick_unknown" / "kick_return"   a kick whose controller state cannot be restored
+        # While latched tick() returns only zero and make_ack() says "estopped". A second trip is a no-op (the
+        # first reason stays); whether the R3 action runs again is main()'s business, see there.
         self.estopped = False                # latched: only zero is published until a re-arm (restart)
         self.estop_reason: str | None = None
         self.parked = False                  # SIGUSR1 (fcctl down/stop): zero only, e-stop still admitted
@@ -305,7 +344,7 @@ class BridgeCore:
         self.cmd: Cmd | None = None
         self.cmd_time = -math.inf
         self.motion_end = -math.inf          # when the newest commanded motion ended (or will end at its ttl)
-        self.kick_req: tuple | None = None   # newest admitted kick request (id, side, abort); take_kick() clears
+        self.kick_req: tuple | None = None   # newest admitted kick request (id, side, abort, fire); take_kick() clears
         self.publishing = False
         self.sid: str | None = None          # current sender session
         self.last_seq = -1                   # newest accepted seq in that session
@@ -316,13 +355,17 @@ class BridgeCore:
         self.last_error: str | None = None
 
     def _reject(self, stat_key: str, reason: str, seq: int | None):
+        """Count a refused packet and remember why (stats, snapshot "err"). The command in force is not touched."""
         self.stats[stat_key] += 1
         self.last_error = reason
         return False, seq, reason
 
     def on_packet(self, data: bytes, now: float, src_ip: str | None = None) -> tuple[bool, int | None, str | None]:
-        """Admit one datagram. Returns (accepted, seq, error_reason). Ack only when accepted."""
+        """Admit one datagram. Returns (accepted, seq, error_reason). Ack only when accepted.
+        now: the Pi's monotonic clock; it starts the packet's ttl (the dead-man in tick())."""
         self.stats["rx"] += 1
+        # Order: source address, MAC and fields (parse_packet), robot id, then replay. Nothing below the MAC check
+        # runs for a packet that is not signed with the shared key.
         if self.allow_from is not None and src_ip not in self.allow_from:
             return self._reject("denied", "denied_source", None)
         try:
@@ -332,6 +375,8 @@ class BridgeCore:
                                 None if error.reason == "bad_mac" else error.seq)
         if cmd.robot != self.robot_id:
             return self._reject("robot", "wrong_robot", cmd.seq)
+        # Replay: an old laptop time, a seq that does not increase within the current session, or a retired
+        # session id. A recorded packet (an old E-STOP included) is refused by the same rules.
         if cmd.t < self.newest_t - self.replay_window_s:
             return self._reject("replay", "stale_t", cmd.seq)
         if cmd.sid == self.sid:
@@ -344,6 +389,7 @@ class BridgeCore:
                 self.retired = (self.retired + [self.sid])[-MAX_RETIRED_SIDS:]
             self.sid = cmd.sid
             self.stats["sessions"] += 1
+        # Admitted: this packet replaces the command in force and restarts the ttl dead-man (cmd_time).
         self.cmd, self.cmd_time, self.last_seq = cmd, now, cmd.seq
         if (cmd.vx, cmd.vy, cmd.wz) != (0.0, 0.0, 0.0):
             self.motion_end = now + cmd.ttl
@@ -371,6 +417,8 @@ class BridgeCore:
         return now - self.motion_end
 
     def take_kick(self) -> tuple | None:
+        """The newest admitted kick request since the last call (then forgotten), or None. Only the newest is
+        kept: main() polls this at 20 Hz while packets arrive at 30 Hz."""
         req, self.kick_req = self.kick_req, None
         return req
 
@@ -383,6 +431,7 @@ class BridgeCore:
 
     # -- replay state persistence (bridge restart must not reopen old sessions)
     def replay_state(self) -> dict:
+        """What a restarted bridge needs to refuse old packets (JSON-able; saved by StateSaver / save_replay_state)."""
         return {"newest_t": self.newest_t if math.isfinite(self.newest_t) else None,
                 "sid": self.sid, "last_seq": self.last_seq, "retired": list(self.retired)}
 
@@ -422,6 +471,10 @@ class BridgeCore:
         hold: publish zero instead of the fresh command (keeps the mux input alive, refuses motion).
         A latched e-stop or a park always holds."""
         hold = hold or self.estopped or self.parked
+        # Dead-man: the newest admitted packet counts only while younger than its own ttl (<= max_ttl), measured
+        # from its arrival on this clock. After that: one zero, then None until the next admitted packet. A hold
+        # follows the same timing (zeros only while packets keep arriving), so it never keeps the mux input alive
+        # by itself.
         if self.cmd is not None and now - self.cmd_time < self.cmd.ttl:
             self.publishing = True
             if hold:
@@ -451,6 +504,7 @@ class BridgeCore:
         return self.cmd.vx == 0.0 and self.cmd.vy == 0.0 and self.cmd.wz == 0.0
 
     def snapshot(self, now: float) -> dict:
+        """Counters and state for the acks ("bridge") and the log. age_ms: age of the newest admitted packet."""
         age = None if self.cmd is None else round((now - self.cmd_time) * 1000.0, 1)
         return {**self.stats, "active": self.publishing, "last_seq": None if self.cmd is None else self.cmd.seq,
                 "age_ms": age, "err": self.last_error, "robot_id": self.robot_id, "max_vx": self.max_vx,
@@ -527,11 +581,13 @@ class StateSaver:
         self._thread.start()
 
     def submit(self, state: dict) -> None:
+        """Leave `state` for the saver thread (replaces one not yet written). Returns at once."""
         with self._cv:
             self._pending = state
             self._cv.notify()
 
     def close(self) -> None:
+        """Stop the saver thread and wait for it (a write in progress finishes; a pending state is dropped)."""
         with self._cv:
             self._closed = True
             self._cv.notify()
@@ -563,6 +619,8 @@ class ImuGuard:
         self._good_since: float | None = None
 
     def update(self, now: float, summary: dict | None) -> bool:
+        """Feed one ImuHealth summary (main() does it at 20 Hz). Returns the hold. A bad or stalled reading sets it
+        at once and restarts the clear timer; a level "bad" with any other cause neither sets nor releases it."""
         level = summary.get("level") if isinstance(summary, dict) else None
         if level == "bad" and summary.get("bad_cause") in IMU_LIE_CAUSES:
             self.hold, self.cause, self._good_since = True, summary["bad_cause"], None
@@ -594,15 +652,22 @@ class MuxGuard:
         self._emergency_until = -math.inf
 
     def on_graph(self, cmd_vel_pubs: int, topic_subs: int) -> None:
+        """Graph counts from main() (5 Hz). These are endpoint counts, not node names: exactly one /cmd_vel publisher and
+        at least one subscriber on our topic are taken to be the mux (fcctl's rosq probe checks the names at start and in
+        `status`). `seen` latches on the first such view; before it the hold is "mux_unseen"."""
         self.pubs, self.subs = cmd_vel_pubs, topic_subs
         if cmd_vel_pubs == 1 and topic_subs >= 1:
             self.seen = True
 
     def on_cmd_vel(self, now: float) -> None:
+        """A message arrived on /cmd_vel (main() leaves out the ones seen while its own emergency publisher exists)."""
         self.last_cmd_vel = now
 
     def check(self, now: float, publishing_since: float | None) -> str | None:
-        """Returns None when ok, else the reason. Starts an emergency window on entering a mux-lost state."""
+        """Returns None when ok, else the reason. Starts an emergency window on entering a mux-lost state.
+        publishing_since: when the bridge's current run of publishing began (None = silent). The stall test needs
+        both that run and the /cmd_vel silence to be at least stall_s long, so a silent bridge never reads stalled.
+        The window is started once per loss: it is not renewed while the reason stays in EMERGENCY."""
         if not self.seen:
             why = "mux_unseen"
         elif self.pubs == 0:
@@ -637,6 +702,8 @@ class ImuLie:
     def __init__(self, sustain_s: float = IMU_LIE_SUSTAIN_S, switch_s: float = IMU_LIE_SWITCH_S,
                  wait_s: float = IMU_LIE_WAIT_S):
         self.sustain_s, self.switch_s, self.wait_s = sustain_s, switch_s, wait_s
+        # idle -> fired -> switching -> lowering -> r3, or fired/switching -> r3 directly. "fired" lasts only until
+        # the caller's begin_switch() or r3() in the same pass. No transition leads back to idle.
         self.phase = "idle"
         self.reason: str | None = None
         self.why: str | None = None          # why it went to r3 (or how the lowering ended)
@@ -644,13 +711,16 @@ class ImuLie:
         self._t: float | None = None         # start of the current phase
 
     def _bad(self, summary) -> str | None:
+        """The bad_cause if this summary is a lie-down case (level bad, cause in IMU_LIE_CAUSES), else None."""
         if isinstance(summary, dict) and summary.get("level") == "bad" \
                 and summary.get("bad_cause") in IMU_LIE_CAUSES:
             return summary["bad_cause"]
         return None
 
     def step(self, now: float, summary, walker_active: bool, blocked: bool = False) -> str | None:
-        """blocked: already latched or parked (fcctl down owns the legs): never fire."""
+        """blocked: already latched or parked (fcctl down owns the legs): never fire.
+        The bad time is counted from the first bad summary and restarts on any summary that is not bad, whether
+        or not a walker is active: with no walker active (or blocked) it keeps counting and fires as soon as one is."""
         if self.phase == "idle":
             cause = self._bad(summary)
             if cause is None:
@@ -669,10 +739,13 @@ class ImuLie:
         return None
 
     def begin_switch(self, now: float) -> None:
+        """The caller sent the STRICT walker -> lie-down switch: start the switch_s answer timer."""
         if self.phase == "fired":
             self.phase, self._t = "switching", now
 
     def switch_answer(self, now: float, ok: bool) -> str | None:
+        """The switch was answered. ok: start the wait_s lowering timer. Not ok: "r3". An answer that arrives
+        after the phase moved on (timed out to r3 already) changes nothing."""
         if self.phase != "switching":
             return None
         if not ok:
@@ -681,6 +754,8 @@ class ImuLie:
         return None
 
     def r3(self, now: float, why: str) -> str | None:
+        """End a lie-down in progress with legs off now. Returns "r3" once (the caller then fires the R3 action);
+        None when idle or already there."""
         if self.phase in ("idle", "r3"):
             return None
         self.phase, self.why, self._t = "r3", why, now
@@ -754,7 +829,7 @@ class KickPlay:
                   playing at once; no request for the id in KICK_ARM_TTL_S (laptop lost) -> returning (aborted).
       playing     ("publish", "kick_<side>") once, once more if clip_status does not show it within
                   KICK_CLIP_RETRY_S; over KICK_CLIP_TAIL_S after clip_status is back at stand_idle (ends done);
-                  cap KICK_CLIP_CAP_S from the first publish (ends failed).
+                  cap KICK_CLIP_CAP_S from the last publish (ends failed).
       returning   ("list",), then ("switch_out", token, [walker], [kick]) STRICT from that fresh list; ok -> hold
                   zero walker_blend_s -> the end phase. Refused/unanswered: one retry, then ("r3", why).
       abort(id)   laptop abort: returning now (ends aborted).
@@ -772,21 +847,24 @@ class KickPlay:
         self.why: str | None = None
         self._seen: list[str] = []
         self._t0 = self._t = self._ts = 0.0  # accepted, phase start, sub-step start
+        # Sub-step inside switching / returning: "answer" = a switch request is out, "list" = waiting for a fresh
+        # controller list, "hold" (returning only) = the walker is back, waiting out its blend. None elsewhere.
         self._sub: str | None = None         # answer | list | hold
-        self._token = 0
-        self._list_after = math.inf
+        self._token = 0                      # +1 per switch request; an answer with an older token is ignored
+        self._list_after = math.inf          # only lists asked at or after this time decide a "list" sub-step
         self._end: str | None = None         # end phase once returning finishes
-        self._tries = 0
-        self._clip: tuple[str, float] | None = None
-        self._pub_t: float | None = None
-        self._pubs = 0
-        self._kick_seen = False
-        self._over_t: float | None = None
+        self._tries = 0                      # failed switch-back tries (KICK_RETURN_TRIES, then the R3 action)
+        self._clip: tuple[str, float] | None = None   # newest clip_status (clip name, when)
+        self._pub_t: float | None = None     # last clip publish
+        self._pubs = 0                       # clip publishes for this kick (at most 2)
+        self._kick_seen = False              # clip_status showed kick_<side> while playing
+        self._over_t: float | None = None    # when clip_status went back to stand_idle after the kick clip
         self.fire = True                     # False: stop in "armed" after the blend until touch(fire=True)
         self._last_req = 0.0                 # last request seen for the running id (armed dead-man)
 
     @property
     def running(self) -> bool:
+        """A kick is between its request and a terminal phase. main() holds zero ("kick") for all of it."""
         return self.phase is not None and self.phase not in KICK_TERMINAL
 
     @property
@@ -803,6 +881,8 @@ class KickPlay:
         return None
 
     def status(self, now: float) -> dict | None:
+        """The ack's "kick" field for the newest id (None before the first). ok: None while running, then true only
+        for "done". ms: time since the id was accepted (it keeps growing after the kick ended)."""
         if self.phase is None:
             return None
         return {"id": self.id, "side": self.side, "phase": self.phase,
@@ -811,6 +891,8 @@ class KickPlay:
 
     # ---- inputs
     def request(self, now: float, kid: str, side: str, refusal: str | None, fire: bool = True) -> list:
+        """A kick request from the laptop. refusal: kick_refusal()'s verdict for this moment. An id seen before, or
+        any id while another kick runs, is ignored (and that new id is not remembered, so it can start later)."""
         if kid in self._seen or self.running:   # same id: nothing (see touch); a new id waits until this kick ends
             return []
         self._seen = (self._seen + [kid])[-KICK_RECENT_IDS:]
@@ -835,6 +917,8 @@ class KickPlay:
         return []
 
     def abort(self, now: float, kid: str, why: str = "laptop abort") -> list:
+        """The laptop's abort for the running id: switch back to the walker now and end "aborted". During the
+        switch in it only marks the kick; the switch outcome then decides (see _switched_in)."""
         if kid != self.id or not self.running:
             return []
         if self.phase == "switching":        # wait for the switch outcome, then return
@@ -845,10 +929,14 @@ class KickPlay:
         return self._return(now, "aborted", why)
 
     def stop(self, now: float, why: str) -> None:
+        """End a running kick "aborted" where it is, with no switch back: something else owns the legs now
+        (e-stop, park, IMU lie-down). Returns no action on purpose."""
         if self.running:
             self._final("aborted", why)
 
     def on_clip(self, now: float, name: str) -> None:
+        """A clip_status message from the kick controller (name = the clip it is playing). While playing: seeing
+        kick_<side> marks the clip started; stand_idle after that marks it over (step() then waits the tail)."""
         self._clip = (name, now)
         if self.phase == "playing":
             if name == "kick_%s" % self.side:
@@ -857,6 +945,8 @@ class KickPlay:
                 self._over_t = now
 
     def switch_answer(self, now: float, token: int, ok: bool) -> list:
+        """The controller manager answered a kick switch (ok false also covers no result). Ignored unless it is
+        the newest request and still awaited."""
         if token != self._token or self._sub != "answer":
             return []
         if self.phase == "switching":
@@ -901,6 +991,7 @@ class KickPlay:
         return []
 
     def step(self, now: float, clip_subs: int = 0) -> list:
+        """The timers of the current phase (main() calls it at 20 Hz). clip_subs: subscribers on the clip topic."""
         if not self.running:
             return []
         if self.phase == "switching":
@@ -945,6 +1036,7 @@ class KickPlay:
 
     # ---- internals
     def _play(self, now: float) -> list:
+        """Enter playing and publish the clip name (first publish)."""
         self._enter("playing", now, None)
         self._pub_t, self._pubs, self._kick_seen, self._over_t = now, 1, False, None
         return [("publish", "kick_%s" % self.side)]
@@ -953,24 +1045,30 @@ class KickPlay:
         self.phase, self._t, self._ts, self._sub = phase, now, now, sub
 
     def _final(self, phase: str, why: str | None) -> None:
+        """End the kick in a terminal phase. It issues no switch itself; a caller that wants legs off returns "r3"."""
         self.phase, self.why, self._sub = phase, why, None
 
     def _ask_list(self, now: float) -> list:
+        """Wait for a controller list asked from now on (an older answer could predate the switch)."""
         self._sub, self._ts, self._list_after = "list", now, now
         return [("list",)]
 
     def _switched_in(self, now: float) -> list:
+        """The kick controller is active. Normally blend; an abort that came during the switch returns at once."""
         if self._end == "aborted":
             return self._return(now, "aborted", self.why)
         self._enter("blending", now, None)
         return []
 
     def _return(self, now: float, end: str, why: str | None) -> list:
+        """Start the switch back to the walker; `end` is the terminal phase once the walker has blended back in."""
         self._end, self.why, self._tries = end, why, 0
         self._enter("returning", now, None)
         return self._ask_list(now)
 
     def _return_retry(self, now: float, why: str) -> list:
+        """A switch-back try failed (no list, refused, unanswered). Under the limit: again from a fresh list. At the
+        limit the leg controller state is not trusted any more: ends "failed" and asks for the R3 action (legs off)."""
         self._tries += 1
         if self._tries >= KICK_RETURN_TRIES:
             self._final("failed", "%s (%d tries): R3" % (why, self._tries))
@@ -1024,6 +1122,8 @@ class YawRate:
         return 2 * (x * z - qw * y) * w[0] + 2 * (y * z + qw * x) * w[1] + (1 - 2 * (x * x + y * y)) * w[2]
 
     def update(self, now: float, stamp: float | None, quat_xyzw, w) -> None:
+        """One IMU sample. stamp: the message's header time in s (None if unset); w: body rates, rad/s.
+        A sample with a non-finite value is dropped whole."""
         if not all(math.isfinite(v) for v in (*quat_xyzw, *w)):
             return
         w_up = self.world_rate(quat_xyzw, w)
@@ -1058,6 +1158,9 @@ class FallenGuard:
         self.tilt: float | None = None
 
     def update(self, now: float, tilt_deg) -> bool:
+        """One tilt sample per IMU message. True while the run above the limit is at least hold_s old (the caller
+        trips the latch on the first True). It is fed only by arriving messages: a silent IMU never reads fallen
+        (that case is ImuHealth "stale", handled by ImuGuard / ImuLie)."""
         self.tilt = tilt_deg if _number(tilt_deg) else None
         if self.limit_deg <= 0 or self.tilt is None or self.tilt <= self.limit_deg:
             self._since = None
@@ -1085,24 +1188,30 @@ class R3Tracker:
 
     def __init__(self, legs: list[str], retry_s: float = R3_RETRY_S, max_tries: int = R3_MAX_TRIES):
         self.legs, self.retry_s, self.max_tries = list(legs), retry_s, max_tries
+        # not active -> active (fire) -> confirmed (a controller list with no leg active, after at least one send).
+        # One-way: once active it never resets, so one bridge process runs the R3 action at most once. After
+        # max_tries unconfirmed sends it stops sending; a later list with no leg active still confirms it.
         self.active = False          # an R3 action is in progress or done
-        self.confirmed = False
+        self.confirmed = False       # sticky: set once, not re-checked (a controller activated later does not clear it)
         self.tries = 0
         self.last_send = -math.inf
-        self.times: dict[str, float] = {}
+        self.times: dict[str, float] = {}   # when each step happened (monotonic), for the latch file's latency_ms
 
     def fire(self, now: float) -> bool:
+        """Start the R3 action. True only the first time."""
         if self.active:
             return False
         self.active, self.times["trip"] = True, now
         return True
 
     def sent(self, now: float) -> None:
+        """The caller sent one deactivation request (it does so only with the switch service discovered)."""
         self.tries += 1
         self.last_send = now
         self.times.setdefault("switch_sent", now)
 
     def on_response(self, now: float, ok: bool) -> None:
+        """The switch service answered. Recorded for the latch file only: confirmation comes from on_states()."""
         self.times.setdefault("switch_answered", now)
         self.times["switch_ok"] = bool(ok)
 
@@ -1117,11 +1226,13 @@ class R3Tracker:
         return True
 
     def due(self, now: float) -> bool:
+        """A (re)send is due: at once after fire(), then retry_s after each unconfirmed send, up to max_tries."""
         if not self.active or self.confirmed or self.tries >= self.max_tries:
             return False
         return self.tries == 0 or now - self.last_send >= self.retry_s
 
     def latency_ms(self) -> dict:
+        """Milliseconds from the trip to each recorded step (emergency_stop, switch_sent, switch_answered, confirmed)."""
         t0 = self.times.get("trip")
         # a copy: r3_fire adds keys from the UDP thread while the main loop reads this for the latch file
         return {k: round((v - t0) * 1000.0, 1) for k, v in list(self.times.items())
@@ -1177,6 +1288,8 @@ def load_imu_health():
 
 
 def safe_summary(health) -> dict | None:
+    """ImuHealth.summary() made safe for an ack: None without ImuHealth; level "unknown" if it raises or holds a
+    value JSON cannot carry (NaN). "unknown" neither sets nor releases an IMU hold (ImuGuard)."""
     if health is None:
         return None
     try:
@@ -1191,6 +1304,32 @@ def safe_summary(health) -> dict | None:
 
 
 def main(argv=None) -> int:
+    """The bridge process. Checks the arguments, the key and the saved replay state first (an error exits before a
+    socket or ROS node exists), then runs until SIGINT / SIGTERM (exit 0), a dead UDP thread or an exception in the
+    loop (exit 1).
+
+    Threads:
+      main         rclpy.spin_once (the IMU, /cmd_vel, clip_status and service-answer callbacks run inside it), then
+                   the timed work below. The only thread that sends service requests or publishes Twist.
+      udp          daemon: recvfrom -> BridgeCore.on_packet -> signed ack. On a link E-STOP it publishes
+                   /emergency_stop itself (r3_fire) before the ack; the deactivation request follows from main.
+      state-saver  daemon (StateSaver): writes the replay state file.
+    `lock` serialises changes to core, state, the guards, kick, imu_lie and yaw_rate; `r3_lock` those to the
+    R3Tracker. The SIGUSR1 / SIGUSR2 handlers only set an Event that the loop reads.
+
+    One pass of the loop, in order:
+      1. UDP thread gone -> exit 1 (a deaf bridge must not look alive).
+      2. spin_once, at most 5 ms.
+      3. SIGUSR1 -> park; SIGUSR2 -> e-stop latch + R3 action.
+      4. R3 action in progress: send or resend the deactivation, write the latch file once.
+      5. controller list: 2 Hz, 20 Hz while an R3 action is unconfirmed.
+      6. mux graph counts, 5 Hz.
+      7. guards, 20 Hz: kick request and timers, IMU hold, mux check, the hold reason, IMU lie-down, zero on
+         /cmd_vel while the mux is lost.
+      8. publish at --rate: BridgeCore.tick() (command, zero, or nothing).
+      9. replay state to the saver, at most once per STATE_SAVE_PERIOD_S, when it changed.
+    On the way out: one zero Twist if it was publishing, then the final replay-state save. The latch file is
+    left as it is."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--bind", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=9870)
@@ -1300,6 +1439,8 @@ def main(argv=None) -> int:
     park_req = threading.Event()    # set by SIGUSR1 (fcctl down/stop); applied by the main loop
     estop_req = threading.Event()   # set by SIGUSR2 (fcctl estop: the operator E-STOP over ssh); main loop
     import signal
+    # Both handlers only set a flag: the main loop does the work on its next pass. park_req is never cleared
+    # (park is one-way); estop_req is cleared when handled, so a later SIGUSR2 is handled again.
     signal.signal(signal.SIGUSR1, lambda *_: park_req.set())
     signal.signal(signal.SIGUSR2, lambda *_: estop_req.set())
 
@@ -1310,7 +1451,10 @@ def main(argv=None) -> int:
             health = health_cls({})
         except Exception as error:
             node.get_logger().warning(f"ImuHealth init failed: {error!r}; running without IMU health")
-    imu_guard = ImuGuard() if (health is not None and args.imu_stop) else None
+    # What is armed. No ImuHealth (module missing, init failed, --imu-topic '') or --no-imu-stop: no IMU hold and
+    # no IMU lie-down. --no-imu-lie: hold only. --no-mux-guard: no mux hold and no emergency zero. The fallen cutoff
+    # (FallenGuard) is separate: it needs only the IMU topic and a limit above 0, not ImuHealth.
+    imu_guard =ImuGuard() if (health is not None and args.imu_stop) else None
     imu_lie = ImuLie(wait_s=args.liedown_wait) if (imu_guard is not None and args.imu_lie) else None
     mux = MuxGuard() if args.mux_guard else None
     emergency_pub = None            # /cmd_vel publisher, exists only while the mux is lost
@@ -1330,6 +1474,8 @@ def main(argv=None) -> int:
         node.create_subscription(String, "/%s/clip_status" % args.kick, on_clip_status, 10)
 
     def latch_record(extra=None):
+        """The latch file's content: why, when, and how far the R3 action got. fcctl acts on "reason" only (and on
+        the file existing); `status` passes the whole record on."""
         rec = {"reason": core.estop_reason, "t_wall": round(time.time(), 3), "pid": os.getpid(),
                "profile": args.profile, "tilt_deg": fallen.tilt, "r3": {"confirmed": r3.confirmed, "tries": r3.tries,
                                                                        "latency_ms": r3.latency_ms()},
@@ -1338,6 +1484,8 @@ def main(argv=None) -> int:
         return rec
 
     def save_latch(extra=None):
+        """Write the latch file (it is what makes the e-stop survive a bridge restart). A failed write is only
+        logged: this process stays latched, a restarted one would not be."""
         if args.latch_file:
             try:
                 write_latch(args.latch_file, latch_record(extra))
@@ -1346,7 +1494,10 @@ def main(argv=None) -> int:
 
     def r3_fire(now):
         """Called right after core.trip() returned True (UDP thread or IMU callback). Publishes
-        /emergency_stop at once; the main loop sends the deactivation within one spin (<= 5 ms)."""
+        /emergency_stop at once; the main loop sends the deactivation within one spin (<= 5 ms).
+        Also called from the main loop (SIGUSR2, the end of an IMU lie-down, a kick's "r3"). One-shot per process
+        (R3Tracker.fire): once an R3 action has started, a later call publishes and sends nothing more, also when a
+        leg controller was activated again in between (gamepad X)."""
         with r3_lock:
             if not r3.fire(now):
                 return
@@ -1366,6 +1517,8 @@ def main(argv=None) -> int:
             r3_fire(now)
 
     def hold_reason():
+        """Why commands are replaced by zero right now, or None. Priority: IMU, mux, a running kick. The latch and
+        park are not listed here: BridgeCore.tick() and make_ack() apply them on top."""
         if imu_guard is not None and imu_guard.hold:
             return "imu_" + (imu_guard.cause or "bad")
         if mux is not None and mux.why is not None:
@@ -1378,6 +1531,10 @@ def main(argv=None) -> int:
         from sensor_msgs.msg import Imu
 
         def on_imu(msg):
+            # Per IMU message: yaw integration for the acks, ImuHealth (told whether we command zero: its tilt
+            # test counts only then), and the fallen cutoff. The cutoff trips here, without waiting for the
+            # 20 Hz guard pass. Already latched: no second R3 action, except to end a lie-down that is still
+            # lowering. An exception from ImuHealth.update() is swallowed here.
             q, w = msg.orientation, msg.angular_velocity
             now = time.monotonic()
             a = msg.linear_acceleration
@@ -1414,6 +1571,7 @@ def main(argv=None) -> int:
         return msg
 
     def bridge_stats(now):
+        """The ack's "bridge" field and the 5 s log line: BridgeCore counters plus the guards' state."""
         snap = core.snapshot(now)
         snap.update(topic=args.topic, up_s=round(now - started, 1), pid=os.getpid(), hold=state["hold"],
                     kick_ctl=args.kick or None,
@@ -1424,6 +1582,10 @@ def main(argv=None) -> int:
         return snap
 
     def udp_loop():
+        """The receiver thread's body. Per datagram: admit under the lock; on a new link E-STOP publish
+        /emergency_stop before anything else; then ack (admitted packets only). The 0.2 s socket timeout is only
+        there so the thread notices `running` cleared at exit. A failed ack send is ignored; any other exception
+        ends the thread (see udp_thread)."""
         last_log = 0.0
         while running.is_set():
             try:
@@ -1439,6 +1601,8 @@ def main(argv=None) -> int:
                 was, sid, stopped = core.publishing, core.sid, core.estopped
                 ok, seq, error = core.on_packet(data, now, addr[0])
                 tripped = ok and core.estopped and not stopped
+            # tripped = this packet set the latch. An E-STOP packet that finds the latch already set starts no new
+            # R3 action; it only cuts a lie-down that is still lowering (lie_r3 is a no-op otherwise).
             if tripped:
                 r3_fire(now)            # before the ack: the stop goes out first
             elif ok and core.cmd is not None and core.cmd.estop:
@@ -1462,6 +1626,7 @@ def main(argv=None) -> int:
                 print("[bridge] " + json.dumps(bridge_stats(now)), flush=True)
 
     def save_state():
+        """The final, blocking replay-state save at exit (the periodic ones go through StateSaver)."""
         if args.state_file:
             with lock:
                 snapshot = core.replay_state()
@@ -1500,12 +1665,16 @@ def main(argv=None) -> int:
     # fcctl estop sends SIGUSR2 only to a bridge that printed this line (an older bridge would die of it)
     print(f"[bridge] signals pid={os.getpid()}: USR1 park, USR2 e-stop", flush=True)
     def on_switch_done(fut):
+        """Answer to an R3 deactivation request. Logged and timed only; the legs count as off when a controller
+        list says so (on_list_done), never on this reply."""
         res = fut.result() if fut.done() and not fut.cancelled() and fut.exception() is None else None
         with r3_lock:
             r3.on_response(time.monotonic(), bool(res is not None and res.ok))
         print(f"[bridge] R3 deactivation answered ok={None if res is None else res.ok}", flush=True)
 
     def on_list_done(fut):
+        """A list_controllers answer: refresh the cached states (ctl), let a running kick decide on it, and
+        confirm an R3 action once no leg controller is active (the latch file is rewritten with the timings)."""
         asked = ctl["sent"] if ctl["pending"] is fut else -math.inf   # a dropped request counts as old
         if ctl["pending"] is fut:
             ctl["pending"] = None
@@ -1524,6 +1693,8 @@ def main(argv=None) -> int:
             save_latch()
 
     def on_lie_switch_done(fut):
+        """Answer to the IMU lie-down's STRICT switch. ok: the lowering timer starts. Refused or no result: the R3
+        action now (a refused STRICT switch changed nothing: the walker would still be acting on the bad IMU)."""
         res = fut.result() if fut.done() and not fut.cancelled() and fut.exception() is None else None
         ok = bool(res is not None and res.ok)
         print(f"[bridge] IMU lie-down switch answered ok={ok}", flush=True)
@@ -1535,6 +1706,9 @@ def main(argv=None) -> int:
 
     def lie_start(now):
         """ImuLie fired: latch like an e-stop, then the STRICT walker -> lie-down switch (or R3 now)."""
+        # Latch first: from here only zero is published and no kick action can run, whatever the switch does.
+        # The lie-down is tried only if its controller is loaded and inactive in the cached list and the switch
+        # service is discovered; anything else goes straight to the R3 action (damped drop).
         with lock:
             core.trip(imu_lie.reason)
             kick_legs = kick.active_legs()   # a kick in progress: its controller is the one to switch off
@@ -1559,6 +1733,9 @@ def main(argv=None) -> int:
             lie_r3(now, why)
 
     def r3_send(now):
+        """Send one R3 deactivation (BEST_EFFORT) for the legs active in the cached list plus the walker and the
+        kick controller; on a resend also /emergency_stop again. The main loop calls it only with the switch
+        service discovered."""
         req = SwitchController.Request()
         req.deactivate_controllers = r3_deactivate_list(ctl["states"], args.walker, legs, args.kick or None)
         req.strictness = SwitchController.Request.BEST_EFFORT
@@ -1572,6 +1749,8 @@ def main(argv=None) -> int:
               f"service {'ready' if switch_cli.service_is_ready() else 'NOT discovered'})", flush=True)
 
     def kick_switch(now, token, on, off):
+        """One STRICT switch for the kick (in or back). The answer goes to KickPlay with its token, so a late
+        answer to an older request is ignored there."""
         req = SwitchController.Request()
         req.activate_controllers, req.deactivate_controllers = list(on), list(off)
         req.strictness = SwitchController.Request.STRICT
@@ -1654,6 +1833,8 @@ def main(argv=None) -> int:
                 break
             rclpy.spin_once(node, timeout_sec=min(0.005, rate.period / 4))
             now = time.monotonic()
+            # Park (SIGUSR1). fcctl down/stop waits for the PARKED line below before it lowers the robot, so the
+            # line must come only after core.park() took effect.
             if park_req.is_set():
                 with lock:
                     first = core.park()
@@ -1667,8 +1848,15 @@ def main(argv=None) -> int:
                 print(f"[bridge] SSH E-STOP pid={os.getpid()} ({core.estop_reason}): legs off", flush=True)
                 lie_r3(now, "operator E-STOP over ssh during the lie-down")
                 r3_fire(now)        # no-op if an R3 action is already running (or done)
+                # fcctl estop waits for an "R3 confirmed" line. This one repeats the earlier confirmation
+                # (R3Tracker.confirmed is sticky): it is not a fresh controller list.
                 if r3.confirmed:
                     print("[bridge] R3 confirmed: already (no leg controller active)", flush=True)
+            # R3 action in progress. The deactivation goes out on the first pass after the trip if the switch
+            # service is discovered, and again every R3_RETRY_S until a controller list shows no leg active
+            # (R3_MAX_TRIES sends at most). Service not discovered: no try is spent; /emergency_stop is republished
+            # every R3_ESTOP_REPUB_S instead, with no time limit. The latch file is written on the first pass
+            # (and again by on_list_done at confirmation).
             if r3.active:
                 if r3.due(now):
                     if switch_cli.service_is_ready():
@@ -1683,6 +1871,9 @@ def main(argv=None) -> int:
                     latch_saved = True
             elif core.estopped and not latch_saved:   # latched at start (file from before): keep it
                 latch_saved = True
+            # Controller list poll: 2 Hz normally (a cache, so an R3 request and a kick check need no round trip),
+            # 20 Hz while an R3 action awaits confirmation. One request in flight at a time; one unanswered for
+            # 2 s is dropped and asked again.
             fast = r3.active and not r3.confirmed
             if ctl["pending"] is not None and now - ctl["sent"] > 2.0:   # lost answer: ask again
                 try:
@@ -1695,6 +1886,8 @@ def main(argv=None) -> int:
                 ctl["sent"] = now
                 ctl["pending"] = list_cli.call_async(ListControllers.Request())
                 ctl["pending"].add_done_callback(on_list_done)
+            # Mux graph counts, 5 Hz. Our own emergency /cmd_vel publisher is subtracted, so it cannot stand in
+            # for the mux.
             if mux is not None and graph_loop.due(now):
                 own = 1 if emergency_pub is not None else 0
                 pubs = node.count_publishers("/cmd_vel") - own
@@ -1706,6 +1899,10 @@ def main(argv=None) -> int:
             if guard_loop.due(now):
                 imu = safe_summary(health)       # one ImuHealth summary per 50 ms, shared with the acks
                 kick_acts, kick_was = [], (kick.id, kick.phase)
+                # Kick, in this order: a latch or park ends a running kick first (no switch back); then the
+                # newest request (abort / keep-alive or fire for the running id / a new id, checked by
+                # kick_refusal against the hold computed on the previous pass); then the phase timers. The
+                # actions run after the lock is released (kick_do).
                 with lock:
                     if core.estopped:
                         kick.stop(now, "e-stop (%s)" % core.estop_reason)
@@ -1729,6 +1926,9 @@ def main(argv=None) -> int:
                     print(f"[bridge] KICK {kick.id} {kick.side}: {kick_was[1] if kick_was[0] == kick.id else None} -> "
                           f"{kick.phase}{' (' + kick.why + ')' if kick.why else ''}", flush=True)
                 kick_do(now, kick_acts)
+                # Holds, then the IMU lie-down. state["hold"] is what the publish step below and the acks use
+                # until the next guard pass (50 ms). For ImuLie a running kick counts as an active walker
+                # (its controller is driving the legs); a latch or park blocks a new lie-down.
                 with lock:
                     state["imu"] = imu
                     if imu_guard is not None:
@@ -1740,6 +1940,9 @@ def main(argv=None) -> int:
                     act = None if imu_lie is None else imu_lie.step(
                         now, imu, walker_active(ctl["states"], legs, args.liedown or None) or kick.running,
                         blocked=core.estopped or core.parked)
+                # "fire": latch + start lowering, and write the latch file now (the R3 action comes only after the
+                # lowering, and a restart in between must find the latch). "r3": the switch went unanswered or the
+                # lowering time is over: legs off.
                 if act == "fire":
                     lie_start(now)
                     save_latch()
@@ -1750,6 +1953,10 @@ def main(argv=None) -> int:
                 if hold != last_hold:
                     print(f"[bridge] hold {last_hold} -> {hold}", flush=True)
                     last_hold = hold
+                # Mux lost (MuxGuard.EMERGENCY): for EMERGENCY_S this bridge becomes a second /cmd_vel publisher
+                # and sends zero itself, because a walker with no mux in front keeps its last command. The
+                # publisher exists only for that window; while it exists /cmd_vel receipts are not counted
+                # (on_cmd_vel), so our own zeros cannot clear "mux_stalled".
                 if mux is not None:
                     if mux.emergency(now) and emergency_pub is None:
                         print(f"[bridge] MUX LOST ({mux.why}): publishing zero on /cmd_vel for {EMERGENCY_S}s",
@@ -1761,6 +1968,8 @@ def main(argv=None) -> int:
                         else:
                             node.destroy_publisher(emergency_pub)
                             emergency_pub = None
+            # Publish step (--rate). state["since"] = start of the current run of publishing, for the mux stall
+            # test; None while silent.
             if rate.due(now):
                 with lock:
                     out = core.tick(now, hold=state["hold"] is not None)
@@ -1781,6 +1990,10 @@ def main(argv=None) -> int:
             print(f"[bridge] spin error {error!r}\n{traceback.format_exc()}", file=sys.stderr, flush=True)
             exit_code = 1
     finally:
+        # Exit order: stop the UDP thread's loop, one zero Twist if we were publishing (50 ms for it to leave
+        # before the node goes), close the socket, let the saver finish, final replay-state save, then ROS down.
+        # Nothing here touches the leg controllers or the latch file: a stopped bridge leaves the legs as they
+        # are, and velocity falls to the mux timeout.
         running.clear()
         with lock:
             out = core.shutdown()
@@ -1804,6 +2017,8 @@ def main(argv=None) -> int:
 
 
 def _sigterm(*_):
+    """SIGTERM as KeyboardInterrupt, so it takes main()'s normal exit path (final zero, state save, exit 0).
+    Installed only when run as a script. SIGINT already arrives that way (rclpy's own handlers are off)."""
     raise KeyboardInterrupt
 
 

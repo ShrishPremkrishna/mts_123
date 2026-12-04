@@ -5,6 +5,10 @@
 # Also places the link auth files the bridge needs (both kept across re-stages):
 #   ~/fc-v1/robot/link.key  (0600) copied from fc/config/link.key (python -m fc.robot.keygen)
 #   ~/fc-v1/robot/robot_id  the id of the robots.json entry whose "host" is <host> (or $FC_ROBOT_ID)
+# Run by the operator, by provision/provision.sh (step 4) and by the app's stage action. No sudo. It starts and stops
+# nothing on the Pi: a bridge or stack that is already running keeps the code it loaded until it is restarted.
+# Refuses (exit 1, before any ssh) without the key file, with a key file readable or writable by group/other, or
+# without a robot id (FC_ROBOT_ID, or exactly one robots.json entry whose host is <host>).
 set -euo pipefail
 host=${1:?usage: stage.sh <host> [--dry-run]}
 dry=${2:-}
@@ -19,6 +23,8 @@ robot_id=${FC_ROBOT_ID:-$(python3 -c 'import json,sys; m=[r["id"] for r in json.
   { echo "no unique robots.json entry with host '$host'; set its host or pass FC_ROBOT_ID=<id>" >&2; exit 1; }
 ssh "$host" 'mkdir -p ~/fc-v1/robot && chmod 700 ~/fc-v1'
 echo "staging $src -> $host:~/fc-v1/robot/ as robot '$robot_id' ${dry:+(dry run)}"
+# link.key, robot_id and imu_params.json exist only on the Pi's side of this directory: excluded, so --delete
+# leaves them alone. --dry-run stops after this listing (the mkdir / chmod 700 above has already run).
 changes=$(rsync -rlptz --delete --itemize-changes ${dry:+--dry-run} \
   --exclude __pycache__/ --exclude .pytest_cache/ --exclude '*.pyc' \
   --exclude /link.key --exclude /robot_id --exclude /imu_params.json --exclude /provision/ --exclude /sim/ \

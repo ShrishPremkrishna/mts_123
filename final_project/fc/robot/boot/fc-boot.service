@@ -19,6 +19,8 @@ ExecStart=/bin/bash @HOME@/fc-v1/robot/fcctl.sh boot
 ExecStop=/bin/bash @HOME@/fc-v1/robot/fcctl.sh stop
 # Never let systemd SIGKILL the robot stack (fcctl policy): only the (already exited) main process is
 # signalled; anything fcctl stop could not stop is left for manual inspection, as from ssh.
+# This covers stopping the unit. It is no protection through the end of a system shutdown, when systemd
+# terminates whatever processes are still left.
 KillMode=process
 TimeoutStopSec=90
 StandardOutput=append:@HOME@/fc-v1/logs/boot.log

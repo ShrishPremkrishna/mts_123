@@ -6,6 +6,10 @@
                               [--known-hosts-fp OTHER_ID=FP ...]                  -> report; exit 0 ready, 1 not ready
 
 Stdlib only (runs on the Mac's system python3). Levels: FAIL blocks `fcctl.sh start`, WARN needs a look.
+
+Called only by provision/provision.sh. It never contacts a robot: `report` reads the text probe.sh printed (--probe)
+and hashes the laptop's own copies of STAGED (--local-dir). The only file it writes is robots.json, in `set-host`,
+and only to fill an empty host.
 """
 from __future__ import annotations
 
@@ -27,11 +31,13 @@ MIN_DISK_GB = 2.0
 
 
 class ConfigError(Exception):
-    pass
+    """Arguments and robots.json disagree, or an argument is malformed. main() prints it and exits 2."""
 
 
 # ---- robots.json ------------------------------------------------------------------------------
 def check_args(robot_id: str, team: str, tag: int, host: str) -> None:
+    """Shape checks only (allowed characters, team name, tag range); raises ConfigError. The host goes onto an ssh
+    command line in provision.sh, hence no leading '-'."""
     if not ID_RE.match(robot_id):
         raise ConfigError(f"bad robot id {robot_id!r} (letters, digits, _ . -; at most 32)")
     if team not in TEAMS:
@@ -74,6 +80,8 @@ def config_action(robots: list[dict], robot_id: str, team: str, tag: int, host: 
 
 
 def set_host(path: Path, robot_id: str, host: str) -> None:
+    """Write `host` into this robot's robots.json entry if it has none (rewrites the file, indent 2). The same host
+    already there is a no-op; a different one, or no such entry, raises ConfigError."""
     robots = json.loads(path.read_text())
     for r in robots:
         if r.get("id") == robot_id:
@@ -89,6 +97,8 @@ def set_host(path: Path, robot_id: str, host: str) -> None:
 
 # ---- probe ------------------------------------------------------------------------------------
 def parse_probe(text: str) -> dict[str, str]:
+    """probe.sh output (key=value lines) -> dict. Lines without '=' or with an unexpected key are dropped; a
+    repeated key keeps its last value."""
     out = {}
     for line in text.splitlines():
         k, sep, v = line.partition("=")
@@ -98,6 +108,7 @@ def parse_probe(text: str) -> dict[str, str]:
 
 
 def _ver(s: str) -> tuple[int, ...]:
+    """'3.12.3' -> (3, 12, 3); () when it is not dotted integers, which compares below any minimum."""
     try:
         return tuple(int(x) for x in s.split("."))
     except ValueError:
@@ -105,6 +116,7 @@ def _ver(s: str) -> tuple[int, ...]:
 
 
 def _num(s: str | None) -> float | None:
+    """Probe value -> float; None for a missing, empty or non-numeric value."""
     try:
         return float(s) if s not in (None, "") else None
     except ValueError:
@@ -112,6 +124,9 @@ def _num(s: str | None) -> float | None:
 
 
 def local_shas(local_dir: Path) -> dict[str, str]:
+    """First 12 hex digits of sha256 for each STAGED file present under local_dir (the laptop's fc/robot), to
+    compare with the probe's fc_sha_<file> values. Only the STAGED files are compared here; sha_check.sh compares
+    every staged file."""
     return {f: hashlib.sha256((local_dir / f).read_bytes()).hexdigest()[:12]
             for f in STAGED if (local_dir / f).is_file()}
 
@@ -198,6 +213,8 @@ def evaluate(p: dict[str, str], robot_id: str, team: str, tag: int, profile: str
 
 
 def render(rows) -> tuple[str, bool]:
+    """Rows -> (aligned text ending in the READY line, ready). ready is False only when a row is FAIL; WARN rows
+    do not block."""
     ready = not any(r[0] == "FAIL" for r in rows)
     w = max(len(r[1]) for r in rows)
     lines = [f"{lvl:<4}  {item:<{w}}  {detail}" for lvl, item, detail in rows]

@@ -1,4 +1,8 @@
-"""Read-only standalone BNO085 reader over Linux i2c-dev (stdlib only).
+"""Standalone BNO085 reader over Linux i2c-dev (stdlib only). It reads sensor reports; the only writes are the
+SH-2 messages listed below, one of which (clear DCD) changes the chip's flash.
+
+Used by ../imu_test.py (bno mode), which first checks that no robot stack or driver has the chip. Nothing in this
+file checks that.
 
 Talks to the BNO085 at /dev/i2c-1, address 0x4B, the same bus/address the
 control_board_hardware_interface driver uses (imu_manager.hpp
@@ -15,7 +19,8 @@ what reached the chip:
   - get ME calibration (0xF2 cmd 0x07, P3=1)   read-only query
   - configure ME calibration (0xF2 cmd 0x07, P3=0, P0/P1/P2 = accel/gyro/mag
     dynamic calibration enable)                RAM state; a reset restores the
-                                               chip's boot default (imu_test checks)
+                                               chip's boot default (imu_test resets, re-reads
+                                               and records the answer; it does not compare it)
   - clear DCD and reset (0xF2 cmd 0x0B)        FLASH: erases the saved dynamic
                                                calibration; only via clear_dcd_and_reset()
 It never sends tare, save DCD (0x06), DCD auto-save config (0x09), initialize,
@@ -91,7 +96,12 @@ def parse_input_batch(payload: bytes):
 
 
 class BNOReader:
+    """One i2c-dev handle to the BNO: packet reads, the few SH-2 writes of the module docstring, and the lists
+    `sent` (every packet written) and `events` (control-channel answers). Single-threaded use."""
+
     def __init__(self, bus: int = 1, addr: int = BNO_ADDR, opener=None):
+        """opener (tests): a callable returning a ready file descriptor, used instead of opening /dev/i2c-<bus>;
+        such a descriptor is not closed by close()."""
         self.path = "/dev/i2c-%d" % bus
         self.addr = addr
         self._opener = opener
@@ -104,6 +114,7 @@ class BNOReader:
 
     # -- low level ---------------------------------------------------------
     def open(self):
+        """Open the bus device read/write and select the chip's address on it."""
         if self._opener:
             self.fd = self._opener()
             return
@@ -111,17 +122,21 @@ class BNOReader:
         fcntl.ioctl(self.fd, I2C_SLAVE, self.addr)
 
     def close(self):
+        """Close the descriptor (one from `opener` is only forgotten). Sends nothing to the chip."""
         if self.fd is not None and not self._opener:
             os.close(self.fd)
         self.fd = None
 
     def _read(self, n: int) -> bytes:
+        """One I2C read of up to n bytes; b"" on an I/O error."""
         try:
             return os.read(self.fd, n)
         except OSError:
             return b""
 
     def _write_packet(self, channel: int, data: bytes) -> None:
+        """Send one SHTP packet (header: length, channel, that channel's sequence number) and record it in
+        self.sent first. The only place this class writes to the chip."""
         n = len(data) + 4
         pkt = bytes([n & 0xFF, n >> 8, channel, self.seq[channel] & 0xFF]) + data
         self.seq[channel] = (self.seq[channel] + 1) & 0xFF
@@ -170,6 +185,7 @@ class BNOReader:
 
     # -- SH-2 operations ---------------------------------------------------
     def drain(self, seconds: float) -> None:
+        """Read packets for `seconds` and drop them, except control-channel answers, which become events."""
         end = time.monotonic() + seconds
         while time.monotonic() < end:
             got = self.read_packet()
@@ -179,6 +195,7 @@ class BNOReader:
                 self.handle_control(time.monotonic(), got[1])
 
     def soft_reset(self) -> None:
+        """Write the reset command (executable channel, value 1), then wait and drain for about 0.6 s."""
         self._write_packet(CH_EXECUTABLE, bytes([1]))
         time.sleep(0.2)
         self.drain(0.1)
@@ -186,9 +203,12 @@ class BNOReader:
         self.drain(0.1)
 
     def request_product_id(self) -> None:
+        """Send the product id request (0xF9); the answer shows up as a "product_id" event."""
         self._write_packet(CH_CONTROL, bytes([0xF9, 0]))
 
     def set_feature(self, report_id: int, interval_us: int) -> None:
+        """Ask the chip to send report_id every interval_us (set feature, 0xFD). An id not in REPORTS is refused
+        with ValueError before anything is written."""
         if report_id not in REPORTS:
             raise ValueError("refusing to enable unknown report 0x%02X" % report_id)
         d = bytearray(17)
@@ -239,6 +259,8 @@ class BNOReader:
                 self.handle_control(time.monotonic(), got[1])
 
     def handle_control(self, t: float, payload: bytes) -> None:
+        """Turn one control-channel payload into events: product id (0xF8), command response (0xF1; the ME
+        calibration answer is decoded), feature response (0xFC). Anything else is ignored."""
         if not payload:
             return
         rid = payload[0]

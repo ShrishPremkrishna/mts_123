@@ -56,6 +56,8 @@ emit() {  # ok action msg
     "${SCL_HELD:-null}" "${REBOUND:-false}" "${ACK:-null}" "$3"
 }
 
+# Guard for a direct call (fcctl.sh has done its own check and always passes --force). Without --force it also
+# refuses --check, although --check only reads the two levels and, on an idle bus, does the one 0x4B read.
 if ! $FORCE && pgrep -f 'ros2_control_node|persistent_session.py' > /dev/null 2>&1; then
   emit false refused "a robot stack is running (it holds the IMU); stop it first or pass --force"
   exit 1
@@ -74,10 +76,15 @@ if $CHECK; then
   emit false check "bus not idle (a line reads low); run without --check to recover (stack stopped)"; exit 1
 fi
 
+# From here on the bus is changed. sudo is used for two writes only: the controller's sysfs unbind (here) and bind
+# (restore); the pin mode changes go through pinctrl. Every exit below runs restore first, but there is no trap:
+# an interrupted run leaves the controller unbound and GPIO2/3 as plain GPIO until a rerun or a reboot.
 if [ -e "$DRV/$CTRL" ]; then
   echo "$CTRL" | $SUDO tee "$DRV/unbind" > /dev/null || { emit false error "unbind failed (sudo?)"; exit 1; }
   log "controller $CTRL unbound"
 fi
+# restore : pins back to I2C1 with pull-ups, rebind the controller (REBOUND stays false if that write fails), wait
+# up to 3 s for the device node, then read the levels into A_SDA / A_SCL.
 restore() {
   pset $SDA,$SCL a3 pu
   echo "$CTRL" | $SUDO tee "$DRV/bind" > /dev/null 2>&1 && REBOUND=true

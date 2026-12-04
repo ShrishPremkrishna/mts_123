@@ -15,7 +15,7 @@ false tilt. This monitor watches the three things that matter:
 and reduces them to one level:
 
   bad   tilt > bad_tilt_deg for tilt_hold_s while the command is zero
-        (robot told to stand still, IMU says it is leaning: lie down), or the
+        (robot told to stand still, IMU says it is leaning: lie down), or
         no message arrived for stale_bad_ms (bad_cause "stale"), or the values
         (quaternion, gyro and, when given, accelerometer) stayed bit-identical for
         frozen_bad_ms while messages kept arriving (bad_cause "frozen").
@@ -44,6 +44,11 @@ kicked fine): see fc/notes/gyro.md and fc/robot/imu/replay_health.py.
 Inputs are in the published base frame (/imu_sensor_broadcaster/imu): the driver
 rotates the chip frame by the URDF mount (pitch -135 deg about y). We rotate the
 gyro back, so raw X here is the chip's X axis, the faulty one.
+
+This module only reports: it publishes nothing and stops nothing. The reactions named above (hold zero, lie
+down, latch) are drive_bridge.py's (ImuGuard, ImuLie), which feeds update() per IMU message and polls summary().
+imu_test.py and imu/replay_health.py run the same class offline. Before the first sample the level is "warn",
+never "bad", so an IMU stream that never starts is not a bad level here.
 """
 from __future__ import annotations
 
@@ -111,7 +116,13 @@ def _file_overrides() -> dict:
     return {k: float(v) for k, v in d.items() if k in DEFAULTS and isinstance(v, (int, float))}
 
 class ImuHealth:
+    """Rolling health state for one IMU stream: update() per sample, summary() for the verdict. Staleness is
+    judged in summary(), so it has to be polled even when no samples arrive. No lock inside: the bridge calls
+    both from its main thread."""
+
     def __init__(self, params: dict | None = None, clock=time.monotonic):
+        """Thresholds: DEFAULTS, overridden by the operator file (_file_overrides), overridden by `params` (bare
+        keys or "imu_<key>"). clock is used only to extrapolate the sample clock between samples (now())."""
         p = dict(DEFAULTS)
         p.update(_file_overrides())
         if params:
@@ -146,6 +157,8 @@ class ImuHealth:
         time since the last call). accel_xyz (optional) joins the bit-identical freeze test."""
         p = self.p
         self.n += 1
+        # Driver stall marker: an exact-zero accel sample once a live accelerometer has been seen. Any other accel
+        # sample ends the stall run. Without accel_xyz the marker is never armed or cleared.
         if accel_xyz is not None:
             ax, ay, az = accel_xyz
             if ax == 0.0 and ay == 0.0 and az == 0.0 and self._accel_live:
@@ -189,11 +202,13 @@ class ImuHealth:
 
     @staticmethod
     def _held(since, t, cond):
+        """Start time of a condition that must hold without a break: None while false, else when it first held."""
         if not cond:
             return None
         return t if since is None else since
 
     def _flag(self, level: str, t: float, why: str) -> None:
+        """Keep `level` raised until t + hold_s, with reason `why` (a later flag of that level replaces both)."""
         self._until[level] = t + self.p["hold_s"]
         self._reasons[level] = why
 
@@ -205,6 +220,13 @@ class ImuHealth:
         return self._last_t + (self._clock() - self._last_wall)
 
     def summary(self, now: float | None = None) -> dict:
+        """The verdict at `now` (update-clock seconds; default now()): the measurements, level, bad_cause, reasons.
+
+        Stale, stall and frozen are judged here from the time since the last sample / change / marker, in this
+        order: stale past bad, long stall, short stall (warn), frozen past bad, stale past warn, frozen past warn.
+        Tilt, pulse density and bias come from flags that stay raised hold_s after their condition clears; a raised
+        "bad" flag (tilt) outranks a live "warn". Side effect: raises the bias warn flag when the bias is over
+        its limit. Before the first sample: level "warn", values None."""
         p = self.p
         if self._last_t is None:
             return {"tilt_deg": None, "pulse_density": None, "bias_x": None,

@@ -9,6 +9,10 @@ cmd_zero = no non-zero /cmd_vel in the last 0.5 s (the mux timeout).
 
 Prints level transitions, a per-window table and one JSON line of totals.
 Needs numpy only to load the .npz.
+
+Offline analysis tool, run by hand (threshold calibration): it touches no robot and writes no file. The recording
+carries no accelerometer, so ImuHealth's stall marker is never armed here: a driver stall replays as "frozen".
+The .npz is loaded with allow_pickle: only open recordings you made yourself.
 """
 import argparse
 import json
@@ -22,6 +26,8 @@ from imu_health import ImuHealth  # noqa: E402
 
 
 def replay(path, params=None, step=0.5):
+    """Feed every IMU row of the recording to a fresh ImuHealth and return one summary dict per `step` seconds
+    (plus "t" and "cmd_zero"). params: ImuHealth threshold overrides. Time is the recording's, from its first row."""
     d = np.load(path, allow_pickle=True)
     imu = d["imu"]
     cmd = d["cmd"] if "cmd" in d.files else np.zeros((0, 4))
@@ -47,6 +53,8 @@ def replay(path, params=None, step=0.5):
 
 
 def main():
+    """CLI: print the level transitions, a table of the worst level per --every seconds and a JSON totals line.
+    seconds_at_level counts 0.5 s per summary row (replay's default step)."""
     ap = argparse.ArgumentParser()
     ap.add_argument("npz")
     ap.add_argument("--every", type=float, default=30.0, help="table row period, s")

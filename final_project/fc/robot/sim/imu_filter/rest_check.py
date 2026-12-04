@@ -1,3 +1,7 @@
+# Usage: rest_check.py <bno.csv from imu_test.py bno mode> <dir with fcimu.py>
+# Runs the driver's filter on a recorded robot-at-rest log (gyro = report 0x07 raw minus the chip's bias, accel =
+# report 0x01) and prints how far its gravity direction is from the chip's own rotation vector (0x05), plus the
+# longest run of identical accel samples. Laptop analysis only; prints, writes nothing.
 import sys, numpy as np
 sys.path.insert(0, sys.argv[2]); import fcimu
 rows=[l.strip().split(',') for l in open(sys.argv[1]).readlines()[1:]]
