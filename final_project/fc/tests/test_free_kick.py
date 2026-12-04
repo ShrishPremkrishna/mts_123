@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from fc.core import Ball, Pose, RobotCfg, RobotObs, World, load_field
-from fc.play import (FIRST_BALL_HOLD_S, FK_ACK_S, FK_RESULT_S, FLOW_DEFAULTS, PAW, STOP_ACTION, WALK_VX, MatchFlow,
+from fc.play import (FIRST_BALL_HOLD_S, FK_ACK_S, FK_REARM_MAX, FLOW_DEFAULTS, PAW, STOP_ACTION, WALK_VX, MatchFlow,
                      action_label)
 
 TEST_FIELD = Path(__file__).parent / "data" / "field.json"   # test geometry, never the site's
@@ -49,7 +49,7 @@ def step(f, t, t1, poses, ball=None, vel=(0.0, 0.0), debug=None, goals=None, kic
 
 
 def to_kick(f):
-    """walk -> place -> countdown -> kick with an ideal kicker and ball. Returns (t, poses, ball spot)."""
+    """walk -> place (armed after FK_ARM_DELAY_S) -> KICK -> kick with an ideal kicker and ball. (t, poses, ball)"""
     fk = f.fk
     poses = {fk["krid"]: fk["spot"], fk["grid"]: GOALIE if fk["goalie"] == "red" else (-GOALIE[0], 0.0, 0.0)}
     assert f.phase == "free_kick" and fk["stage"] == "walk"
@@ -58,9 +58,10 @@ def to_kick(f):
     _, t = step(f, t, t + DT, poses, ball=(0.0, 0.9), debug={fk["krid"]: {"done": True}})
     assert fk["stage"] == "place"
     _, t = step(f, t, t + 1.0, poses, ball=fk["ball"])
-    assert fk["stage"] == "countdown" and fk["ball_off_m"] < 0.01
-    _, t = step(f, t, t + P["countdown_s"] + 2 * DT, poses, ball=fk["ball"])
-    assert fk["stage"] == "kick"
+    assert fk["stage"] == "place" and fk["ball_off_m"] < 0.01 and f.ball_ok     # no time limit: waits for KICK
+    assert fk["arm"] and f.command("blue") == ("kick", {"id": fk["id"], "side": "right", "fire": False})   # armed
+    assert f.force_start(t) and fk["stage"] == "kick"                           # the operator's KICK: no countdown
+    assert f.command("blue") == ("kick", {"id": fk["id"], "side": "right", "fire": True})
     return t, poses, fk["ball"]
 
 
@@ -77,10 +78,15 @@ def test_free_kick_geometry_puts_the_paw_on_the_ball_spot_and_aims_off_centre():
     assert y + math.sin(psi) * px + math.cos(psi) * py == pytest.approx(by)
     assert abs(fk["aim_y"]) == P["free_kick_aim_m"]
     assert math.tan(psi) == pytest.approx(fk["aim_y"] / P["free_kick_dist_m"])  # facing the aim point on the line
-    assert f.command("blue") == ("goto", (x, y, psi, WALK_VX)) and f.command("red") == ("brain", "defend")
+    assert f.command("blue") == ("goto", (x, y, psi, WALK_VX))
+    # the goalie: on its goal line, out of position on the side away from the aim, until the ball is kicked
+    kx, ky, kyaw = fk["keeper"]
+    assert f.command("red") == ("goto", (kx, ky, kyaw, WALK_VX))
+    assert kx == pytest.approx(HL - P["free_kick_keeper_dist_m"]) and ky * fk["aim_y"] < 0
+    assert abs(ky) == P["free_kick_keeper_y_m"] and abs(fk["aim_y"]) == pytest.approx(0.15)
     assert f.waiting() == ["Blue to the free-kick spot"]
     r = fk_flow("red")                                                          # mirrored: blue keeps the west goal
-    assert r.fk["ball"][0] == pytest.approx(-HL + P["free_kick_dist_m"]) and r.command("blue") == ("brain", "defend")
+    assert r.fk["ball"][0] == pytest.approx(-HL + P["free_kick_dist_m"]) and r.command("blue")[0] == "goto"
 
 
 def test_place_stage_gate_on_the_live_paw_and_waiting_words():
@@ -90,24 +96,24 @@ def test_place_stage_gate_on_the_live_paw_and_waiting_words():
     step(f, 0.0, DT, poses, debug={"blue": {"done": True}})
     assert fk["stage"] == "place" and f.command("blue") == ("stop", "fk_place")
     _, t = step(f, 0.0, 0.3, poses)                                            # ball unseen
-    assert f.waiting() == ["ball at Blue's right paw"] and fk["ball_off_m"] is None
+    assert f.waiting() == ["ball at Blue's right paw, then KICK"] and fk["ball_off_m"] is None
     _, t = step(f, t, t + 2.0, poses, ball=(fk["ball"][0] + 0.08, fk["ball"][1]))
-    assert fk["stage"] == "place" and f.waiting() == ["ball at Blue's right paw (8 cm off)"]
+    assert fk["stage"] == "place" and f.waiting() == ["ball at Blue's right paw (8 cm off), then KICK"]
     assert f.json(t, P)["free_kick"]["ball_off_m"] == pytest.approx(0.08, abs=1e-3)
     moved = (fk["spot"][0] - 0.10, fk["spot"][1], fk["spot"][2])               # the robot stopped 10 cm short
     _, t = step(f, t, t + 2.0, {"blue": moved, "red": GOALIE}, ball=fk["ball"])
     assert fk["stage"] == "place"                                               # the gate follows the live pose
     tgt = f.json(t, P)["free_kick"]["ball_target"]
     _, t = step(f, t, t + 1.0, {"blue": moved, "red": GOALIE}, ball=tuple(tgt))
-    assert fk["stage"] == "countdown"
+    assert fk["stage"] == "place" and f.ball_ok                                 # in place; KICK starts it
 
 
 def test_go_now_in_the_place_stage_skips_the_ball_gate():
     f = fk_flow()
     assert not f.force_start(0.0)                                               # walk: nothing to skip
     step(f, 0.0, DT, {"blue": f.fk["spot"], "red": GOALIE}, debug={"blue": {"done": True}})
-    assert f.fk["stage"] == "place" and f.force_start(0.1) and f.fk["stage"] == "countdown"
-    assert f.phase == "free_kick" and f.json(0.6, P)["countdown_left"] == pytest.approx(0.5)
+    assert f.fk["stage"] == "place" and f.force_start(0.1) and f.fk["stage"] == "kick"   # KICK fires at once
+    assert f.phase == "free_kick" and f.fk["t_sent"] == 0.1
 
 
 # ---- results -------------------------------------------------------------------------------------------------
@@ -115,18 +121,17 @@ def test_goal_does_not_count_and_the_kicker_gets_the_first_ball():
     f = fk_flow()
     t, poses, b = to_kick(f)
     kid = f.fk["id"]
-    assert f.command("blue") == ("kick", {"id": kid, "side": "right"}) and action_label({}, "kick") == "kicking"
+    assert f.command("blue") == ("kick", {"id": kid, "side": "right", "fire": True}) and action_label({}, "kick") == "kicking"
     _, t = step(f, t, t + 1.0, poses, ball=b, kicks=status(f, "blending"))
     assert f.fk["stage"] == "kick" and f.waiting() == ["kick"]
     evs, t = step(f, t, t + DT, poses, ball=(HL + 0.2, 0.1), goals=["blue"], kicks=status(f, "playing"))
     assert evs == ["free_kick:goal"] and f.fk["result"] == "goal" and f.fk["winner"] == "blue"
     assert f.score == {"blue": 0, "red": 0} and f.goals == []                   # a free-kick goal is not a match goal
-    assert f.command("blue") == ("kick", {"id": kid, "side": "right"})          # the clip runs on: no abort
+    assert f.command("blue") == ("kick", {"id": kid, "side": "right", "fire": True})   # the clip runs on: no abort
     assert f.command("red") == ("stop", "fk_result")
-    _, t = step(f, t, t + FK_RESULT_S + 0.5, poses, ball=(HL + 0.2, 0.1), kicks=status(f, "returning"))
-    assert f.phase == "free_kick" and f.fk["stage"] == "result"                 # waits for the walker to come back
-    _, t = step(f, t, t + 2 * DT, poses, ball=(HL + 0.2, 0.1), kicks=status(f, "done"))
-    assert f.phase == "kickoff" and f.fb_due == "blue"
+    _, t = step(f, t, t + 30.0, poses, ball=(HL + 0.2, 0.1), kicks=status(f, "done"))
+    assert f.phase == "free_kick" and f.fk["stage"] == "result"                 # no time limit: waits for the operator
+    assert f.end_free_kick(t) and f.phase == "kickoff" and f.fb_due == "blue"   # END FREE KICK
     j = f.json(t, P)["free_kick"]
     assert j["result"] == "goal" and j["winner"] == "blue" and j["kick"]["phase"] == "done"   # kept for the UI
     # the first kickoff: both walk to their spots, the ball goes nearer the winner (blue: west), then play
@@ -178,8 +183,8 @@ def test_failed_kicks_give_no_winner_and_a_normal_kickoff():
     evs, t = step(f, t, t + DT, poses, ball=b, kicks=status(f, "refused", "walker not the only leg controller"))
     assert evs == ["free_kick:failed"] and f.fk["winner"] is None and "walker" in f.fk["why"]
     assert f.command("blue") == ("stop", "fk_result")                           # not asking: the app aborts
-    _, t = step(f, t, t + FK_RESULT_S + DT, poses, ball=b, kicks=status(f, "refused"))
-    assert f.phase == "kickoff" and f.fb_due is None
+    _, t = step(f, t, t + 2.5 + DT, poses, ball=b, kicks=status(f, "refused"))
+    assert f.fk["stage"] == "result" and f.end_free_kick(t) and f.phase == "kickoff" and f.fb_due is None
     g = fk_flow()                                                               # no status at all (old bridge)
     t, poses, b = to_kick(g)
     evs, t = step(g, t, t + FK_ACK_S + 0.1, poses, ball=b, kicks={"blue": None})
@@ -222,8 +227,54 @@ def test_abandoned_when_a_robot_drops_out_then_kickoff_without_a_hold():
     f = fk_flow()
     evs, t = step(f, 0.0, 0.5, {"blue": f.fk["spot"], "red": GOALIE}, out={"red": "no_link"})
     assert evs == ["free_kick:abandoned"] and f.fk["winner"] is None and "no_link" in f.fk["why"]
-    _, t = step(f, t, t + FK_RESULT_S + DT, {"blue": f.fk["spot"], "red": GOALIE})
-    assert f.phase == "kickoff" and f.fb_due is None and f.hold is None
+    _, t = step(f, t, t + 2.5 + DT, {"blue": f.fk["spot"], "red": GOALIE})
+    assert f.end_free_kick(t) and f.phase == "kickoff" and f.fb_due is None and f.hold is None
+
+
+def test_kicker_arms_in_the_place_stage_and_rearms_after_a_refusal():
+    f = fk_flow()
+    fk = f.fk
+    step(f, 0.0, DT, {"blue": fk["spot"], "red": GOALIE}, debug={"blue": {"done": True}})
+    assert fk["stage"] == "place" and not fk["arm"] and f.command("blue") == ("stop", "fk_place")   # still a moment
+    _, t = step(f, DT, DT + 1.1, {"blue": fk["spot"], "red": GOALIE})
+    old = fk["id"]
+    assert fk["arm"] and f.command("blue") == ("kick", {"id": old, "side": "right", "fire": False})
+    _, t = step(f, t, t + DT, {"blue": fk["spot"], "red": GOALIE}, kicks=status(f, "refused", "motion in the last 0.3 s"))
+    assert fk["id"] != old and not fk["arm"] and fk["rearms"] == 1 and "trying again" in fk["why"]
+    _, t = step(f, t, t + 1.1, {"blue": fk["spot"], "red": GOALIE})
+    assert fk["arm"] and fk["stage"] == "place" and f.command("blue")[1]["fire"] is False
+    # it does not switch controllers for ever beside the operator: after FK_REARM_MAX more refusals no more arming,
+    # a fresh id, and KICK then does the whole kick (switch, blend, clip) as a kick without arming always did
+    for n in range(2, FK_REARM_MAX + 2):
+        _, t = step(f, t, t + DT, {"blue": fk["spot"], "red": GOALIE}, kicks=status(f, "failed", "kick controller not ready"))
+        assert fk["rearms"] == n and not fk["arm"]
+        _, t = step(f, t, t + 1.1, {"blue": fk["spot"], "red": GOALIE})
+        assert fk["arm"] == (n <= FK_REARM_MAX), n
+    assert "no more tries" in fk["why"] and f.command("blue") == ("stop", "fk_place")
+    _, t = step(f, t, t + 5.0, {"blue": fk["spot"], "red": GOALIE})
+    last = fk["id"]
+    assert not fk["arm"] and fk["rearms"] == FK_REARM_MAX + 1 and fk["stage"] == "place"       # and it stays so
+    assert f.force_start(t) and f.command("blue") == ("kick", {"id": last, "side": "right", "fire": True})
+
+
+def test_keeper_walks_to_its_spot_then_holds_zero():
+    f = fk_flow()
+    fk = f.fk
+    assert f.command("red")[0] == "goto"                                        # walking to its start spot
+    step(f, 0.0, DT, {"blue": (0.0, 0.0, 0.0), "red": GOALIE}, debug={"red": {"done": True}})
+    assert fk["keeper_set"] and f.command("red") == ("stop", "fk_keeper")       # there: no heading touch-ups
+
+
+def test_end_free_kick_from_any_stage_and_the_keeper_holds_until_the_ball_moves():
+    f = fk_flow()                                                               # END in the walk: no winner
+    assert f.end_free_kick(0.0) and f.phase == "kickoff" and f.fb_due is None and not f.end_free_kick(0.1)
+    g = fk_flow()
+    t, poses, b = to_kick(g)
+    assert g.command("red") == ("stop", "fk_keeper")                           # after KICK: zero until the ball moves
+    _, t = step(g, t, t + 0.2, poses, ball=(b[0] + 0.3, b[1]), vel=(1.2, 0.0), kicks=status(g, "playing"))
+    assert g.fk["t_move"] is not None and g.command("red") == ("brain", "defend")   # kicked: it goes for the ball
+    assert g.end_free_kick(t) and g.phase == "kickoff"                         # END mid-kick: the app aborts it
+    assert g.command("blue")[0] == "goto"
 
 
 # ---- operator: pause / resume / reset ---------------------------------------------------------------------------
@@ -340,7 +391,7 @@ def test_sim_free_kick_end_to_end(sim_app):
         return app.flow.phase == "play"
 
     assert run_app(app, clk, watch, 80.0), stages
-    assert stages[:6] == ["walk", "place", "countdown", "kick", "result", "kickoff"], stages
+    assert stages[:5] == ["walk", "place", "kick", "result", "kickoff"], stages
     assert stages[-2:] == ["countdown", "play"]
     legs = [e for e in app.sim.events if e.get("type") == "leg_kick"]
     assert len(legs) == 1 and legs[0]["hit"] and legs[0]["robot"] == "blue" and legs[0]["v"] == 1.3
@@ -371,13 +422,39 @@ def test_sim_stop_mid_kick_aborts_the_kick(sim_app):
     with app.lock:
         assert app._play_action("kickoff", {})["ok"]
     assert run_app(app, clk, lambda: app.flow.phase == "free_kick" and app.flow.fk["stage"] == "kick", 40.0)
-    assert run_app(app, clk, lambda: (app.sim.kick_status("blue") or {}).get("phase") == "blending", 2.0)
+    assert run_app(app, clk, lambda: (app.sim.kick_status("blue") or {}).get("phase") == "playing", 2.0)   # armed, fired
     kid = app.flow.fk["id"]
-    assert app.kick_want == {"blue": {"id": kid, "side": "right"}} and app.cmds["blue"].tag == "kick"
+    assert app.kick_want == {"blue": {"id": kid, "side": "right", "fire": True}} and app.cmds["blue"].tag == "kick"
     assert app.stop()["paused"]
     assert app.sim.kick_status("blue")["phase"] == "returning"                  # back to the walker at once
     assert run_app(app, clk, lambda: app.sim.kick_status("blue")["phase"] == "aborted", 6.0)
     assert not [e for e in app.sim.events if e.get("type") == "leg_kick"]      # the clip never reached the ball
+    with app.lock:
+        assert app._play_action("resume", {})["ok"]
+    assert app.flow.phase == "free_kick" and app.flow.fk["stage"] == "walk" and app.flow.fk["id"] != kid
+
+
+def test_sim_p_while_the_kicker_is_armed_pauses_and_never_kicks(sim_app):
+    """The pause key while the ball is being placed (the kicker armed in the kick pose, a hand at its paw) pauses:
+    the armed kick is aborted, the leg never swings, Resume starts the free kick again. KICK is a button with no key
+    (was: P fired the kick at once in this stage, match.start_now)."""
+    from fc import ops
+    app, clk = sim_app
+    with app.lock:
+        assert app._play_action("kickoff", {})["ok"]
+    assert run_app(app, clk, lambda: app.flow.phase == "free_kick" and app.flow.fk["stage"] == "place", 40.0)
+    kid = app.flow.fk["id"]
+    app.test["fk_go"] = kid                                                     # the sim operator does not press KICK
+    assert run_app(app, clk, lambda: (app.sim.kick_status("blue") or {}).get("phase") == "armed", 10.0)
+    assert run_app(app, clk, lambda: False, 2.0) is False and app.sim.kick_status("blue")["phase"] == "armed"   # it waits
+    with app.lock:
+        av = ops.availability(app)
+    p_ops = [o.name for o in ops.REGISTRY.values() if o.key == "P" and av[o.name]["enabled"]]
+    assert p_ops == ["match.pause"] and av["match.kick"]["enabled"]
+    assert ops.call(app, "match.pause")["ok"] and app.flow.phase == "paused"
+    assert run_app(app, clk, lambda: app.sim.kick_status("blue")["phase"] == "aborted", 6.0)
+    assert not [e for e in app.sim.events if e.get("type") == "leg_kick"]      # the leg never swung
+    assert ops.call(app, "match.kick")["code"] == "unavailable"                 # no kick out of a pause
     with app.lock:
         assert app._play_action("resume", {})["ok"]
     assert app.flow.phase == "free_kick" and app.flow.fk["stage"] == "walk" and app.flow.fk["id"] != kid
@@ -418,7 +495,7 @@ def test_app_kick_requests_and_aborts_on_the_link():
         f = MatchFlow([BLUE, RED], F, 0.0, free_kick="blue", rng=random.Random(3), params=P)
         f.fk["stage"] = "kick"
         app.flow, app.kick_want = f, {}
-        assert app._kick_tick(13.0) == {"blue": {"id": f.fk["id"], "side": "right"}}
+        assert app._kick_tick(13.0) == {"blue": {"id": f.fk["id"], "side": "right", "fire": True}}
         assert "blue" not in app._kick_abort
         app.flow = None
     finally:

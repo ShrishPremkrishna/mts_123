@@ -80,16 +80,24 @@ def test_one_p_op_enabled_in_every_flow_phase(app):
                         ("paused", "match.resume")):
         app.flow.phase = phase
         assert enabled() == [want], phase
-    with app.lock:                  # the free kick: GO NOW only while it waits for the ball at the paw
+    with app.lock:                  # the free kick: P pauses in every stage. KICK swings the leg at once beside the
+        # hand that placed the ball, so it is a button with no key (match.kick), never what the pause key does
         app._play_action("end", {})
         app.params["free_kick"] = "blue"
     assert ops.call(app, "match.kickoff")["ok"] and app.flow.phase == "free_kick"
-    for stage, want in (("walk", "match.pause"), ("place", "match.start_now"), ("countdown", "match.pause"),
-                        ("kick", "match.pause"), ("result", "match.pause")):
+    assert ops.REGISTRY["match.kick"].key is None
+    for stage in ("walk", "place", "kick", "result"):
         app.flow.fk["stage"] = stage
-        assert enabled() == [want], stage
+        assert enabled() == ["match.pause"], stage
+        with app.lock:
+            assert ops.availability(app)["match.kick"]["enabled"] == (stage == "place"), stage
+    app.flow.fk["stage"] = "walk"
+    assert ops.call(app, "match.kick")["code"] == "unavailable" and app.flow.fk["stage"] == "walk"
     app.flow.fk["stage"] = "place"
-    assert ops.call(app, "match.start_now")["ok"] and app.flow.fk["stage"] == "countdown"
+    assert ops.call(app, "match.start_now")["code"] == "unavailable" and app.flow.fk["stage"] == "place"
+    with app.lock:                  # the raw action is refused too (fc.ctl show go, an old page)
+        assert not app._play_action("start_now", {})["ok"] and app.flow.fk["stage"] == "place"
+    assert ops.call(app, "match.kick")["ok"] and app.flow.fk["stage"] == "kick"   # KICK fires at once
     assert ops.call(app, "match.pause")["ok"] and enabled() == ["match.resume"]
 
 

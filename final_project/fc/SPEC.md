@@ -75,7 +75,9 @@ without it ignore the field; bridges without it get the commanded-turn heading. 
 sessions, so a recorded session could be replayed until the laptop sends again.
 
 **Leg kick (Dec 2, additive, `v` stays 2, off unless the stack started with `--kick on`).** A packet may carry
-`"kick": {"id": "<[A-Za-z0-9_.-]{1,32}>", "side": "left"|"right"}` (request) or `"kick": {"id": "...", "abort": true}`
+`"kick": {"id": "<[A-Za-z0-9_.-]{1,32}>", "side": "left"|"right"[, "fire": bool]}` (request; `fire` false = switch
+in and hold the kick pose, phase `armed`, until the same id comes with `fire` true; absent = true) or
+`"kick": {"id": "...", "abort": true}`
 under the MAC. A packet with `kick` has `vx = vy = wz = 0`: the bridge refuses nonzero motion with `kick`, any
 other key, side or id as a bad packet (`bad_kick`, not acked). `estop: true` wins over `kick`. A NEW id (not among
 the last 32 ids this bridge process took) starts one kick if every precondition holds (robot/README.md "Free-kick leg kick"), else
@@ -85,7 +87,7 @@ laptop loss the clip finishes and the bridge returns to the walker by itself. Th
 every packet while it wants the kick (UDP can lose packets).
 Ack (once any id was seen; it keeps the last id's final state until a new id):
 `"kick": {"id", "side", "phase", "ok", "why", "ms"}`, `phase` in
-`switching|blending|playing|returning|done|aborted|failed|refused` (terminal: `done`, `aborted`, `failed`,
+`switching|blending|armed|playing|returning|done|aborted|failed|refused` (terminal: `done`, `aborted`, `failed`,
 `refused`), `ok` true only for `done`, false for the other terminal phases, null while running; `why` = short
 reason or null; `ms` = ms since the bridge took the id. The ack `bridge` block adds `"kick_ctl"`: the kick
 controller name, or null (no kick controller: every request ends `refused`). While a kick runs the ack `hold`

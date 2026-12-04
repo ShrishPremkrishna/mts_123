@@ -135,6 +135,7 @@ KICK_CLIP_CAP_S = 5.0     # from the last publish: the clip must be over by then
 KICK_CLIP_TAIL_S = 0.3    # after clip_status is back at stand_idle
 KICK_RETURN_TRIES = 2     # STRICT switch back tries, then the R3 action
 KICK_RECENT_IDS = 32      # ids seen; a seen id never starts a kick again
+KICK_ARM_TTL_S = 1.0      # armed (in the kick pose, waiting for fire): no request for the id this long -> walker
 DEFAULT_KEY_FILE = "~/fc-v1/robot/link.key"
 DEFAULT_STATE_FILE = "~/fc-v1/run/bridge_state.json"
 DEFAULT_LATCH_FILE = "~/fc-v1/run/estop.json"
@@ -203,7 +204,7 @@ class Cmd:
     t: float
     clamped: bool
     estop: bool = False
-    kick: tuple | None = None   # (id, side, abort): side "left"|"right" for a request, None with abort True
+    kick: tuple | None = None   # (id, side, abort, fire): side "left"|"right" for a request, None with abort True
 
 
 class PacketError(ValueError):
@@ -270,14 +271,17 @@ def parse_packet(data: bytes, key: bytes, default_ttl: float = DEFAULT_TTL, max_
 
 
 def parse_kick(value) -> tuple | None:
-    """(id, side, abort) from a packet's "kick" value, or None if malformed.
-    {"id", "side": "left"|"right"} = request; {"id", "abort": true} = abort that id. No other keys."""
+    """(id, side, abort, fire) from a packet's "kick" value, or None if malformed.
+    {"id", "side": "left"|"right"[, "fire": bool]} = request (fire false: switch in and hold the kick pose, "armed";
+    fire true or absent: play the clip as soon as the kick controller is ready); {"id", "abort": true} = abort that id.
+    No other keys."""
     if not isinstance(value, dict) or not isinstance(value.get("id"), str) or not _ID_RE.match(value["id"]):
         return None
-    if set(value) == {"id", "side"} and value["side"] in KICK_SIDES:
-        return (value["id"], value["side"], False)
+    if set(value) in ({"id", "side"}, {"id", "side", "fire"}) and value["side"] in KICK_SIDES \
+            and isinstance(value.get("fire", True), bool):
+        return (value["id"], value["side"], False, value.get("fire", True))
     if set(value) == {"id", "abort"} and value["abort"] is True:
-        return (value["id"], None, True)
+        return (value["id"], None, True, False)
     return None
 
 
@@ -745,7 +749,9 @@ class KickPlay:
                   No answer in KICK_SWITCH_S -> ("list",) and decide from a fresh list; no list in
                   KICK_LIST_S -> ("r3", why): state unknown, legs off.
       blending    hold zero for kick_blend_s, then wait for the kick controller's clip_status and a subscriber
-                  on its clip topic (cap + KICK_BLEND_CAP_S -> returning, ends failed).
+                  on its clip topic (cap + KICK_BLEND_CAP_S -> returning, ends failed). Then playing, or
+      armed       (request fire false) hold the kick pose (stand_idle) until touch(fire true) for the same id ->
+                  playing at once; no request for the id in KICK_ARM_TTL_S (laptop lost) -> returning (aborted).
       playing     ("publish", "kick_<side>") once, once more if clip_status does not show it within
                   KICK_CLIP_RETRY_S; over KICK_CLIP_TAIL_S after clip_status is back at stand_idle (ends done);
                   cap KICK_CLIP_CAP_S from the first publish (ends failed).
@@ -776,6 +782,8 @@ class KickPlay:
         self._pubs = 0
         self._kick_seen = False
         self._over_t: float | None = None
+        self.fire = True                     # False: stop in "armed" after the blend until touch(fire=True)
+        self._last_req = 0.0                 # last request seen for the running id (armed dead-man)
 
     @property
     def running(self) -> bool:
@@ -788,7 +796,7 @@ class KickPlay:
 
     def active_legs(self) -> list[str] | None:
         """The leg controller this kick knows to be active (for the IMU lie-down's STRICT switch), else None."""
-        if self.phase in ("blending", "playing") or (self.phase == "returning" and self._sub in ("list", "answer")):
+        if self.phase in ("blending", "armed", "playing") or (self.phase == "returning" and self._sub in ("list", "answer")):
             return [self.ctl]
         if self.phase == "returning" and self._sub == "hold":
             return [self.walker]
@@ -802,17 +810,29 @@ class KickPlay:
                 "ms": int(round(max(0.0, now - self._t0) * 1000))}
 
     # ---- inputs
-    def request(self, now: float, kid: str, side: str, refusal: str | None) -> list:
-        if kid in self._seen or self.running:   # same id: nothing; a new id waits until this kick has ended
+    def request(self, now: float, kid: str, side: str, refusal: str | None, fire: bool = True) -> list:
+        if kid in self._seen or self.running:   # same id: nothing (see touch); a new id waits until this kick ends
             return []
         self._seen = (self._seen + [kid])[-KICK_RECENT_IDS:]
         self.id, self.side, self.why, self._t0, self._end = kid, side, None, now, None
+        self.fire, self._last_req = fire, now
         if refusal or not self.ctl or side not in KICK_SIDES:
             self.phase, self.why = "refused", refusal or "bad request"
             return []
         self._token += 1
         self._enter("switching", now, "answer")
         return [("switch_in", self._token, [self.ctl], [self.walker])]
+
+    def touch(self, now: float, kid: str, fire: bool) -> list:
+        """The laptop's request again for the running id: keeps an armed kick alive; fire true plays it now."""
+        if kid != self.id or not self.running:
+            return []
+        self._last_req = now
+        if fire and not self.fire:
+            self.fire = True
+            if self.phase == "armed":
+                return self._play(now)
+        return []
 
     def abort(self, now: float, kid: str, why: str = "laptop abort") -> list:
         if kid != self.id or not self.running:
@@ -876,7 +896,7 @@ class KickPlay:
             self._token += 1
             self._sub, self._ts = "answer", now
             return [("switch_out", self._token, [] if walker_on else [self.walker], [self.ctl])]
-        if self.phase in ("blending", "playing") and asked >= self._t and not kick_on:
+        if self.phase in ("blending", "armed", "playing") and asked >= self._t and not kick_on:
             self._final("aborted", "walker re-activated (gamepad X?)" if walker_on else "no leg controller active (R3?)")
         return []
 
@@ -894,11 +914,16 @@ class KickPlay:
             el = now - self._t
             fresh_clip = self._clip is not None and self._clip[1] >= self._t
             if el >= self.kick_blend_s and fresh_clip and clip_subs > 0:
-                self._enter("playing", now, None)
-                self._pub_t, self._pubs, self._kick_seen, self._over_t = now, 1, False, None
-                return [("publish", "kick_%s" % self.side)]
+                if not self.fire:
+                    self._enter("armed", now, None)
+                    return []
+                return self._play(now)
             if el >= self.kick_blend_s + KICK_BLEND_CAP_S:
                 return self._return(now, "failed", "kick controller not ready (no clip_status or no clip subscriber)")
+            return []
+        if self.phase == "armed":
+            if now - self._last_req >= KICK_ARM_TTL_S:
+                return self._return(now, "aborted", "no kick request for %.1f s while armed (laptop lost?)" % KICK_ARM_TTL_S)
             return []
         if self.phase == "playing":
             if self._over_t is not None and now - self._over_t >= KICK_CLIP_TAIL_S:
@@ -919,6 +944,11 @@ class KickPlay:
         return []
 
     # ---- internals
+    def _play(self, now: float) -> list:
+        self._enter("playing", now, None)
+        self._pub_t, self._pubs, self._kick_seen, self._over_t = now, 1, False, None
+        return [("publish", "kick_%s" % self.side)]
+
     def _enter(self, phase: str, now: float, sub: str | None) -> None:
         self.phase, self._t, self._ts, self._sub = phase, now, now, sub
 
@@ -1684,13 +1714,16 @@ def main(argv=None) -> int:
                     req = core.take_kick()
                     if req is not None and req[2]:
                         kick_acts += kick.abort(now, req[0])
+                    elif req is not None and req[0] == kick.id and kick.running:
+                        kick_acts += kick.touch(now, req[0], req[3])
                     elif req is not None:
                         gz = yaw_rate.ack(now, imu)
                         kick_acts += kick.request(now, req[0], req[1], kick_refusal(
                             args.kick or None, args.walker, legs, ctl["states"],
                             None if ctl["t"] is None else now - ctl["t"], core.estopped, core.parked,
                             state["hold"], imu_lie is not None and imu_lie.active, core.still_for(now),
-                            gz["wz"] if gz is not None and gz["ms"] <= 200 else None, switch_cli.service_is_ready()))
+                            gz["wz"] if gz is not None and gz["ms"] <= 200 else None, switch_cli.service_is_ready()),
+                            fire=req[3])
                     kick_acts += kick.step(now, clip_pub.get_subscription_count() if clip_pub is not None else 0)
                 if (kick.id, kick.phase) != kick_was:
                     print(f"[bridge] KICK {kick.id} {kick.side}: {kick_was[1] if kick_was[0] == kick.id else None} -> "

@@ -48,14 +48,16 @@ FLOW_DEFAULTS = {
     "free_kick": "off",          # before the first kickoff (two robots): off | blue | red (kicker) | toss
     "free_kick_foot": "right",   # kicking paw: right | left (right is the foot proven on the stock stack)
     "free_kick_dist_m": 0.9,     # ball centre to the goalie's goal line, on the goal centre line
-    "free_kick_aim_m": 0.45,     # the kicker aims this far off the goal centre (side drawn at random): past the
-                                 # keeper's reach (a sideways Pupper covers ~0.27 m each side), inside the post
+    "free_kick_aim_m": 0.15,     # the kicker aims this far off the goal centre, on free_kick_aim_side (owner Dec 3:
+                                 # "slightly middle right"); the keeper starts on the other side (free_kick_keeper_y_m)
     "free_kick_aim_side": "foot",    # foot | random | left | right (the kicker's own side). foot = the kicking
                                      # paw's side: a right-paw kick pushes the ball right (sim -3.4 deg, Nov 16);
                                      # aimed the other way it bends back into the keeper (sim Dec 3: 0 of 9 scored)
     "free_kick_place_tol_m": 0.06,   # placed ball centre within this of the paw target (camera gate)
     # the goalie during the free kick only (show): it moves toward the ball, late and slow, so the shot can go in
-    "free_kick_keeper_dist_m": 0.12,  # guard line this far in front of the goal line (play: goalie_dist 0.25)
+    "free_kick_keeper_dist_m": 0.12,  # on the goal line: its centre this far in front of it (play: goalie_dist 0.25)
+    "free_kick_keeper_y_m": 0.25,     # ...and this far off the goal centre on the side away from the aim, until the
+                                      # ball moves (it starts out of position: the shot passes before it gets there)
     "free_kick_keeper_vmax": 0.15,    # top speed along the line, m/s (play: goalie_vmax 0.45)
     "free_kick_keeper_lag_s": 0.5,    # reacts to the ball as it was this long ago (play preset: gk_lag_s)
     "free_kick_ball_m": 0.4,     # first kickoff after a free kick: the ball spot this far toward the winner's side
@@ -65,7 +67,8 @@ FLOW_LIMITS = {"countdown_s": (0.0, 10.0), "goal_pause_s": (0.5, 10.0), "ball_se
                "celebrate_s": (0.5, 6.0), "celebrate_wz": (0.3, 2.0), "pause_end_s": (10.0, 1800.0),
                "free_kick_dist_m": (0.6, 1.6), "free_kick_aim_m": (0.0, 0.5), "free_kick_place_tol_m": (0.02, 0.20),
                "free_kick_keeper_dist_m": (0.12, 0.4), "free_kick_keeper_vmax": (0.05, 0.45),
-               "free_kick_keeper_lag_s": (0.0, 1.0), "free_kick_ball_m": (0.0, 0.8)}
+               "free_kick_keeper_lag_s": (0.0, 1.0), "free_kick_ball_m": (0.0, 0.8),
+               "free_kick_keeper_y_m": (0.0, 0.5)}
 RESTART_MODES = ["ball_rest", "kickoff"]
 FLOW_CHOICES = {"celebrate_style": ["none", "spin", "wiggle"], "celebrate_other": ["still", "walk"],
                 "free_kick": ["off", "blue", "red", "toss"], "free_kick_foot": ["right", "left"],
@@ -79,12 +82,13 @@ CEL_SLACK_M = 0.08        # ...spin only this far inside it (a scoring robot coa
 CEL_WIGGLE_S = 0.35       # wiggle: turn direction flips this often
 JOBS = ["auto", "attack", "defend"]
 # Free kick (MatchFlow phase "free_kick")
-FK_RESULT_S = 2.5         # result banner at least this long
-FK_RESULT_CAP_S = 10.0    # ...and at most this much longer while the kicker's walker comes back (2 + 2 s)
 FK_JUDGE_S = 5.0          # after the ball first moves: no goal by then = no goal
 FK_NO_KICK_S = 28.0       # after the kick request: the ball never moved and no terminal status = the kick failed
                           # (longer than the bridge's own worst case, ~22 s with the 2 + 2 s slot, so its "failed" decides first)
 FK_ACK_S = 1.5            # no kick status at all this long after the request = the kick failed
+FK_ARM_DELAY_S = 1.0      # place stage: the kicker stands still this long, then switches into the kick pose (armed)
+FK_REARM_MAX = 3          # arming that ends (refused / failed / link gap) is tried again this often, then no more
+                          # controller switching while the ball is placed: KICK does the whole kick (switch, blend, clip)
 FK_MOVED_M = 0.10         # the ball moved this far from where it rested (or rolls at FK_MOVED_V) = kicked
 FK_MOVED_V = 0.3
 FK_BACK_M = 0.15          # ball this much farther from the goal line than its closest point = no goal
@@ -113,7 +117,7 @@ STOP_ACTION = {
     "wait_ball": "waiting for ball", "paused": "paused", "full_time": "full time", "idle": "idle",
     "celebrate": "celebrating", "warmup": "warming up", "rejoining": "back up: rejoining",
     "tilt": "tilted: holding speed", "fk_place": "waiting for the ball", "kick": "kicking",
-    "fk_result": "free kick over", "first_ball": "waits: other robot has the first ball",
+    "fk_result": "free kick over", "fk_keeper": "in goal, waiting for the kick", "first_ball": "waits: other robot has the first ball",
 }
 # brain phase -> ticker sentence (what it decided, in plain words)
 TICKER = {
@@ -281,10 +285,19 @@ class MatchFlow:
         if self.phase in ("kickoff", "restart"):
             self._set("countdown", now)
             return True
-        if self.phase == "free_kick" and self.fk["stage"] == "place":
-            self._fk_stage("countdown", now)
+        if self.phase == "free_kick" and self.fk["stage"] == "place":   # KICK: fire now (no countdown)
+            self._fk_stage("kick", now)
+            self.fk.update(t_sent=now, b0=None)
             return True
         return False
+
+    def end_free_kick(self, now: float) -> bool:
+        """Operator END FREE KICK: straight to the kickoff, from any free-kick stage. The first ball goes to the
+        result so far (goal: the kicker; saved / missed: the goalie; none yet: nobody); a running kick is aborted."""
+        if self.phase != "free_kick" or not self.fk:
+            return False
+        self._fk_end(now)
+        return True
 
     def spot(self, rid: str) -> tuple[float, float, float]:
         return kickoff_spot(self.cfg[rid].team, self.field, self.frac)
@@ -443,11 +456,14 @@ class MatchFlow:
         psi = math.atan2(ay - by, xg - bx)
         px, py = PAW[foot]
         c, sn = math.cos(psi), math.sin(psi)
+        # the goalie's start: on the goal line, away from the aim side, its back to the aim (it must turn or back up)
+        gy = (-1.0 if ay > 0 else 1.0) * p["free_kick_keeper_y_m"]
+        keeper = (xg - s * p["free_kick_keeper_dist_m"], gy, math.pi / 2 if gy >= 0 else -math.pi / 2)
         fk.update(stage="walk", t=now, id=f"{self.rng.getrandbits(32):08x}", foot=foot, aim_y=ay,
                   spot=(bx - (c * px - sn * py), by - (sn * px + c * py), psi), ball=(bx, by), target=(bx, by),
                   ball_off_m=None, kick=None, result=None, winner=None, why=None, asking=False, b0=None, b_rest=None,
                   t_sent=None, t_move=None, t_seen=None, t_done=None, min_depth=None, near=False,
-                  ball_m=p["free_kick_ball_m"])
+                  ball_m=p["free_kick_ball_m"], keeper=keeper, keeper_set=False, arm=False, arm_after=None, rearms=0)
 
     def _fk_stage(self, stage: str, now: float) -> None:
         self.fk.update(stage=stage, t=now)
@@ -457,13 +473,21 @@ class MatchFlow:
     def _fk_command(self, rid: str) -> tuple[str, object]:
         fk, st = self.fk, self.fk["stage"]
         if rid != fk["krid"]:
-            return ("stop", "fk_result") if st == "result" else ("brain", "defend")
+            if st == "result":
+                return "stop", "fk_result"
+            if fk["t_move"] is not None:   # the ball is kicked: now it goes for it (slow and late, app.py)
+                return "brain", "defend"
+            if fk.get("keeper_set") or st == "kick":
+                return "stop", "fk_keeper"     # still on its spot: zero until the ball moves (no heading touch-ups)
+            return "goto", (*fk["keeper"], WALK_VX)
         if st == "walk":
             return "goto", (*fk["spot"], WALK_VX)
+        if st == "place" and fk["arm"]:   # in the kick pose while the ball is placed: KICK only fires the clip
+            return "kick", {"id": fk["id"], "side": fk["foot"], "fire": False}
         if st == "kick" or (st == "result" and fk["asking"]):
             # the result stage keeps asking for the same id while the kick runs: a dropped request means abort
-            return "kick", {"id": fk["id"], "side": fk["foot"]}
-        return "stop", {"place": "fk_place", "countdown": "countdown"}.get(st, "fk_result")
+            return "kick", {"id": fk["id"], "side": fk["foot"], "fire": True}
+        return "stop", "fk_place" if st == "place" else "fk_result"
 
     def _paw_target(self, world: World | None, now: float) -> tuple[float, float] | None:
         """Where the ball centre goes, from the kicker's live pose (None when the pose is older than 0.6 s)."""
@@ -477,7 +501,6 @@ class MatchFlow:
     def _free_kick(self, now: float, world: World | None, debug: dict, goals: list[str], p: dict,
                    kicks: dict) -> list[str]:
         fk, st = self.fk, self.fk["stage"]
-        el = now - fk["t"]
         k = kicks.get(fk["krid"])
         if isinstance(k, dict) and k.get("id") == fk["id"]:
             fk["kick"] = {"phase": k.get("phase"), "why": k.get("why")}
@@ -487,17 +510,27 @@ class MatchFlow:
             if fk["kicker"] in goals and fk["result"] in ("saved", "missed", "unclear"):   # a late roll-in
                 return self._fk_result(now, "goal", fk["kicker"], "goal")
             fk["asking"] = fk["asking"] and not self._kick_over()
-            if el >= FK_RESULT_S and (self._kick_over() or el >= FK_RESULT_S + FK_RESULT_CAP_S):
-                self._fk_end(now)
-            return []
+            return []          # the result stays until the operator presses END FREE KICK (no time limit)
         # "rejoining" is the 2 s zero hold after a Get up / Ready (Resume right after it is the normal path): wait it out
         gone = [r for r in (fk["krid"], fk["grid"]) if r in self.out and self.out[r] != "rejoining"]
         if gone:
             return self._fk_result(now, "abandoned", None, f"{name(gone[0])}: {self.out[gone[0]]}")
+        if st in ("walk", "place") and (debug.get(fk["grid"]) or {}).get("done"):
+            fk["keeper_set"] = True    # the goalie reached its start spot: it holds still from now on
         if st == "walk":
             if (debug.get(fk["krid"]) or {}).get("done"):
                 self._fk_stage("place", now)
+                fk["arm_after"] = now + FK_ARM_DELAY_S
         elif st == "place":
+            ph = (fk["kick"] or {}).get("phase")
+            if not fk["arm"] and fk["arm_after"] is not None and now >= fk["arm_after"]:
+                fk["arm"] = True
+            elif fk["arm"] and ph in KICK_TERMINAL:   # arming refused / failed / ended: a new id, and try again
+                again = fk["rearms"] < FK_REARM_MAX   # ...FK_REARM_MAX times; then KICK does the whole kick
+                fk["why"] = (f"arming {ph}: {(fk['kick'] or {}).get('why')}; "
+                             + ("trying again" if again else "no more tries, KICK does the whole kick (~7 s)"))
+                fk.update(id=f"{self.rng.getrandbits(32):08x}", kick=None, arm=False,
+                          arm_after=now + FK_ARM_DELAY_S if again else None, rearms=fk["rearms"] + 1)
             tgt = self._paw_target(world, now)
             if tgt is not None:
                 fk["target"] = tgt
@@ -505,14 +538,8 @@ class MatchFlow:
             fk["ball_off_m"] = None if off is None else round(off, 3)
             rest = self._ball_at_rest(world, now, p, centre=False)
             self.ball_ok = rest and off is not None and off <= p["free_kick_place_tol_m"]
-            if self.ball_ok:
+            if self.ball_ok:   # shown only: the operator presses KICK (no time limit, owner Dec 3)
                 fk["b_rest"] = (fresh.x, fresh.y)
-                self._fk_stage("countdown", now)
-        elif st == "countdown":
-            if el >= p["countdown_s"]:
-                fk["b0"] = (fresh.x, fresh.y) if fresh else fk["b_rest"]
-                self._fk_stage("kick", now)
-                fk["t_sent"] = now
         elif st == "kick":
             if fk["kicker"] in goals:
                 return self._fk_result(now, "goal", fk["kicker"], "goal")
@@ -612,7 +639,8 @@ class MatchFlow:
                 return [f"{k} to the free-kick spot"]
             if fk["stage"] == "place":
                 off = fk["ball_off_m"]
-                return [f"ball at {k}'s {fk['foot']} paw" + ("" if off is None else f" ({off * 100:.0f} cm off)")]
+                return [f"ball at {k}'s {fk['foot']} paw" + ("" if off is None else f" ({off * 100:.0f} cm off)")
+                        + ", then KICK"]
             return ["kick"] if fk["stage"] == "kick" else []
         if self.phase == "kickoff":
             w = [f"{name(r)} to its spot" for r, ok in self.in_pos.items() if not ok]
@@ -631,14 +659,13 @@ class MatchFlow:
         return {"stage": fk["stage"], "kicker": fk["kicker"], "goalie": fk["goalie"], "foot": fk["foot"],
                 "aim_y": r(fk["aim_y"]), "spot": [r(v) for v in fk["spot"]], "ball_target": [r(v) for v in fk["target"]],
                 "ball_off_m": fk["ball_off_m"], "kick": dict(fk["kick"]) if fk["kick"] else None,
-                "result": fk["result"], "winner": fk["winner"], "why": fk["why"]}
+                "result": fk["result"], "winner": fk["winner"], "why": fk["why"], "arm": fk["arm"]}
 
     def json(self, now: float, params: dict) -> dict:
         p = {**FLOW_DEFAULTS, **params}
         el = now - self.t_phase
         pl = self.pause_end_left(now, p)
-        fk_cd = self.phase == "free_kick" and self.fk and self.fk["stage"] == "countdown"
-        cd = el if self.phase == "countdown" else now - self.fk["t"] if fk_cd else None
+        cd = el if self.phase == "countdown" else None
         return {"phase": self.phase, "phase_s": round(el, 2), "paused_from": self.paused_from,
                 "pause_why": self.pause_why if self.phase == "paused" else None,
                 "pause_end_left": None if pl is None else round(pl, 1), "pause_end_s": p["pause_end_s"],

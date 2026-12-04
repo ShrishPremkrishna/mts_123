@@ -48,8 +48,9 @@ def played(t=0.0, side="right"):
 
 def test_kick_request_and_abort_parse():
     c = db.parse_packet(pkt(kick={"id": "a1b2c3d4", "side": "right"}), KEY)
-    assert c.kick == ("a1b2c3d4", "right", False) and (c.vx, c.vy, c.wz) == (0.0, 0.0, 0.0)
-    assert db.parse_packet(pkt(kick={"id": "a1", "abort": True}), KEY).kick == ("a1", None, True)
+    assert c.kick == ("a1b2c3d4", "right", False, True) and (c.vx, c.vy, c.wz) == (0.0, 0.0, 0.0)
+    assert db.parse_packet(pkt(kick={"id": "a1", "abort": True}), KEY).kick == ("a1", None, True, False)
+    assert db.parse_packet(pkt(kick={"id": "a1", "side": "left", "fire": False}), KEY).kick == ("a1", "left", False, False)
     assert db.parse_packet(pkt(), KEY).kick is None
 
 
@@ -57,6 +58,7 @@ def test_kick_request_and_abort_parse():
     {"id": "a1", "side": "middle"}, {"id": "a1"}, {"id": "", "side": "left"}, {"id": "a b", "side": "left"},
     {"id": "x" * 33, "side": "left"}, {"id": 5, "side": "left"}, {"id": "a1", "abort": False},
     {"id": "a1", "abort": 1}, {"id": "a1", "side": "left", "abort": True}, {"id": "a1", "side": "left", "x": 1},
+    {"id": "a1", "side": "left", "fire": 1}, {"id": "a1", "abort": True, "fire": True},
     "kick_right", None, [], True])
 def test_malformed_kick_is_bad_kick(kick):
     with pytest.raises(db.PacketError) as err:
@@ -84,7 +86,7 @@ def test_core_keeps_newest_kick_request_and_still_time():
     assert core.on_packet(pkt(seq=3, vx=0.2), 1.0)[0]
     assert core.on_packet(pkt(seq=4, kick={"id": "k1", "side": "right"}), 1.5)[0]
     assert core.still_for(1.5) == pytest.approx(0.25)                 # the motion ended at its ttl (1.25)
-    assert core.take_kick() == ("k1", "right", False) and core.take_kick() is None
+    assert core.take_kick() == ("k1", "right", False, True) and core.take_kick() is None
     assert core.tick(1.55) == (0.0, 0.0, 0.0)                         # the kick packet carries zero motion
     assert db.BridgeCore(KEY, "blue").still_for(0.0) == float("inf")   # never asked to move
 
@@ -93,7 +95,7 @@ def test_estopped_core_drops_kick_requests():
     core = db.BridgeCore(KEY, "blue")
     core.trip("link")
     assert core.on_packet(pkt(seq=1, kick={"id": "k1", "side": "right"}), 0.0)[0]
-    assert core.take_kick() == ("k1", "right", False)    # stored; the refusal says e-stopped (below)
+    assert core.take_kick() == ("k1", "right", False, True)    # stored; the refusal says e-stopped (below)
     assert db.kick_refusal(K, W, LEGS, standing(), 0.1, core.estopped, False, None, False, 9.0, 0.0) == "e-stopped"
 
 
@@ -365,3 +367,52 @@ def test_robot_policy_copy_is_byte_identical_to_the_trick_policy():
     da, db_ = open(a, "rb").read(), open(b, "rb").read()
     assert da == db_
     assert hashlib.sha256(da).hexdigest() == "9c841f2680d0747cb4fd484bd99218e2f661ac5e4257076f0a8027a76e22fc81"
+
+
+# ---------------------------------------------------------------- armed (free kick: blend while the ball is placed)
+def armed(t=0.0):
+    """Switched in and blended with fire false: holding the kick pose."""
+    kp = db.KickPlay(K, W)
+    acts = kp.request(t, "a1", "right", None, fire=False)
+    assert kp.switch_answer(t + 0.1, acts[0][1], True) == [] and kp.phase == "blending"
+    kp.on_clip(t + 1.0, "stand_idle")
+    kp.touch(t + 1.0, "a1", False)
+    assert kp.step(t + 1.6, clip_subs=1) == [] and kp.phase == "armed" and kp.active_legs() == [K]
+    return kp
+
+
+def test_armed_holds_until_fire_then_plays_at_once():
+    kp = armed()
+    for i in range(1, 30):                                       # the laptop repeats the request: stays armed
+        kp.touch(1.6 + 0.1 * i, "a1", False)
+        assert kp.step(1.6 + 0.1 * i, clip_subs=1) == [] and kp.phase == "armed"
+    assert kp.status(5.0)["phase"] == "armed" and kp.status(5.0)["ok"] is None
+    assert kp.touch(5.0, "a1", True) == [("publish", "kick_right")] and kp.phase == "playing"   # KICK: no wait
+    assert kp.touch(5.1, "a1", True) == []                       # repeats do nothing
+
+
+def test_fire_during_the_blend_plays_when_the_blend_ends():
+    kp = db.KickPlay(K, W)
+    acts = kp.request(0.0, "a1", "right", None, fire=False)
+    kp.switch_answer(0.1, acts[0][1], True)
+    kp.on_clip(1.0, "stand_idle")
+    assert kp.touch(1.2, "a1", True) == [] and kp.phase == "blending"
+    assert kp.step(1.6, clip_subs=1) == [("publish", "kick_right")] and kp.phase == "playing"
+
+
+def test_armed_returns_to_the_walker_when_the_laptop_goes_quiet():
+    kp = armed()
+    assert kp.step(1.0 + db.KICK_ARM_TTL_S - 0.01, clip_subs=1) == [] and kp.phase == "armed"
+    assert kp.step(1.0 + db.KICK_ARM_TTL_S + 0.01, clip_subs=1) == [("list",)]
+    assert kp.phase == "returning" and kp._end == "aborted" and "laptop" in kp.why
+
+
+def test_armed_abort_stop_and_lost_controller():
+    kp = armed()
+    assert kp.abort(2.0, "a1") == [("list",)] and kp.phase == "returning" and kp._end == "aborted"
+    kp = armed()
+    kp.stop(2.0, "e-stop (link)")
+    assert kp.phase == "aborted" and kp.touch(2.1, "a1", True) == []      # never plays after a stop
+    kp = armed()
+    kp.on_states(2.0, {K: "inactive", W: "inactive"}, asked=2.0)         # R3 took the legs
+    assert kp.phase == "aborted"

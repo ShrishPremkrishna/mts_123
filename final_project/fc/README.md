@@ -114,8 +114,8 @@ buttons not keys, no hidden menus). Everything is visible at 1280×800 and up, n
 - **Centre**: the field (camera or sim) with goal, countdown, paused and final overlays and the decision ticker.
 - **Game column**: **Start** (`match.play_here`: countdown, then play from where the robots and ball are; place the
   ball yourself), **Pause / Resume** (one button), **Restart** (`match.restart`: asks, new match at 0-0), **End**
-  (asks; the score so far is final). While a restart waits for the ball at rest, or a free kick waits for the ball
-  at the kicker's paw, the Pause slot is **Go now** (`match.start_now`). Between matches: **Who plays** (both / one robot: the one-robot fallback game) and the match
+  (asks; the score so far is final). While a restart waits for the ball at rest, the Pause slot is **Go now** (`match.start_now`); in the free kick it is
+  **KICK** (`match.kick`: a button with no key, the P key pauses there too), and **END FREE KICK** (`match.end_free_kick`) goes straight to the kickoff. Between matches: **Who plays** (both / one robot: the one-robot fallback game) and the match
   length; **Home all / Ready all** while a robot is at that step. Every button shows Sending / Sent / Not sent at once.
 - **Robot strip**: one card per robot, one state from `play.robot_state` (UNKNOWN → Check; OFF → **Home**, on the
   stand; HOMED → **Ready**, on the floor, never homes; READY; DOWN → the Get-up steps; ERROR; BUSY with its step and
@@ -190,17 +190,22 @@ tick logs `m` (phase, score, clock, touches) and new ticker lines `tk` to `event
 the show runs with whatever brain preset is loaded (`play`).
 
 Free kick (`free_kick`: off (default) | blue | red | toss; two robots only; Kickoff, Start and Pupper vs Pupper, never
-Restart): before the first kickoff the flow runs phase **free_kick** with stages walk → place → countdown → kick →
-result. The goalie plays `defend` throughout. The kicker walks (goto, `WALK_VX`) to the spot that puts its
-`free_kick_foot` paw target (`play.PAW`, right (0.258, −0.046) m in the body frame) on the ball spot
-`free_kick_dist_m` (0.9) in front of the goalie's goal line, facing a point `free_kick_aim_m` (0.30) off the goal centre
-(side at random). Place: the operator puts the ball at the paw; the stage ends when the ball is still within
-`free_kick_place_tol_m` (0.06) of the paw target from the kicker's live pose (GO NOW skips the gate). Kick: the app
+Restart): before the first kickoff the flow runs phase **free_kick** with stages walk → place → kick → result.
+The goalie walks to a start spot on its goal line, `free_kick_keeper_y_m` (0.25) off the centre on the side away from
+the aim, holds zero there, and plays `defend` (slow and late, `free_kick_keeper_*`) only once the ball has moved. The
+kicker walks (goto, `WALK_VX`) to the spot that puts its `free_kick_foot` paw target (`play.PAW`, right
+(0.258, −0.046) m in the body frame) on the ball spot `free_kick_dist_m` (0.9) in front of the goalie's goal line,
+facing a point `free_kick_aim_m` (0.15) off the goal centre on `free_kick_aim_side` (foot: the kicking paw's side).
+Place: the operator puts the ball at the paw; 1 s after it stops the kicker arms (kick request with `fire` false:
+it switches into the kick pose and waits; an arming that ends is tried again, `FK_REARM_MAX` 3 times, then KICK does
+the whole kick). Nothing starts by itself: the ball gate (`free_kick_place_tol_m` 0.06) is only shown. **KICK**
+(`match.kick`) fires the clip at once; **Pause** (P) works in every stage and aborts an armed or running kick. Kick: the app
 sends the kick request on the link (SPEC `kick` key; motion zero) until the flow stops asking; a request dropped while
 the kick runs (pause, STOP, Reset) gets an abort. Result: **goal** (kicker team) → the kicker gets the first ball;
 **saved** (keeper came within the radii + 0.12 m) / **missed** → the goalie gets it; **unclear** / **failed** /
-**abandoned** → a normal kickoff. A free-kick goal does not count in the score. In the first play the other robot holds
-(`first_ball`) until the winner touches the ball, the ball moves 0.2 m or 4 s pass. Flow JSON: `free_kick`,
+**abandoned** → a normal kickoff. The result stays until **END FREE KICK** (`match.end_free_kick`, any stage: straight
+to the kickoff; the first kickoff ball goes `free_kick_ball_m` toward the winner). A free-kick goal does not count in
+the score. Flow JSON: `free_kick`,
 `first_ball`; run log: one `{"type": "free_kick", ...}` event. The robot source refuses the start when the kicker (toss:
 both robots) reports no `kick_ctl` in its bridge ack. Sim: the referee holds the ball off the field during the walk,
 puts it at the paw, and `Sim` emulates the bridge kick (`kick_request` / `kick_status`, `leg_kick` with `sim_kick_v`

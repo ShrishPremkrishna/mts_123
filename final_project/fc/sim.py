@@ -305,23 +305,28 @@ class Sim:
         self.scheduled.sort(key=lambda e: e[0])
 
     # ------------------------------------------------------------------ leg kick
-    def kick_request(self, rid: str, kid: str, side: str) -> None:
-        """The bridge's kick request: a new id starts a kick (or ends "refused"); the same id again does nothing."""
+    def kick_request(self, rid: str, kid: str, side: str, fire: bool = True) -> None:
+        """The bridge's kick request: a new id starts a kick (or ends "refused"); fire false holds it "armed" after
+        the blend until the same id comes with fire true; the same id again only keeps it armed or fires it."""
         k = self.kicks.get(rid)
         if k is not None and k["id"] == kid:
+            if fire and not k["fire"] and k["phase"] not in KICK_TERMINAL:
+                k["fire"] = True
+                if k["phase"] == "armed":
+                    k["t_fire"] = self.t
             return
         why = ("not on the field" if rid not in self.bots else "bad side" if side not in PAW
                else "busy: another kick runs" if k is not None and k["phase"] not in KICK_TERMINAL else None)
         if why and k is not None and k["phase"] not in KICK_TERMINAL:
             return   # the running kick keeps its status (the bridge refuses the new id; one status block only)
         self.kicks[rid] = {"id": kid, "side": side, "phase": "refused" if why else "switching", "ok": False if why else None,
-                           "why": why, "t0": self.t, "t_ret": None, "hit": None}
+                           "why": why, "t0": self.t, "t_ret": None, "hit": None, "fire": fire, "t_fire": None}
 
     def kick_abort(self, rid: str, kid: str) -> None:
         """Abort for the running id: back to the walker now (ends "aborted")."""
         k = self.kicks.get(rid)
         if k is not None and k["id"] == kid and k["phase"] not in KICK_TERMINAL and k["phase"] != "returning":
-            k.update(phase="returning", t_ret=self.t, why="aborted")
+            k.update(phase="returning", t_ret=self.t, why="aborted", fire=True)
 
     def kick_status(self, rid: str) -> dict | None:
         k = self.kicks.get(rid)
@@ -340,6 +345,11 @@ class Sim:
                 continue
             el = self.t - k["t0"]
             t_play = KICK_SWITCH_S + KICK_BLEND_S
+            if k["phase"] != "returning" and el >= t_play and not k["fire"]:
+                k["phase"] = "armed"          # in the kick pose, waiting for fire
+                continue
+            if k["phase"] != "returning" and k["fire"] and k["t_fire"] is not None:
+                el = t_play + (self.t - k["t_fire"])   # fired from armed: the clip timeline starts now
             if k["phase"] != "returning":
                 if el >= t_play + KICK_QUEUE_S + KICK_CONTACT_S and k["hit"] is None:
                     k["hit"] = self.leg_kick(rid, k["side"]) if rid in self.bots else False

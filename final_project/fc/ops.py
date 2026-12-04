@@ -185,7 +185,7 @@ def _flow_phase(app):
 
 
 def _fk_place(app):
-    """The free kick waits for the ball at the kicker's paw (GO NOW skips that wait)."""
+    """The free kick waits for the operator's KICK (match.kick) with the ball at the kicker's paw."""
     f = app.flow
     return bool(f and f.phase == "free_kick" and f.fk and f.fk["stage"] == "place")
 
@@ -260,14 +260,17 @@ def _when_reposition(app):
 
 
 def _when_start_now(app):
-    if _flow_phase(app) in ("kickoff", "restart") or _fk_place(app):
+    if _flow_phase(app) in ("kickoff", "restart"):
         return {}
-    return {"reason": "only while waiting for kickoff, a restart or the free-kick ball"}
+    return {"reason": "only while waiting for kickoff or a restart"}
+
+
+def _when_kick(app):
+    return {} if _fk_place(app) else {"reason": "only while the free kick waits for the ball at the paw"}
 
 
 def _when_pause(app):
-    if _flow_phase(app) in ("countdown", "play", "goal", "celebrate") or (
-            _flow_phase(app) == "free_kick" and not _fk_place(app)):
+    if _flow_phase(app) in ("countdown", "play", "goal", "celebrate", "free_kick"):
         return {}
     return {"reason": "nothing to pause"}
 
@@ -342,11 +345,18 @@ def _restart(app, a):
     return _play(app, "restart")
 
 
-@op("match.start_now", "Start now", "Skip the wait for kickoff positions or a still ball (free kick: the wait for "
-    "the ball at the kicker's paw).", "match",
+@op("match.start_now", "Start now", "Skip the wait for kickoff positions or a still ball.", "match",
     key="P", safety="match", when=_when_start_now)
 def _start_now(app, a):
     return _play(app, "start_now")
+
+
+# no key: the kicker's leg swings at once, next to the hand that placed the ball. P pauses in every free-kick stage
+# (was: P = this op while the ball is placed, harmless when it only started a 3 s countdown)
+@op("match.kick", "Kick", "Free kick: the ball is at the kicker's paw, the kick plays now (no countdown).", "match",
+    safety="match", when=_when_kick)
+def _kick(app, a):
+    return _play(app, "kick")
 
 
 @op("match.pause", "Pause", "Everyone holds still; the clock stops. A pause nobody resumes ends the match after "
@@ -358,6 +368,17 @@ def _pause(app, a):
 @op("match.resume", "Resume", "Countdown, then play continues.", "match", key="P", safety="match", when=_when_resume)
 def _resume(app, a):
     return _play(app, "resume")
+
+
+def _when_end_free_kick(app):
+    f = app.flow
+    return {} if f and f.phase == "free_kick" else {"reason": "no free kick running"}
+
+
+@op("match.end_free_kick", "End free kick", "The free kick is over: straight to the kickoff (the first ball goes to "
+    "the result so far; a running kick is stopped).", "match", safety="match", when=_when_end_free_kick)
+def _end_free_kick(app, a):
+    return _play(app, "end_free_kick")
 
 
 @op("match.reposition", "Reset", "Robots walk back to their kickoff spots.", "match", key="R", safety="match",

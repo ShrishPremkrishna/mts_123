@@ -77,7 +77,7 @@ Untested changes to check on first use, with troubleshooting: [RUNBOOK "Untested
 | 17 | **One screen, by buttons only** (new Dec 2): Home all → Ready all → Start → Pause → Resume → Restart → It fell (on a robot standing still) → Get up → Resume → End | Every step from a visible button; nothing clipped on the projector; note anything confusing |
 | 18 | **Dec 3 fixes, one at a time** (RUNBOOK U14-U20; restage both robots first, owner's OK): lens at start, Pick colour on the still ball, Ready on both, one match | Each row's Pass; a failing one is switched off alone (its switch / commit in the row) |
 | 13 | **Gait mode** (optional, after 1 passes; [RUNBOOK](RUNBOOK.md#gait-mode-optional)): blue alone, `gait_mode` trot, then preset `gallop`, 3 min each | Trot: no command ≥ 0.45. Gallop: 0 falls, `tilt20_frac` < 0.5 %, gait crossings ≤ 4/min, no overrun of the ball after a fast run; decide the show's mode (c) |
-| 19 | **Free kick** (on in the `play` preset, `free_kick` blue; [RUNBOOK](RUNBOOK.md#free-kick-optional)). First: course approval for the leg-kick policy, stage both robots, set Free kick before Home all. Then Pupper vs Pupper with each robot as kicker, 3 kicks each | Each kick: the card shows the kick, the walker is back within ~10 s, no fall; the result banner matches what happened (goal / saved / no goal); the winner goes to the ball first |
+| 19 | **Free kick** (on in the `play` preset, `free_kick` blue; [RUNBOOK](RUNBOOK.md#free-kick-optional)). First: course approval for the leg-kick policy, stage both robots, set Free kick before Home all. Then Pupper vs Pupper with each robot as kicker, 3 kicks each; once press P while the kicker is in the kick pose | Each kick: the kicker takes the kick pose while the ball is placed, KICK plays at once, the walker is back within ~10 s, no fall; P pauses and the kicker stands back up on its walker without kicking; the result banner matches what happened (goal / saved / no goal); the winner goes to the ball first |
 | 20 | **IMU check, both robots, at CODA** (owner Dec 3; blue's correction went stale today after an empty battery): after **Home** on the stand an agent runs `fcctl.sh imu-level check` on each over ssh; again after any battery swap that followed a full power loss | ≤ 2° on the stand (blue 0.17° after its re-level); Ready then passes its own rest check (limit 6°) |
 
 ### (b) Hardware, field, venue (Shrish)
@@ -124,9 +124,11 @@ Settled Dec 1 (see "Decided Dec 1" above). Still open:
    no reachable push stage; the attacker circles or presses it and only the 5 cm corner box makes it stand off.
    Today: the referee moves those balls. Option: treat "no reachable stage" as a corner ball (a clean hold, bigger
    referee zone); needs the owner's yes and a sim pass.
-7. **Free kick in the show** (Tej, Dec 2): **owner Dec 3: tried on the floor, keeping it**; merged into fc-v1, on in the
-   `play` / `gallop` presets (`free_kick` blue), both robots carry the kick files. Known kick issues are being fixed on
-   Tej's branch and get pulled in later. Set it before Home all (Home loads the kick policy).
+7. **Free kick in the show** (Tej): owner Dec 3: on the floor twice, keeping it. fc-v1 has Tej's operator-paced
+   version (`tej/fc-v1-free-kick` 2aa01ea: the kicker arms while the ball is placed, KICK, END FREE KICK, the goalie
+   starts out of position) plus three review changes (KICK is a button with no key, arming capped at 3 tries, dead
+   countdown stage removed). On in the `play` / `gallop` presets (`free_kick` blue). **Restage both robots first**
+   (the bridge changed), and set it before Home all (Home loads the kick policy).
 
 ### (d) Explorations
 
