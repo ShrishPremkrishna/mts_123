@@ -101,6 +101,33 @@ U16 / U17 at the ball pick, U19 / U20 / U18 at Ready, U15 in the first match.
 | U24 | **Ready stays READY when one status ssh is lost** | Step 5 on eduroam | After READY the card stays READY and Start is offered | Card back to NOT CHECKED with `Link <ms>` shown: `_refresh_status` in `app.py` |
 | U25 | **Buttons hold still** (no status on hover; E-stop at the row's right end; double click = one press) | Steps 5-6 | Pointing at Home / Ready changes nothing; the click shows Checking…, then the question; a double click on Pause pauses once | Ready takes ~5 s longer to ask over Tailscale (the status now starts at the click) |
 | U26 | **Get up after your own E-STOP** (the card's big button, Dec 3; before: Stack off) | DEMO test 14, after the E-STOP check, robot set on its belly or feet | Card BLUE STOPPED with the 3 steps; **Get up** stands it and it is READY in ~45 s, no homing | Get up refused or it does not stand: **Stack off** beside it, on the stand, then Home (the old path). Revert: `robot_state` in `play.py` |
+| U35 | **Free kick** (on in the `play` / `gallop` presets; [below](#free-kick-optional)) | DEMO test 19 | Kick card phases switching → blending → playing → returning → done in ~9–10 s; ball moves; walker back; result banner right | The banner `why` and the run folder `ev` lines `Free kick: …`; robot `~/fc-v1/logs/bridge.log` lines `KICK`. "no kick controller": the stack was homed before the free kick was set (Stack off, Home on the stand). "refused: motion in the last 0.3 s" / "turning": the robot was still settling; GO NOW later. "failed: clip never started": the stock controller took no clip request: keep the bridge log, free kick off |
+
+## Free kick (optional)
+
+On in the `play` / `gallop` presets (`free_kick` blue; base default off). Before the first kickoff of Pupper vs Pupper, one robot keeps goal and the other
+kicks a placed ball with the leg-kick policy (the course student slot, as in the Nov 16 kicks). Goal: the kicker gets
+the first ball. No goal: the goalie gets it. The free-kick goal does not count. No homing after the kick: the kicker
+switches back to its walker (~4 s) and the match goes on.
+
+1. Robot files changed: stage both robots and do a check (checklist step 2).
+2. Set **Free kick** on the game column (Blue kicks / Red kicks / Coin toss; Right paw) **before Home all**: Home loads
+   the kick policy into the student slot. A robot homed before that: Stack off, then Home on the stand. Ready all.
+3. **Start**. The goalie walks into its goal; the kicker walks to its spot 0.9 m out, facing 0.45 m off the goal centre
+   on its paw's side (`free_kick_aim_side` foot).
+4. **PLACE THE BALL** at the kicker's paw (the ring). Right paw: ball centre 26 cm ahead of the body centre, 4.6 cm right
+   of the midline (it almost touches the chest). The countdown starts when the ball is still within 6 cm of the ring;
+   **GO NOW** if the camera does not agree.
+5. 3-2-1, then the kick: blend 4 s, swing ~1.5 s later; the walker is back ~13 s after the request. From the kick on,
+   the goalie is slow and late (`free_kick_keeper_*`): it moves toward the shot but should not reach it.
+   The banner says GOAL / SAVED / NO GOAL and who gets the first ball.
+6. Both walk to their kickoff spots. Put the ball on the ring 40 cm toward the winner (`free_kick_ball_m`); the
+   countdown starts when it is still there (**GO NOW** if not). Play.
+
+Stops: Space aborts the kick (switch back to the walker). Esc / E-STOP and R3 drop the robot as always. Do not press
+square on the kicker's gamepad (it selects the kick slot). A refused or failed kick gives a normal kickoff.
+Tuning on the floor (`python -m fc.ctl set KEY=VALUE`): `free_kick_aim_side` left|right, `free_kick_aim_m`,
+`free_kick_keeper_vmax`, `free_kick_keeper_lag_s`.
 
 ## Camera lens (0.5× or 1×)
 

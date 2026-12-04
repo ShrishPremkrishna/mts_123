@@ -46,6 +46,7 @@
   .center .title { font-size:var(--t-7); padding:.1em .5em 0; }
   .center .sub { display:inline-block; margin-top:var(--s-3); padding:var(--s-2) var(--s-4); border-radius:var(--r-panel); background:var(--c-glass);
     font-size:var(--t-3); font-weight:600; color:var(--c-ink-2); }
+  .center .sub b { color:var(--c-ink); } .center .sub b[data-level="ok"] { color:var(--c-ok); }
   .center .count { font-size:calc(var(--t-8) * 1.6); text-shadow:0 .05em .3em #000a; animation:tick 1s ease-out both; }
   @keyframes tick { from { transform:scale(1.35); opacity:.2; } 25% { transform:none; opacity:1; } }
   .goal { font-size:calc(var(--t-8) * 1.6); color:#fff; padding:.08em .4em 0; animation:slam .7s var(--ease-in) both; }
@@ -88,6 +89,7 @@
   .opt > span { font-size:var(--t-1); font-weight:700; color:var(--c-ink-3); letter-spacing:.06em; text-transform:uppercase; }
   .opt .seg button { padding:var(--s-2) var(--s-1); font-size:var(--t-2); }
   .opt .seg button[aria-pressed="true"]:not([data-team]) { background:var(--c-ink); color:var(--c-bg); }
+  .opt .seg.grid2 { display:grid; grid-template-columns:1fr 1fr; }   /* four choices in a narrow column: two rows */
   .stepper { display:flex; align-items:center; gap:var(--s-2); }
   .stepper .btn { padding:var(--s-2) var(--s-4); font-size:var(--t-3); }
   .stepper .v { flex:1; text-align:center; font:700 var(--t-5)/1 var(--f-display); padding-top:.12em; }
@@ -174,7 +176,7 @@ const store = createStore(), toast = createToast();
 const ops = await createOps(store, toast);
 const teamOf = (s, rid) => (s.robots.find((r) => r.id === rid) || {}).team;
 const RESULT = { full_time: "full time", ended: "ended", stopped: "stopped", estop: "e-stopped", estopped: "e-stopped" };
-const PHASE = { kickoff: "kickoff", countdown: "get ready", play: "LIVE", goal: "GOAL", celebrate: "GOAL!", restart: "place the ball", paused: "PAUSED", full_time: "full time" };
+const PHASE = { kickoff: "kickoff", countdown: "get ready", play: "LIVE", goal: "GOAL", celebrate: "GOAL!", restart: "place the ball", paused: "PAUSED", full_time: "full time", free_kick: "free kick" };
 
 // ---- view state (this screen only) ----
 let hideCard = false, lastGoal = 0, switching = null;
@@ -240,7 +242,12 @@ function renderCenter(s) {
   if (f) {
     if (f.phase === "goal" || f.phase === "celebrate") { const g = f.goals[f.goals.length - 1] || {}; node = h("div", { class: "plate goal display", "data-team": g.team || "blue", "data-fill": "team" }, h("span", null, "GOAL")); }
     else if (f.phase === "countdown") node = h("div", { class: "count display num" }, Math.max(1, Math.ceil(f.countdown_left - (performance.now() - store.at()) / 1000)));
-    else if (f.phase === "kickoff") { low = true; node = h("div", null, h("div", { class: "plate title display" }, h("span", null, "KICKOFF")), f.waiting.length ? h("div", null, h("div", { class: "sub" }, `Waiting for ${f.waiting.join(", ")}`)) : null); }
+    else if (f.phase === "kickoff") { const r = !f.goals.length && fkResult(s, f.free_kick); low = true;   // the first kickoff only
+      node = h("div", null, h("div", { class: "plate title display" }, h("span", null, "KICKOFF")), r ? h("div", null, h("div", { class: "sub" }, r.line)) : null,
+        f.waiting.length ? h("div", null, h("div", { class: "sub" }, `Waiting for ${f.waiting.join(", ")}`)) : null); }
+    else if (f.phase === "free_kick" && f.free_kick) { const o = fkCenter(s, f); node = o.node; low = !!o.low; }
+    else if (f.phase === "play" && f.first_ball) { const fb = f.first_ball; low = true;
+      node = h("div", null, h("div", { class: "sub" }, `${TEAM(s, fb.loser)} waits: ${TEAM(s, fb.winner)} has the first ball`)); }
     else if (f.phase === "restart") { low = true; node = h("div", null, h("div", { class: "plate title display" }, h("span", null, "PLACE THE BALL")), h("div", null, h("div", { class: "sub" }, "Play goes on when the ball is still (or press Go now)"))); }
     else if (f.phase === "paused") node = pausePanel(s, f);
   } else if (s.test) {
@@ -261,6 +268,36 @@ function renderCenter(s) {
   patch($("banners"), keyOf(bs), () => bs);
   const items = s.play.ticker.slice(-3).reverse();
   patch($("ticker"), items.map((x) => x.n).join(), () => items.map((x) => h("div", { class: "tick", "data-team": x.team || null, "data-kind": x.kind }, x.text)));
+}
+// free kick before the first kickoff (json play.flow.free_kick): one overlay per stage. The result stays in the json, so
+// the kickoff that follows shows it too.
+const TEAM = (s, x) => cap(s.robots.some((r) => r.id === x) ? teamOf(s, x) : x);   // a team name, or a robot id -> its team
+function fkResult(s, fk) {   // {title, rest, line, team} for the result, or null while there is none
+  if (!fk || !fk.result) return null;
+  if (!fk.winner) return { title: "NO FREE KICK", rest: "Free kick did not happen: normal kickoff", line: "Free kick did not happen: normal kickoff", team: null };
+  const w = TEAM(s, fk.winner), rest = `${w} gets the first ball`, team = s.robots.some((r) => r.id === fk.winner) ? teamOf(s, fk.winner) : fk.winner;
+  if (fk.result === "goal") return { title: "GOAL!", rest, line: `Free kick: GOAL! ${rest}`, team };
+  if (fk.result === "saved") return { title: "SAVED!", rest, line: `Free kick: SAVED! ${rest}`, team };
+  return { title: "NO GOAL", rest, line: `Free kick: NO GOAL. ${rest}`, team };
+}
+function fkCenter(s, f) {
+  const fk = f.free_kick, K = TEAM(s, fk.kicker), G = TEAM(s, fk.goalie), paw = `at ${K}'s ${fk.foot || "right"} paw`;
+  const title = (t, team) => h("div", { class: "plate title display", "data-team": team || null, "data-fill": team ? "team" : null }, h("span", null, t));
+  const sub = (...kids) => h("div", null, h("div", { class: "sub" }, ...kids));
+  if (fk.stage === "countdown") return { node: h("div", { class: "count display num" }, Math.max(1, Math.ceil(f.countdown_left - (performance.now() - store.at()) / 1000))) };
+  if (fk.stage === "walk") return { low: true, node: h("div", null, title("FREE KICK"), sub(`${K} shoots, ${G} in goal`),
+    f.waiting.length ? sub(`Waiting for ${f.waiting.join(", ")}`) : null) };
+  if (fk.stage === "place") {
+    const m = fk.ball_off_m, tol = s.params.free_kick_place_tol_m;
+    const off = m == null ? "ball not seen" : [h("b", { class: "num", "data-level": tol != null && m <= tol ? "ok" : null }, `${Math.round(m * 100)} cm`), " off"];
+    return { low: true, node: h("div", null, title("PLACE THE BALL"), sub(paw, " · ", off),
+      sub(f.waiting.length ? "Countdown when the ball is still at the paw (or press Go now)" : "Ball in place: countdown next")) };
+  }
+  if (fk.stage === "kick") return { low: true, node: h("div", null, title("KICK!", fk.kicker)) };
+  const r = fkResult(s, fk);
+  if (!r) return { low: true, node: h("div", null, title("FREE KICK"), sub("Judging the kick")) };
+  return { node: h("div", null, r.title === "GOAL!" ? h("div", { class: "plate goal display", "data-team": r.team, "data-fill": "team" }, h("span", null, r.title)) : title(r.title, r.team),
+    sub(r.rest), !r.team && fk.why ? sub(cap(fk.why)) : null) };
 }
 // paused match: why (a robot DOWN pauses it), who is down and its card's own next button (robots.downNext: Get up,
 // Home with the stack off, Re-arm), the auto-end countdown (param
@@ -297,7 +334,7 @@ function gbtn(k, title, line, { tone, enabled, run, slot = k }) {
 }
 const opRun = (name, args = {}, opts = {}) => () => ops.run(name, args, opts);
 function controls(s) {
-  const f = s.play.flow, ph = f && f.phase, out = [];
+  const f = s.play.flow, ph = f && f.phase, out = [], fkStage = ph === "free_kick" && f.free_kick ? f.free_kick.stage : null;
   // Start: a new match from where everything is (the operator places the ball; no kickoff walk): countdown, play
   const st = avail("match.play_here");
   out.push(gbtn("start", "START", f ? "A match is on: Restart or End it" : st.enabled ? "Countdown, then play from where robots and ball are" : st.reason,
@@ -307,9 +344,9 @@ function controls(s) {
   if (ph === "paused") {
     const r = avail("match.resume");
     out.push(gbtn("resume", r.label ? r.label.toUpperCase() : "RESUME", r.enabled ? "Countdown, then play goes on" : r.reason, { slot: "toggle", tone: "go", enabled: r.enabled, run: opRun("match.resume") }));
-  } else if (ph === "restart" || ph === "kickoff") {
+  } else if (ph === "restart" || ph === "kickoff" || fkStage === "place") {
     const g = avail("match.start_now");
-    out.push(gbtn("gonow", "GO NOW", g.enabled ? "Ball placed but play has not gone on? Countdown now" : g.reason, { slot: "toggle", tone: "hold", enabled: g.enabled, run: opRun("match.start_now") }));
+    out.push(gbtn("gonow", "GO NOW", !g.enabled ? g.reason : fkStage ? "Ball at the paw but no countdown? Countdown now" : "Ball placed but play has not gone on? Countdown now", { slot: "toggle", tone: "hold", enabled: g.enabled, run: opRun("match.start_now") }));
   } else {
     const p = avail("match.pause");
     out.push(gbtn("pause", "PAUSE", p.enabled ? "Everyone holds still, the clock stops" : f ? p.reason : "No match running", { slot: "toggle", tone: "hold", enabled: p.enabled, run: opRun("match.pause") }));
@@ -326,6 +363,19 @@ function controls(s) {
       return h("button", { type: "button", "data-k": `players-${v.join("-")}`, "data-team": v.length === 1 ? teamOf(s, v[0]) : null, "aria-pressed": String(on),
         onclick: () => { if (!on) press("players", opRun("match.players", { robots: v }, { done: v.length > 1 ? "Both robots play" : `${NAME(v[0])} plays alone` })); } }, label);
     }))));
+  // free kick before the first kickoff (params free_kick, free_kick_foot): two robots only, between matches
+  if (s.play.playing.length > 1) {
+    const fk = s.params.free_kick, foot = s.params.free_kick_foot;
+    const seg = (k, v, cur, label, team, done) => h("button", { type: "button", "data-k": `${k}-${v}`, "data-team": team || null, "aria-pressed": String(v === cur),
+      onclick: () => { if (v !== cur) press(k, opRun("params.set", { values: { [k]: v } }, { done })); } }, label);
+    out.push(h("div", { class: "opt" }, h("span", null, free ? "Free kick" : "Free kick (between matches)"),
+      h("div", { class: "seg grid2", "aria-disabled": String(!free) },
+        seg("free_kick", "off", fk, "Off", null, "No free kick"), seg("free_kick", "blue", fk, "Blue kicks", "blue", "Free kick: Blue kicks"),
+        seg("free_kick", "red", fk, "Red kicks", "red", "Free kick: Red kicks"), seg("free_kick", "toss", fk, "Coin toss", null, "Free kick: coin toss at the start"))));
+    if (fk && fk !== "off") out.push(h("div", { class: "opt" }, h("span", null, "Kicking paw"),
+      h("div", { class: "seg", "aria-disabled": String(!free) },
+        seg("free_kick_foot", "right", foot, "Right paw", null, "Kicks with the right paw"), seg("free_kick_foot", "left", foot, "Left paw", null, "Kicks with the left paw"))));
+  }
   // match length (param match_s): between matches
   // − the largest choice below it, + the smallest above it (a value off the list too); nothing at the ends
   const len = s.params.match_s;

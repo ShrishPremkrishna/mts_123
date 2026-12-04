@@ -56,6 +56,14 @@ Behaviour:
 - SIGUSR2 (`fcctl.sh estop`, the operator E-STOP over ssh): latches (reason operator_ssh) and does the R3 action
   with the bridge's warm clients, like an e-stop packet. Logged "[bridge] SSH E-STOP pid=<pid>", then
   "[bridge] R3 confirmed". fcctl signals only a bridge that logged "signals pid=<pid>: ... USR2 e-stop".
+- Leg kick (--kick CTL, off unless fcctl passes it: stack started with --kick on): a signed packet may carry
+  "kick": {"id", "side": left|right} (or {"id", "abort": true}) with zero motion. A NEW id starts one kick if
+  the preconditions hold (KickPlay below), else that id ends "refused". The bridge then holds zero, does a
+  STRICT switch walker -> CTL, waits for the blend and the controller's clip_status, publishes the clip
+  kick_<side> once on /CTL/clip, and after the clip does a STRICT switch back to the walker from a fresh
+  controller list (refused twice: R3 action + latch, reason kick_return). E-STOP, fallen cutoff, R3, park and the
+  IMU lie-down end the kick "aborted" and never switch back to the walker. Packets without "kick" never change a
+  running kick. Acks carry "kick": {id, side, phase, ok, why, ms} once an id was seen; bridge stats "kick_ctl".
 - The R3 deactivation is sent only once the switch service is discovered (until then /emergency_stop is
   republished every R3_ESTOP_REPUB_S; no try is spent); acks carry "legs_off" while latched: true only once the
   controller manager shows no leg controller active ("estopped" alone says only that the latch is set).
@@ -111,6 +119,22 @@ IMU_LIE_CAUSES = ("tilt", "frozen", "stale", "stall_long")
 IMU_LIE_SUSTAIN_S = 0.75  # ImuHealth bad this long, walker active => lie down + latch (RCA 2026-11-24)
 IMU_LIE_SWITCH_S = 1.0    # STRICT walker -> lie-down switch must be answered ok within this, else R3
 IMU_LIE_WAIT_S = 3.5      # lie-down blend (stack.json init_s 2.5) + hold 1.0, then legs off (like fcctl down)
+# Leg kick (KickPlay). Phases end in one of KICK_TERMINAL; ok is true only for "done".
+KICK_SIDES = ("left", "right")
+KICK_TERMINAL = ("done", "aborted", "failed", "refused")
+KICK_BLEND_S = 1.5        # kick controller init 0.5 + fade 1.0 (stack_overlay KICK_INIT_S + KICK_FADE_S)
+WALKER_BLEND_S = 4.2      # stock walker init 2 + fade 2, plus margin: zero motion until the walker is back
+KICK_STILL_S = 0.3        # commanded zero at least this long before a kick starts
+KICK_STATES_AGE_S = 1.0   # the cached controller list must be this fresh for a kick to start
+KICK_MAX_WZ = 0.3         # rad/s: the robot must not turn (measured gyro, when known)
+KICK_SWITCH_S = 1.0       # a STRICT switch must be answered within this
+KICK_LIST_S = 2.0         # a fresh list_controllers must answer within this
+KICK_BLEND_CAP_S = 2.0    # blend + this without clip_status / clip subscriber: no kick, switch back
+KICK_CLIP_RETRY_S = 1.5   # clip_status not showing the kick this long after the publish: publish once more
+KICK_CLIP_CAP_S = 5.0     # from the last publish: the clip must be over by then (stand_idle queue 1 s + clip 3 s)
+KICK_CLIP_TAIL_S = 0.3    # after clip_status is back at stand_idle
+KICK_RETURN_TRIES = 2     # STRICT switch back tries, then the R3 action
+KICK_RECENT_IDS = 32      # ids seen; a seen id never starts a kick again
 DEFAULT_KEY_FILE = "~/fc-v1/robot/link.key"
 DEFAULT_STATE_FILE = "~/fc-v1/run/bridge_state.json"
 DEFAULT_LATCH_FILE = "~/fc-v1/run/estop.json"
@@ -179,6 +203,7 @@ class Cmd:
     t: float
     clamped: bool
     estop: bool = False
+    kick: tuple | None = None   # (id, side, abort): side "left"|"right" for a request, None with abort True
 
 
 class PacketError(ValueError):
@@ -231,11 +256,29 @@ def parse_packet(data: bytes, key: bytes, default_ttl: float = DEFAULT_TTL, max_
     estop = msg.get("estop", False)
     if not isinstance(estop, bool):
         raise PacketError("bad_estop", seq)
-    if estop:
+    if estop:   # an e-stop wins over any kick value, even a malformed one
         return Cmd(msg["robot"], msg["sid"], seq, 0.0, 0.0, 0.0, min(float(ttl), max_ttl), float(msg["t"]), False, True)
+    kick = parse_kick(msg["kick"]) if "kick" in msg else None
+    if "kick" in msg and kick is None:
+        raise PacketError("bad_kick", seq)
+    if kick is not None and (msg["vx"], msg["vy"], msg["wz"]) != (0, 0, 0):
+        raise PacketError("bad_kick", seq)   # a kick packet carries zero motion (the laptop forces it)
     vx, vy, wz = (_clamp(msg["vx"], max_vx), _clamp(msg["vy"], MAX_VY), _clamp(msg["wz"], MAX_WZ))
     clamped = (vx, vy, wz) != (float(msg["vx"]), float(msg["vy"]), float(msg["wz"]))
-    return Cmd(msg["robot"], msg["sid"], seq, vx, vy, wz, min(float(ttl), max_ttl), float(msg["t"]), clamped)
+    return Cmd(msg["robot"], msg["sid"], seq, vx, vy, wz, min(float(ttl), max_ttl), float(msg["t"]), clamped,
+               kick=kick)
+
+
+def parse_kick(value) -> tuple | None:
+    """(id, side, abort) from a packet's "kick" value, or None if malformed.
+    {"id", "side": "left"|"right"} = request; {"id", "abort": true} = abort that id. No other keys."""
+    if not isinstance(value, dict) or not isinstance(value.get("id"), str) or not _ID_RE.match(value["id"]):
+        return None
+    if set(value) == {"id", "side"} and value["side"] in KICK_SIDES:
+        return (value["id"], value["side"], False)
+    if set(value) == {"id", "abort"} and value["abort"] is True:
+        return (value["id"], None, True)
+    return None
 
 
 class BridgeCore:
@@ -257,6 +300,8 @@ class BridgeCore:
         self.replay_window_s = replay_window_s
         self.cmd: Cmd | None = None
         self.cmd_time = -math.inf
+        self.motion_end = -math.inf          # when the newest commanded motion ended (or will end at its ttl)
+        self.kick_req: tuple | None = None   # newest admitted kick request (id, side, abort); take_kick() clears
         self.publishing = False
         self.sid: str | None = None          # current sender session
         self.last_seq = -1                   # newest accepted seq in that session
@@ -296,6 +341,12 @@ class BridgeCore:
             self.sid = cmd.sid
             self.stats["sessions"] += 1
         self.cmd, self.cmd_time, self.last_seq = cmd, now, cmd.seq
+        if (cmd.vx, cmd.vy, cmd.wz) != (0.0, 0.0, 0.0):
+            self.motion_end = now + cmd.ttl
+        else:
+            self.motion_end = min(self.motion_end, now)
+        if cmd.kick is not None and not cmd.estop:
+            self.kick_req = cmd.kick
         self.newest_t = max(self.newest_t, cmd.t)
         self.stats["ok"] += 1
         self.stats["clamped"] += int(cmd.clamped)
@@ -310,6 +361,14 @@ class BridgeCore:
             return False
         self.estopped, self.estop_reason = True, reason
         return True
+
+    def still_for(self, now: float) -> float:
+        """Seconds since the bridge was last asked to move (negative while a motion command is still fresh)."""
+        return now - self.motion_end
+
+    def take_kick(self) -> tuple | None:
+        req, self.kick_req = self.kick_req, None
+        return req
 
     def park(self) -> bool:
         """Zero-only from now on (still admits packets, so an e-stop still trips). True the first time."""
@@ -335,7 +394,8 @@ class BridgeCore:
 
     def make_ack(self, seq: int, profile: str, imu: dict | None, bridge: dict,
                  hold: str | None = None, imu_hold: bool = False, mux_ok: bool | None = None,
-                 imu_lie: dict | None = None, gz: dict | None = None, legs_off: bool | None = None) -> bytes:
+                 imu_lie: dict | None = None, gz: dict | None = None, legs_off: bool | None = None,
+                 kick: dict | None = None) -> bytes:
         """Signed reply for an accepted packet. hold: why commands are being replaced by zero.
         gz: YawRate.ack() (added only when given, so older laptops and tests see the same ack).
         legs_off (given while latched): the controller manager confirmed no leg controller is active. "estopped"
@@ -349,6 +409,8 @@ class BridgeCore:
             msg["gz"] = gz
         if legs_off is not None:
             msg["legs_off"] = bool(legs_off)
+        if kick is not None:
+            msg["kick"] = kick
         return sign(self.key, msg)
 
     def tick(self, now: float, hold: bool = False) -> tuple[float, float, float] | None:
@@ -633,12 +695,257 @@ def walker_active(states: dict | None, legs: list[str], liedown: str | None) -> 
     return any((states or {}).get(c) == "active" for c in legs if c != liedown)
 
 
-def lie_switch_request(states: dict | None, legs: list[str], liedown: str, walker: str) -> tuple[list, list]:
-    """(activate, deactivate) for the STRICT walker -> lie-down switch (fcctl fc_gentle_down's)."""
+def lie_switch_request(states: dict | None, legs: list[str], liedown: str, walker: str,
+                       active: list[str] | None = None) -> tuple[list, list]:
+    """(activate, deactivate) for the STRICT walker -> lie-down switch (fcctl fc_gentle_down's).
+    active: the leg controllers known to be active (KickPlay.active_legs()), else taken from states."""
+    if active:
+        return [liedown], [c for c in active if c != liedown]
     off = [c for c in legs if c != liedown and (states or {}).get(c) == "active"]
     if not off and walker in legs and walker != liedown:
         off = [walker]
     return [liedown], off
+
+
+def kick_refusal(kick_ctl: str | None, walker: str, legs: list[str], states: dict | None, states_age: float | None,
+                 estopped: bool, parked: bool, hold: str | None, imu_lie_active: bool, still_s: float,
+                 wz: float | None, switch_ready: bool = True) -> str | None:
+    """Why a new kick id may not start now (None = it may). Any doubt refuses."""
+    if not kick_ctl:
+        return "no kick controller (stack started without --kick on)"
+    if estopped:
+        return "e-stopped"
+    if parked:
+        return "parked"
+    if hold is not None:
+        return "hold " + hold
+    if imu_lie_active:
+        return "IMU lie-down"
+    if not switch_ready:
+        return "switch_controller service not discovered"
+    if states is None or states_age is None or states_age > KICK_STATES_AGE_S:
+        return "controller list older than %.1f s" % KICK_STATES_AGE_S
+    if states.get(kick_ctl) != "inactive":
+        return "%s is %s" % (kick_ctl, states.get(kick_ctl, "not loaded"))
+    active = [c for c in legs if states.get(c) == "active"]
+    if active != [walker]:
+        return "the walker is not the only active leg controller (%s)" % (",".join(active) or "none active")
+    if still_s < KICK_STILL_S:
+        return "motion commanded in the last %.1f s" % KICK_STILL_S
+    if wz is not None and abs(wz) > KICK_MAX_WZ:
+        return "turning (gyro wz %.2f rad/s)" % wz
+    return None
+
+
+class KickPlay:
+    """One leg kick at a time, pure (the caller does the ROS calls; every method returns the actions due).
+    Phases: switching -> blending -> playing -> returning -> done; terminal: done|aborted|failed|refused.
+      request(id, side, refusal)  a NEW id: refused at once (refusal given) or ("switch_in", token, on, off)
+      switching   STRICT walker -> kick. Answer ok -> blending. Refused -> failed (STRICT changed nothing).
+                  No answer in KICK_SWITCH_S -> ("list",) and decide from a fresh list; no list in
+                  KICK_LIST_S -> ("r3", why): state unknown, legs off.
+      blending    hold zero for kick_blend_s, then wait for the kick controller's clip_status and a subscriber
+                  on its clip topic (cap + KICK_BLEND_CAP_S -> returning, ends failed).
+      playing     ("publish", "kick_<side>") once, once more if clip_status does not show it within
+                  KICK_CLIP_RETRY_S; over KICK_CLIP_TAIL_S after clip_status is back at stand_idle (ends done);
+                  cap KICK_CLIP_CAP_S from the first publish (ends failed).
+      returning   ("list",), then ("switch_out", token, [walker], [kick]) STRICT from that fresh list; ok -> hold
+                  zero walker_blend_s -> the end phase. Refused/unanswered: one retry, then ("r3", why).
+      abort(id)   laptop abort: returning now (ends aborted).
+      stop(why)   e-stop, fallen, park, IMU lie-down: ends aborted, never switches back (never re-stands).
+    A fresh list (asked after the phase began) that shows the kick controller inactive while it should be
+    active ends the kick aborted (R3 or gamepad X took the legs). Times are the caller's monotonic `now`."""
+
+    def __init__(self, ctl: str | None, walker: str, kick_blend_s: float = KICK_BLEND_S,
+                 walker_blend_s: float = WALKER_BLEND_S):
+        self.ctl, self.walker = ctl, walker
+        self.kick_blend_s, self.walker_blend_s = kick_blend_s, walker_blend_s
+        self.id: str | None = None
+        self.side: str | None = None
+        self.phase: str | None = None        # None until the first id
+        self.why: str | None = None
+        self._seen: list[str] = []
+        self._t0 = self._t = self._ts = 0.0  # accepted, phase start, sub-step start
+        self._sub: str | None = None         # answer | list | hold
+        self._token = 0
+        self._list_after = math.inf
+        self._end: str | None = None         # end phase once returning finishes
+        self._tries = 0
+        self._clip: tuple[str, float] | None = None
+        self._pub_t: float | None = None
+        self._pubs = 0
+        self._kick_seen = False
+        self._over_t: float | None = None
+
+    @property
+    def running(self) -> bool:
+        return self.phase is not None and self.phase not in KICK_TERMINAL
+
+    @property
+    def wants_list(self) -> bool:
+        """Waiting for a fresh list_controllers answer (the caller asks again every 0.5 s)."""
+        return self.running and self._sub == "list"
+
+    def active_legs(self) -> list[str] | None:
+        """The leg controller this kick knows to be active (for the IMU lie-down's STRICT switch), else None."""
+        if self.phase in ("blending", "playing") or (self.phase == "returning" and self._sub in ("list", "answer")):
+            return [self.ctl]
+        if self.phase == "returning" and self._sub == "hold":
+            return [self.walker]
+        return None
+
+    def status(self, now: float) -> dict | None:
+        if self.phase is None:
+            return None
+        return {"id": self.id, "side": self.side, "phase": self.phase,
+                "ok": None if self.running else self.phase == "done", "why": self.why,
+                "ms": int(round(max(0.0, now - self._t0) * 1000))}
+
+    # ---- inputs
+    def request(self, now: float, kid: str, side: str, refusal: str | None) -> list:
+        if kid in self._seen or self.running:   # same id: nothing; a new id waits until this kick has ended
+            return []
+        self._seen = (self._seen + [kid])[-KICK_RECENT_IDS:]
+        self.id, self.side, self.why, self._t0, self._end = kid, side, None, now, None
+        if refusal or not self.ctl or side not in KICK_SIDES:
+            self.phase, self.why = "refused", refusal or "bad request"
+            return []
+        self._token += 1
+        self._enter("switching", now, "answer")
+        return [("switch_in", self._token, [self.ctl], [self.walker])]
+
+    def abort(self, now: float, kid: str, why: str = "laptop abort") -> list:
+        if kid != self.id or not self.running:
+            return []
+        if self.phase == "switching":        # wait for the switch outcome, then return
+            self._end, self.why = "aborted", why
+            return []
+        if self.phase == "returning":
+            return []
+        return self._return(now, "aborted", why)
+
+    def stop(self, now: float, why: str) -> None:
+        if self.running:
+            self._final("aborted", why)
+
+    def on_clip(self, now: float, name: str) -> None:
+        self._clip = (name, now)
+        if self.phase == "playing":
+            if name == "kick_%s" % self.side:
+                self._kick_seen, self._over_t = True, None
+            elif name == "stand_idle" and self._kick_seen and self._over_t is None:
+                self._over_t = now
+
+    def switch_answer(self, now: float, token: int, ok: bool) -> list:
+        if token != self._token or self._sub != "answer":
+            return []
+        if self.phase == "switching":
+            if not ok:
+                self._final(self._end or "failed", self.why or "switch to the kick controller refused (nothing changed)")
+                return []
+            return self._switched_in(now)
+        if self.phase == "returning":
+            if ok:
+                self._sub, self._ts = "hold", now
+                return []
+            return self._return_retry(now, "switch back to the walker refused")
+        return []
+
+    def on_states(self, now: float, states: dict | None, asked: float) -> list:
+        """A list_controllers answer. Only lists asked after the current phase began count."""
+        if not self.running or states is None:
+            return []
+        kick_on, walker_on = states.get(self.ctl) == "active", states.get(self.walker) == "active"
+        if self.phase in ("switching", "returning") and self._sub == "list":
+            if asked < self._list_after:
+                return []
+            if self.phase == "switching":
+                if kick_on:
+                    return self._switched_in(now)
+                if walker_on:
+                    self._final(self._end or "failed", self.why or "switch to the kick controller unanswered (nothing changed)")
+                else:
+                    self._final("aborted", "no leg controller active (R3?)")
+                return []
+            if not kick_on and not walker_on:
+                self._final("aborted", "no leg controller active (R3?)")
+                return []
+            if not kick_on:                   # the walker is back already (a late switch answer): let it blend
+                self._sub, self._ts = "hold", now
+                return []
+            self._token += 1
+            self._sub, self._ts = "answer", now
+            return [("switch_out", self._token, [] if walker_on else [self.walker], [self.ctl])]
+        if self.phase in ("blending", "playing") and asked >= self._t and not kick_on:
+            self._final("aborted", "walker re-activated (gamepad X?)" if walker_on else "no leg controller active (R3?)")
+        return []
+
+    def step(self, now: float, clip_subs: int = 0) -> list:
+        if not self.running:
+            return []
+        if self.phase == "switching":
+            if self._sub == "answer" and now - self._ts >= KICK_SWITCH_S:
+                return self._ask_list(now)
+            if self._sub == "list" and now - self._ts >= KICK_LIST_S:
+                self._final("failed", "controller manager silent: kick controller state unknown")
+                return [("r3", "kick_unknown")]
+            return []
+        if self.phase == "blending":
+            el = now - self._t
+            fresh_clip = self._clip is not None and self._clip[1] >= self._t
+            if el >= self.kick_blend_s and fresh_clip and clip_subs > 0:
+                self._enter("playing", now, None)
+                self._pub_t, self._pubs, self._kick_seen, self._over_t = now, 1, False, None
+                return [("publish", "kick_%s" % self.side)]
+            if el >= self.kick_blend_s + KICK_BLEND_CAP_S:
+                return self._return(now, "failed", "kick controller not ready (no clip_status or no clip subscriber)")
+            return []
+        if self.phase == "playing":
+            if self._over_t is not None and now - self._over_t >= KICK_CLIP_TAIL_S:
+                return self._return(now, "done", None)
+            if now - self._pub_t >= KICK_CLIP_CAP_S:
+                return self._return(now, "failed", "clip %s" % ("did not end" if self._kick_seen else "never started"))
+            if not self._kick_seen and self._pubs == 1 and now - self._pub_t >= KICK_CLIP_RETRY_S:
+                self._pubs, self._pub_t = 2, now   # the cap counts from this publish (queue <= 1 s + clip 3 s)
+                return [("publish", "kick_%s" % self.side)]
+            return []
+        if self.phase == "returning":
+            if self._sub == "list" and now - self._ts >= KICK_LIST_S:
+                return self._return_retry(now, "no controller list")
+            if self._sub == "answer" and now - self._ts >= KICK_SWITCH_S:
+                return self._return_retry(now, "switch back to the walker unanswered")
+            if self._sub == "hold" and now - self._ts >= self.walker_blend_s:
+                self._final(self._end, self.why)
+        return []
+
+    # ---- internals
+    def _enter(self, phase: str, now: float, sub: str | None) -> None:
+        self.phase, self._t, self._ts, self._sub = phase, now, now, sub
+
+    def _final(self, phase: str, why: str | None) -> None:
+        self.phase, self.why, self._sub = phase, why, None
+
+    def _ask_list(self, now: float) -> list:
+        self._sub, self._ts, self._list_after = "list", now, now
+        return [("list",)]
+
+    def _switched_in(self, now: float) -> list:
+        if self._end == "aborted":
+            return self._return(now, "aborted", self.why)
+        self._enter("blending", now, None)
+        return []
+
+    def _return(self, now: float, end: str, why: str | None) -> list:
+        self._end, self.why, self._tries = end, why, 0
+        self._enter("returning", now, None)
+        return self._ask_list(now)
+
+    def _return_retry(self, now: float, why: str) -> list:
+        self._tries += 1
+        if self._tries >= KICK_RETURN_TRIES:
+            self._final("failed", "%s (%d tries): R3" % (why, self._tries))
+            return [("r3", "kick_return")]
+        return self._ask_list(now)
 
 
 def quat_tilt_deg(quat_xyzw) -> float:
@@ -730,13 +1037,14 @@ class FallenGuard:
         return now - self._since >= self.hold_s
 
 
-def r3_deactivate_list(states: dict | None, walker: str, legs: list[str]) -> list[str]:
+def r3_deactivate_list(states: dict | None, walker: str, legs: list[str], kick: str | None = None) -> list[str]:
     """Controllers the R3 action asks to deactivate: the leg controllers active in the latest
-    list_controllers answer, plus the walker (it may have been activated since; the stock manager's
-    BEST_EFFORT skips inactive names). Only names from `legs`."""
+    list_controllers answer, plus the walker and the kick controller (either may have been activated since;
+    the stock manager's BEST_EFFORT skips inactive names). Only names from `legs`."""
     active = [c for c in legs if (states or {}).get(c) == "active"]
-    if walker in legs and walker not in active:
-        active.append(walker)
+    for c in (walker, kick):
+        if c and c in legs and c not in active:
+            active.append(c)
     return active
 
 
@@ -885,6 +1193,11 @@ def main(argv=None) -> int:
     parser.add_argument("--liedown", default="", help="the run's lie-down controller ('' = none: R3 at once)")
     parser.add_argument("--liedown-wait", type=float, default=IMU_LIE_WAIT_S,
                         help="seconds from the lie-down switch to legs off (blend + hold)")
+    parser.add_argument("--kick", default="", help="the run's leg-kick controller ('' = none: kick requests refused)")
+    parser.add_argument("--kick-blend-s", type=float, default=KICK_BLEND_S,
+                        help="kick controller init + fade-in, s (the clip is requested after it)")
+    parser.add_argument("--walker-blend-s", type=float, default=WALKER_BLEND_S,
+                        help="walker init + fade-in after the switch back, s (zero motion until then)")
     args = parser.parse_args(argv)
     if not (0.0 < args.max_vx <= MAX_VX_CAP):
         parser.error("--max-vx must be in (0, %.2f]" % MAX_VX_CAP)
@@ -895,6 +1208,10 @@ def main(argv=None) -> int:
         parser.error("--liedown must be one of --legs (the R3 action must be able to switch it off)")
     if not 0.5 <= args.liedown_wait <= 10.0:
         parser.error("--liedown-wait must be 0.5..10 s")
+    if args.kick and (not _ID_RE.match(args.kick) or args.kick not in legs or args.kick in (args.walker, args.liedown)):
+        parser.error("--kick must be one of --legs, not the walker or the lie-down (the R3 action must switch it off)")
+    if not (0.2 <= args.kick_blend_s <= 5.0 and 0.5 <= args.walker_blend_s <= 10.0):
+        parser.error("--kick-blend-s must be 0.2..5 s and --walker-blend-s 0.5..10 s")
     if not (1.0 <= args.rate <= 200.0) or not (0.0 < args.default_ttl <= MAX_TTL):
         parser.error("rate must be 1..200 Hz and default ttl in (0, %.2f] s" % MAX_TTL)
     if not _ID_RE.match(args.robot_id):
@@ -944,7 +1261,7 @@ def main(argv=None) -> int:
     list_cli = node.create_client(ListControllers, "/controller_manager/list_controllers")
     r3 = R3Tracker(legs)
     r3_lock = threading.Lock()      # estop_pub from the UDP thread and the main loop
-    ctl = {"states": None, "t": None, "pending": None}   # latest list_controllers answer (main thread only)
+    ctl = {"states": None, "t": None, "pending": None, "sent": -math.inf}   # latest list_controllers answer (main thread only)
     fallen = FallenGuard(args.fallen_tilt_deg, args.fallen_hold_s)
     lock = threading.Lock()
     started = time.monotonic()
@@ -969,6 +1286,18 @@ def main(argv=None) -> int:
     emergency_pub = None            # /cmd_vel publisher, exists only while the mux is lost
     state = {"imu": safe_summary(health), "hold": None, "since": None}   # guarded by lock
     yaw_rate = YawRate()            # measured yaw rate into the acks (guarded by lock)
+    kick = KickPlay(args.kick or None, args.walker, args.kick_blend_s, args.walker_blend_s)   # guarded by lock
+    clip_pub = None
+    if args.kick:
+        from std_msgs.msg import String   # only with --kick: a bridge without it imports what it did before
+        clip_pub = node.create_publisher(String, "/%s/clip" % args.kick, 10)
+
+        def on_clip_status(msg):
+            name = (msg.data or "").split(" ")[0]
+            with lock:
+                kick.on_clip(time.monotonic(), name)
+
+        node.create_subscription(String, "/%s/clip_status" % args.kick, on_clip_status, 10)
 
     def latch_record(extra=None):
         rec = {"reason": core.estop_reason, "t_wall": round(time.time(), 3), "pid": os.getpid(),
@@ -1011,6 +1340,8 @@ def main(argv=None) -> int:
             return "imu_" + (imu_guard.cause or "bad")
         if mux is not None and mux.why is not None:
             return mux.why
+        if kick.running:
+            return "kick"
         return None
 
     if args.imu_topic and (health is not None or fallen.limit_deg > 0):
@@ -1055,6 +1386,7 @@ def main(argv=None) -> int:
     def bridge_stats(now):
         snap = core.snapshot(now)
         snap.update(topic=args.topic, up_s=round(now - started, 1), pid=os.getpid(), hold=state["hold"],
+                    kick_ctl=args.kick or None,
                     imu_hold=bool(imu_guard and imu_guard.hold),
                     imu_lie=None if imu_lie is None else imu_lie.status(),
                     mux=None if mux is None else {"ok": mux.why is None, "why": mux.why,
@@ -1086,7 +1418,8 @@ def main(argv=None) -> int:
                                       imu_hold=bool(imu_guard and imu_guard.hold),
                                       mux_ok=None if mux is None else mux.why is None,
                                       imu_lie=None if imu_lie is None else imu_lie.status(),
-                                      gz=yaw_rate.ack(now, state["imu"]), legs_off=legs_off_now()) if ok else None
+                                      gz=yaw_rate.ack(now, state["imu"]), legs_off=legs_off_now(),
+                                      kick=kick.status(now)) if ok else None
             if reply is not None:  # never answer unauthenticated or replayed packets
                 try:
                     sock.sendto(reply, addr)
@@ -1143,6 +1476,7 @@ def main(argv=None) -> int:
         print(f"[bridge] R3 deactivation answered ok={None if res is None else res.ok}", flush=True)
 
     def on_list_done(fut):
+        asked = ctl["sent"] if ctl["pending"] is fut else -math.inf   # a dropped request counts as old
         if ctl["pending"] is fut:
             ctl["pending"] = None
         res = fut.result() if fut.done() and not fut.cancelled() and fut.exception() is None else None
@@ -1150,6 +1484,9 @@ def main(argv=None) -> int:
             return
         now = time.monotonic()
         ctl["states"], ctl["t"] = {c.name: c.state for c in res.controller}, now
+        with lock:
+            acts = kick.on_states(now, ctl["states"], asked)
+        kick_do(now, acts)
         with r3_lock:
             confirmed = r3.on_states(now, ctl["states"])
         if confirmed:
@@ -1170,11 +1507,13 @@ def main(argv=None) -> int:
         """ImuLie fired: latch like an e-stop, then the STRICT walker -> lie-down switch (or R3 now)."""
         with lock:
             core.trip(imu_lie.reason)
+            kick_legs = kick.active_legs()   # a kick in progress: its controller is the one to switch off
+            kick.stop(now, "IMU lie-down")
         states = ctl["states"]
         if args.liedown and (states or {}).get(args.liedown) == "inactive" and switch_cli.service_is_ready():
             req = SwitchController.Request()
             req.activate_controllers, req.deactivate_controllers = lie_switch_request(
-                states, legs, args.liedown, args.walker)
+                states, legs, args.liedown, args.walker, kick_legs)
             req.strictness = SwitchController.Request.STRICT
             with lock:
                 imu_lie.begin_switch(now)
@@ -1191,7 +1530,7 @@ def main(argv=None) -> int:
 
     def r3_send(now):
         req = SwitchController.Request()
-        req.deactivate_controllers = r3_deactivate_list(ctl["states"], args.walker, legs)
+        req.deactivate_controllers = r3_deactivate_list(ctl["states"], args.walker, legs, args.kick or None)
         req.strictness = SwitchController.Request.BEST_EFFORT
         with r3_lock:
             r3.sent(now)
@@ -1201,6 +1540,68 @@ def main(argv=None) -> int:
             estop_pub.publish(Empty())
         print(f"[bridge] R3 deactivate {list(req.deactivate_controllers)} (try {tries}, "
               f"service {'ready' if switch_cli.service_is_ready() else 'NOT discovered'})", flush=True)
+
+    def kick_switch(now, token, on, off):
+        req = SwitchController.Request()
+        req.activate_controllers, req.deactivate_controllers = list(on), list(off)
+        req.strictness = SwitchController.Request.STRICT
+        try:
+            req.timeout.sec = 1        # manager-side switch deadline, as leg_kick_buttons.py
+        except AttributeError:
+            pass
+
+        def done(fut, token=token):
+            res = fut.result() if fut.done() and not fut.cancelled() and fut.exception() is None else None
+            ok = bool(res is not None and res.ok)
+            t = time.monotonic()
+            print(f"[bridge] KICK switch {off} -> {on} answered ok={ok}", flush=True)
+            with lock:
+                acts = kick.switch_answer(t, token, ok)
+            kick_do(t, acts)
+
+        switch_cli.call_async(req).add_done_callback(done)
+
+    def kick_ask_list(now):
+        """A fresh controller list now (a pending one may be lost: drop it)."""
+        if ctl["pending"] is not None:
+            try:
+                list_cli.remove_pending_request(ctl["pending"])
+            except Exception:
+                pass
+            ctl["pending"] = None
+        if list_cli.service_is_ready():
+            ctl["sent"] = now
+            ctl["pending"] = list_cli.call_async(ListControllers.Request())
+            ctl["pending"].add_done_callback(on_list_done)
+
+    def kick_do(now, acts):
+        """Run KickPlay's actions (ROS calls outside the lock). After an e-stop, park or IMU lie-down nothing but
+        the R3 action runs: a late switch answer must never re-stand the robot or start a clip."""
+        if not acts:
+            return
+        with lock:
+            blocked = core.estopped or core.parked or (imu_lie is not None and imu_lie.active)
+            if blocked:
+                kick.stop(now, "e-stop, park or IMU lie-down")
+        if blocked:
+            acts = [a for a in acts if a[0] == "r3"]
+        for act in acts:
+            if act[0] in ("switch_in", "switch_out"):
+                print(f"[bridge] KICK {kick.id} {act[0]}: STRICT {act[3]} -> {act[2]}", flush=True)
+                kick_switch(now, act[1], act[2], act[3])
+            elif act[0] == "list":
+                kick_ask_list(now)
+            elif act[0] == "publish" and clip_pub is not None:
+                clip_pub.publish(String(data=act[1]))
+                print(f"[bridge] KICK {kick.id} clip {act[1]} published "
+                      f"(subscribers {clip_pub.get_subscription_count()})", flush=True)
+            elif act[0] == "r3":
+                with lock:
+                    tripped = core.trip(act[1])
+                print(f"[bridge] KICK {kick.id} -> R3 ({act[1]}): {kick.why}", flush=True)
+                if tripped:
+                    r3_fire(now)
+                    save_latch()
 
     rate = RateLoop(args.rate, time.monotonic())
     ctl_loop = RateLoop(2.0, time.monotonic())        # cached controller states for a fast R3 request
@@ -1270,8 +1671,31 @@ def main(argv=None) -> int:
                 subs = node.count_subscribers(args.topic)
                 with lock:
                     mux.on_graph(pubs, subs)
+            if args.kick and kick.wants_list and (ctl["pending"] is None or now - ctl["sent"] >= 0.5):
+                kick_ask_list(now)
             if guard_loop.due(now):
                 imu = safe_summary(health)       # one ImuHealth summary per 50 ms, shared with the acks
+                kick_acts, kick_was = [], (kick.id, kick.phase)
+                with lock:
+                    if core.estopped:
+                        kick.stop(now, "e-stop (%s)" % core.estop_reason)
+                    elif core.parked:
+                        kick.stop(now, "parked (fcctl down/stop owns the legs)")
+                    req = core.take_kick()
+                    if req is not None and req[2]:
+                        kick_acts += kick.abort(now, req[0])
+                    elif req is not None:
+                        gz = yaw_rate.ack(now, imu)
+                        kick_acts += kick.request(now, req[0], req[1], kick_refusal(
+                            args.kick or None, args.walker, legs, ctl["states"],
+                            None if ctl["t"] is None else now - ctl["t"], core.estopped, core.parked,
+                            state["hold"], imu_lie is not None and imu_lie.active, core.still_for(now),
+                            gz["wz"] if gz is not None and gz["ms"] <= 200 else None, switch_cli.service_is_ready()))
+                    kick_acts += kick.step(now, clip_pub.get_subscription_count() if clip_pub is not None else 0)
+                if (kick.id, kick.phase) != kick_was:
+                    print(f"[bridge] KICK {kick.id} {kick.side}: {kick_was[1] if kick_was[0] == kick.id else None} -> "
+                          f"{kick.phase}{' (' + kick.why + ')' if kick.why else ''}", flush=True)
+                kick_do(now, kick_acts)
                 with lock:
                     state["imu"] = imu
                     if imu_guard is not None:
@@ -1281,7 +1705,7 @@ def main(argv=None) -> int:
                     state["hold"] = hold_reason()
                     hold = state["hold"]
                     act = None if imu_lie is None else imu_lie.step(
-                        now, imu, walker_active(ctl["states"], legs, args.liedown or None),
+                        now, imu, walker_active(ctl["states"], legs, args.liedown or None) or kick.running,
                         blocked=core.estopped or core.parked)
                 if act == "fire":
                     lie_start(now)

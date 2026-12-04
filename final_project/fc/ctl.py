@@ -61,6 +61,7 @@ import argparse
 import json
 import math
 import os
+import re
 import shlex
 import signal
 import sys
@@ -660,7 +661,32 @@ def cmd_stop(c: Client, a) -> None:
 
 
 SHOW_PHASE = {"kickoff": "KICKOFF: robots walk to their spots", "restart": "PLACE THE BALL", "play": "GO!",
-              "paused": "PAUSED", "celebrate": "celebration", "goal": "goal pause"}
+              "paused": "PAUSED", "celebrate": "celebration", "goal": "goal pause", "free_kick": "FREE KICK"}
+FK_RESULT_WORDS = {"goal": "GOAL", "saved": "SAVED", "missed": "no goal", "unclear": "not clear (ball lost)",
+                   "failed": "kick did not happen", "abandoned": "abandoned (a robot dropped out)"}
+
+
+def free_kick_lines(prev: dict, fk: dict) -> list[str]:
+    """`show watch` lines for the free kick: its stages, what it waits for, and the result once."""
+    out, k, g = [], str(fk.get("kicker")).upper(), str(fk.get("goalie")).upper()
+    st = fk.get("stage")
+    if st != prev.get("fk_stage"):
+        prev["fk_stage"], prev["digit"] = st, None
+        line = {"walk": f"  {k} walks to the free-kick spot, {g} in goal",
+                "place": f"  PLACE THE BALL at {k}'s {fk.get('foot')} paw",
+                "kick": f"  {k} KICKS"}.get(st)
+        if line:
+            out.append(line)
+    res = fk.get("result")
+    if res and prev.get("fk_result") != res:
+        prev["fk_result"] = res
+        win = fk.get("winner")
+        out.append(f"FREE KICK: {FK_RESULT_WORDS.get(res, res)}"
+                   + (f"  {str(win).upper()} gets the first ball" if win else "  normal kickoff")
+                   + (f" ({fk.get('why')})" if fk.get("why") else ""))
+    return out
+
+
 BIG = {3: "  ###\n    #\n  ###\n    #\n  ###", 2: "  ###\n    #\n  ###\n  #\n  ###", 1: "   #\n  ##\n   #\n   #\n  ###"}
 
 
@@ -688,12 +714,21 @@ def show_lines(prev: dict, flow: dict | None, last: dict | None) -> list[str]:
             out.append(f"GO!  {clock_str(flow.get('clock_left'))} left")
         elif ph != "countdown":
             out.append(SHOW_PHASE.get(ph, ph))
-    if ph == "kickoff":
+    fk = flow.get("free_kick")
+    if isinstance(fk, dict) and (ph == "free_kick" or fk.get("result")):
+        out += free_kick_lines(prev, fk)
+    fb = flow.get("first_ball")
+    if isinstance(fb, dict) and not prev.get("first_ball"):
+        prev["first_ball"] = True
+        out.append(f"  {str(fb.get('winner')).upper()} has the first ball: {str(fb.get('loser')).upper()} waits")
+    if ph in ("kickoff", "free_kick"):
         w = ", ".join(flow.get("waiting") or [])
+        if ph == "free_kick":            # "(6 cm off)" changes every few ticks: one line per thing waited for
+            w = re.sub(r" \([^)]*\)", "", w)
         if w and w != prev.get("waiting"):
             out.append(f"  waiting for {w}")
         prev["waiting"] = w
-    if ph == "countdown" and isinstance(flow.get("countdown_left"), (int, float)):
+    if ph in ("countdown", "free_kick") and isinstance(flow.get("countdown_left"), (int, float)):
         d = max(1, math.ceil(flow["countdown_left"] - 1e-6))
         if d != prev.get("digit") and d <= 9:
             prev["digit"] = d

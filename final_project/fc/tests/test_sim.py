@@ -2,6 +2,8 @@
 import math
 from pathlib import Path
 
+import pytest
+
 from fc.core import Cmd, Field, RobotCfg
 from fc.sim import SIM_DEFAULTS, Sim
 
@@ -308,3 +310,92 @@ def test_sim_eval_coached_match_smoke():
     ms = [sim_eval.match(field, load_robots(), p, seed, minutes=0.5) for seed in (1, 2, 3)]
     assert all(0.0 <= m["both"] <= 1.0 and "poss_pm" in m for m in ms)
     assert max(m["tasksw_pm"] for m in ms) > 0   # the Coach hands the ball over in at least one (one seed alone: 30 s can pass without)
+
+
+# ---- leg kick (free kick) ---------------------------------------------------------------------------------------
+def _kicker(yaw=0.0, ball_off=(0.0, 0.0), side="right", params=None):
+    """Blue at (-0.3, 0) facing yaw, nothing else on the field, the ball at its paw target + ball_off (body frame)."""
+    from fc.play import PAW
+    s = Sim(F, ROBOTS, {**OFF, **(params or {})}, 0)
+    s.reset("kickoff", robots=["blue"])
+    b = s.bots["blue"]
+    b.x, b.y, b.yaw = -0.3, 0.0, yaw
+    px, py = PAW[side]
+    fx, ly = px + ball_off[0], py + ball_off[1]
+    s.ball = [b.x + math.cos(yaw) * fx - math.sin(yaw) * ly, b.y + math.sin(yaw) * fx + math.cos(yaw) * ly, 0.0, 0.0]
+    return s
+
+
+def test_leg_kick_hits_a_ball_at_the_paw_and_the_window_edges():
+    for off, hit in (((0.0, 0.0), True), ((0.025, 0.0), True), ((-0.025, 0.012), True), ((0.0, -0.014), True),
+                     ((0.04, 0.0), False), ((-0.04, 0.0), False), ((0.0, 0.02), False), ((0.0, -0.02), False)):
+        s = _kicker(ball_off=off)
+        assert s.leg_kick("blue", "right") is hit, off
+        ev = s.events[-1]
+        assert ev["type"] == "leg_kick" and ev["hit"] is hit and ev["v"] == (1.3 if hit else 0.0)
+        assert (math.hypot(*s.ball[2:]) == SIM_DEFAULTS["sim_kick_v"]) is hit    # a miss leaves the ball as it was
+    s = _kicker()                                     # a ball placed at the paw: the body circle (br + rr > 0.258)
+    drive(s, {}, 0.1)                                 # pushes it ~1 cm ahead, still inside the window
+    assert s.leg_kick("blue", "right")
+    s = _kicker(side="left")
+    assert s.leg_kick("blue", "left") and not _kicker(side="left").leg_kick("blue", "right")
+
+
+def test_leg_kick_direction_follows_the_heading_and_the_side_offset():
+    for yaw in (0.0, 0.5, -2.0):
+        s = _kicker(yaw=yaw)
+        s.leg_kick("blue", "right")
+        assert math.atan2(s.ball[3], s.ball[2]) == pytest.approx(yaw, abs=1e-9)   # errors off: straight on
+    s = _kicker(ball_off=(0.0, -0.01))                # ball 1 cm right of the paw line -> 6.5 deg to the left
+    s.leg_kick("blue", "right")
+    assert math.degrees(math.atan2(s.ball[3], s.ball[2])) == pytest.approx(6.5)
+    s = _kicker(ball_off=(0.0, 0.01))
+    s.leg_kick("blue", "right")
+    assert math.degrees(math.atan2(s.ball[3], s.ball[2])) == pytest.approx(-6.5)
+    spread = []
+    for seed in range(40):                            # sim_kick_dir_sd_deg with errors on
+        s = Sim(F, ROBOTS, {"sim_kick_v": 1.0}, seed)
+        s.reset("kickoff", robots=["blue"])
+        b = s.bots["blue"]
+        b.x, b.y, b.yaw = -0.3, 0.0, 0.0
+        s.ball = [b.x + 0.258, -0.046, 0.0, 0.0]
+        assert s.leg_kick("blue", "right") and math.hypot(*s.ball[2:]) == pytest.approx(1.0)
+        spread.append(math.degrees(math.atan2(s.ball[3], s.ball[2])))
+    sd = (sum(a * a for a in spread) / len(spread)) ** 0.5
+    assert 1.5 < sd < 5.0
+
+
+def test_kick_request_emulates_the_bridge_timeline_and_abort():
+    s = _kicker()
+    s.keep_ball = True                                # a goal must not reset the robots (the free kick sets it too)
+    assert s.kick_status("blue") is None
+    s.kick_request("blue", "k1", "right")
+    assert s.kick_status("blue")["phase"] == "switching" and s.kick_status("blue")["ok"] is None
+    seen, t0 = [], s.t
+    while s.kick_status("blue")["phase"] not in ("done", "aborted") and s.t - t0 < 20:
+        drive(s, {"blue": Cmd(0.3, 0, 0.5)}, 0.1)     # commands are ignored while it kicks
+        st = s.kick_status("blue")
+        if not seen or seen[-1][0] != st["phase"]:
+            seen.append((st["phase"], round(s.t - t0, 1)))
+        if st["phase"] != "done":
+            assert (s.bots["blue"].x, s.bots["blue"].y) == pytest.approx((-0.3, 0.0), abs=1e-6)
+    assert [p for p, _ in seen] == ["blending", "playing", "returning", "done"]     # switching lasts 0.1 s
+    assert dict(seen)["playing"] == pytest.approx(4.2, abs=0.11) and dict(seen)["done"] == pytest.approx(11.8, abs=0.11)
+    st = s.kick_status("blue")
+    assert st["ok"] is True and st["id"] == "k1" and st["side"] == "right" and st["ms"] > 9000
+    legs = [e for e in s.events if e["type"] == "leg_kick"]
+    assert len(legs) == 1 and legs[0]["hit"] and legs[0]["t"] - t0 == pytest.approx(6.05, abs=0.02)
+    s.kick_request("blue", "k1", "right")             # the same id again does nothing
+    assert s.kick_status("blue")["phase"] == "done"
+    s.kick_request("blue", "k2", "left")              # a new id starts a new kick
+    drive(s, {}, 1.0)
+    assert s.kick_status("blue")["phase"] == "blending"
+    s.kick_abort("blue", "nope")                      # another id: ignored
+    assert s.kick_status("blue")["phase"] == "blending"
+    s.kick_abort("blue", "k2")
+    assert s.kick_status("blue")["phase"] == "returning"
+    drive(s, {}, 4.3)
+    st = s.kick_status("blue")
+    assert st["phase"] == "aborted" and st["ok"] is False
+    s.kick_request("red", "k9", "right")              # red is not on the field in this reset
+    assert s.kick_status("red")["phase"] == "refused" and s.kick_status("red")["why"] == "not on the field"

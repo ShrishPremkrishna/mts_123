@@ -756,6 +756,27 @@ def test_show_lines_print_countdown_goals_and_full_time():
     assert prev["ended"]
 
 
+def test_show_lines_follow_a_free_kick_into_the_kickoff():
+    prev = {}
+    fk = {"stage": "walk", "kicker": "blue", "goalie": "red", "foot": "right", "result": None, "winner": None}
+    base = {"phase": "free_kick", "goals": [], "score": {"blue": 0, "red": 0}, "free_kick": fk}
+    assert ctl.show_lines(prev, {**base, "waiting": ["Blue to the free-kick spot"]}, None) == [
+        "FREE KICK", "  BLUE walks to the free-kick spot, RED in goal", "  waiting for Blue to the free-kick spot"]
+    place = {**base, "free_kick": {**fk, "stage": "place"}}
+    out = ctl.show_lines(prev, {**place, "waiting": ["ball at Blue's right paw (9 cm off)"]}, None)
+    assert out == ["  PLACE THE BALL at BLUE's right paw", "  waiting for ball at Blue's right paw"]
+    assert ctl.show_lines(prev, {**place, "waiting": ["ball at Blue's right paw (4 cm off)"]}, None) == []
+    cd = {**base, "free_kick": {**fk, "stage": "countdown"}, "waiting": []}
+    assert ctl.show_lines(prev, {**cd, "countdown_left": 0.5}, None) == [ctl.BIG[1]]
+    res = {**fk, "stage": "result", "result": "saved", "winner": "red", "why": "ball came back out"}
+    assert ctl.show_lines(prev, {**base, "free_kick": res, "waiting": []}, None) == [
+        "FREE KICK: SAVED  RED gets the first ball (ball came back out)"]
+    ko = {**base, "phase": "kickoff", "free_kick": res, "waiting": []}
+    assert ctl.show_lines(prev, ko, None) == [ctl.SHOW_PHASE["kickoff"]]          # the result is said once
+    play = {**ko, "phase": "play", "clock_left": 60, "first_ball": {"winner": "red", "loser": "blue", "left_s": 4}}
+    assert ctl.show_lines(prev, play, None) == ["GO!  1:00 left", "  RED has the first ball: BLUE waits"]
+
+
 def test_getup_runs_fcctl_getup_and_explains_refusals(capsys):
     ap = ctl.build_parser()
     c = RealOpsClient("homed", [])

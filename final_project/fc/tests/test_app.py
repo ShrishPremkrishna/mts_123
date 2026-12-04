@@ -948,6 +948,32 @@ def test_preset_stack_passes_allowlisted_options_to_ready(live_ops, monkeypatch,
     assert json.loads((app.presets_dir / "copy.json").read_text())["_stack"] == {"speed_cap": 0.8, "heading_hold": "off"}
 
 
+def test_free_kick_adds_the_kick_controller_to_home_and_ready(live_ops, monkeypatch):
+    app, calls = live_ops
+    seen = []
+    monkeypatch.setattr(app, "_run_stream", lambda rid, state, cmd, timeout: seen.append(cmd) or state.update(running=False))
+    assert fcapp.validate_stack({"kick": "on"}) == ({"kick": "on"}, [])
+    assert fcapp.validate_stack({"kick": "yes"}) == ({}, ["_stack.kick must be one of ['on', 'off']"])
+    assert fcapp.stack_args({"heading_hold": "on", "kick": "off"}) == ["--heading-hold", "on", "--kick", "off"]
+    assert app.robot_op({"robot": "blue", "op": "ready", "confirm": True})["ok"]
+    assert seen[-1][-1].endswith("ready stock --confirm --no-home")                 # free kick off: as before
+    app.params["free_kick"] = "toss"
+    assert app.robot_op({"robot": "blue", "op": "ready", "confirm": True})["ok"]
+    # a Ready of a running stack keeps its stack: fcctl refuses a different --kick, so it gets none (review LF-2)
+    assert seen[-1][-1].endswith("ready stock --confirm --no-home")
+    assert app.robot_op({"robot": "blue", "op": "ready", "confirm": True, "home": True})["ok"]   # Home via Ready
+    assert seen[-1][-1].endswith("ready stock --confirm --kick on")
+    assert app.robot_op({"robot": "blue", "op": "start", "confirm": True})["ok"]                  # Home
+    assert wait(lambda: any(str(c[-1]).endswith("start stock --confirm --kick on") for c in calls + seen), 2)
+    app.preset_stack = {"kick": "off"}                                               # a preset that says so wins
+    assert app.robot_op({"robot": "blue", "op": "ready", "confirm": True})["ok"]
+    assert seen[-1][-1].endswith("ready stock --confirm --no-home --kick off")
+    app.dry_run_ops = True
+    app.robot_status["blue"] = {"speed_cap": 1.5, "heading_hold": "on", "kick": "off"}
+    info = app.stack_info("blue")
+    assert info["kick"] == "off" and any("no kick controller" in w for w in info["warn"])
+
+
 def test_stack_info_warns_when_max_vx_exceeds_robot_cap(live_ops):
     app, calls = live_ops
     app.dry_run_ops = True

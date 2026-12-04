@@ -15,6 +15,7 @@ import bisect
 import json
 import math
 import os
+import random
 import re
 import shlex
 import signal
@@ -36,9 +37,10 @@ from .link import CEIL, ESTOP_BURST as LINK_ESTOP_BURST, Link, candidate_hosts, 
 from .media import CamFeed, Recorder
 from . import goals as GOALS
 from . import ops as OPS
-from .play import (AUTO_AFTER_ROLL, AUTO_RESETS, FLOW_CHOICES, FLOW_DEFAULTS, FLOW_LIMITS, JOBS, RESTART_MODES, AutoPlay,
-                   MatchFlow, Ticker, Warmup, action_label, banners, calibration_note, down_failed, estop_view, health, safety_banners,
-                   robot_state, PHASE_FRESH_S)
+from .play import (AUTO_AFTER_ROLL, AUTO_RESETS, FLOW_CHOICES, FLOW_DEFAULTS, FLOW_LIMITS, JOBS, KICK_TERMINAL, PAW,
+                   RESTART_MODES, AutoPlay, MatchFlow, Ticker, Warmup, action_label, banners, calibration_note, down_failed,
+                   estop_view, health, safety_banners, robot_state, PHASE_FRESH_S)
+from .play import name as team_name
 from .runlog import RUNS, Metrics, RunLog, list_runs
 from .sim import Sim
 from .sim import SIM_DEFAULTS
@@ -151,12 +153,16 @@ PRESET_NAME_RE = re.compile(r"[A-Za-z0-9_\-]{1,40}")
 # Stack options a preset's "_stack" passes to fcctl ready/start (SPEC v1.1), allowlisted.
 STACK_SPEED_CAP = (0.30, 1.50)                    # = robot/stack_overlay.py SPEED_CAP_RANGE
 STACK_HEADING_HOLD = ("on", "off")
+STACK_KICK = ("on", "off")                         # the leg-kick controller (free kick), loaded inactive
 STOCK_SPEED_CAP = 0.49                             # walker cap without --speed-cap
 STACK_BACK_CAP = (0.30, 0.60)                      # = robot/stack_overlay.py BACK_CAP_RANGE (walker max_vx_backward)
 ESTOP_RESEND_S = 3.0                               # after the burst, resend e-stop each tick until an ack confirms it
 ESTOP_SSH_AFTER_S = 1.0                            # an operator E-STOP no ack confirmed by then also goes over ssh
 KICKOFF_ABSENT_S = 3.0     # a playing robot not seen this long is gone (a tag blip is shorter): the kickoff stops
                            # waiting for it; no playing robot seen this long pauses a match (camera lost)
+KICK_ABORT_S = 3.0         # a kick the flow no longer wants: send abort until the robot reports it over, at most this
+SIM_FK_PLACE_S = 1.0       # sim free kick: the operator places the ball this long after the kicker stops
+SIM_FK_GO_S = 5.0          # ...and presses GO NOW if the camera gate has not passed this long after that
 
 
 def _dur(s: float) -> str:
@@ -182,7 +188,7 @@ def auto_args(body: dict, num) -> dict:
 
 
 def validate_stack(raw) -> tuple[dict, list[str]]:
-    """Preset "_stack" -> ({speed_cap: float, back_cap: float, heading_hold: on|off} subset, errors)."""
+    """Preset "_stack" -> ({speed_cap: float, back_cap: float, heading_hold: on|off, kick: on|off} subset, errors)."""
     if raw is None:
         return {}, []
     if not isinstance(raw, dict):
@@ -206,8 +212,13 @@ def validate_stack(raw) -> tuple[dict, list[str]]:
                 errors.append(f"_stack.heading_hold must be one of {list(STACK_HEADING_HOLD)}")
             else:
                 ok[k] = v
+        elif k == "kick":
+            if v not in STACK_KICK:
+                errors.append(f"_stack.kick must be one of {list(STACK_KICK)}")
+            else:
+                ok[k] = v
         else:
-            errors.append(f"_stack.{k}: unknown (speed_cap, back_cap, heading_hold)")
+            errors.append(f"_stack.{k}: unknown (speed_cap, back_cap, heading_hold, kick)")
     return ok, errors
 
 
@@ -220,6 +231,8 @@ def stack_args(stack: dict) -> list[str]:
         out += ["--back-cap", f"{stack['back_cap']:.2f}"]
     if "heading_hold" in stack:
         out += ["--heading-hold", stack["heading_hold"]]
+    if "kick" in stack:
+        out += ["--kick", stack["kick"]]
     return out
 
 
@@ -942,6 +955,11 @@ class App:
         # Play screen: who plays (V key), the match flow, decision ticker, robot phases, feeds, video
         self.playing: list[str] = [r.id for r in self.active]
         self.flow: MatchFlow | None = None
+        # coin toss for a free kick: seeded in the sim (repeatable runs), random on the floor
+        self.flow_rng = random.Random(seed) if source == "sim" else random.Random()
+        self.kick_want: dict[str, dict] = {}       # this tick's kick requests from the flow {rid: {id, side}}
+        self._kick_live: dict[str, str] = {}       # kick id the app asked for last tick, per robot
+        self._kick_abort: dict[str, dict] = {}     # kicks to abort {rid: {id, t}} (the flow stopped asking)
         self.last_match: dict | None = None
         self.auto: AutoPlay | None = None          # autoplay test: the solo demo loop (play.AutoPlay)
         self.auto_brain: Brain | None = None       # ...its own brain, whose team picks the attacked goal
@@ -1056,6 +1074,7 @@ class App:
             self._link_watch(lstat, now)
             cmds, debug = {}, {}
             self.tasks = self._coach_tasks(world)
+            self.kick_want = {}
             for r in self.active:
                 want, dbg, src = self._decide(r, world, now)
                 if src == "brain":
@@ -1071,6 +1090,7 @@ class App:
                     self._brain(r.id).sent(cmd)   # next brain ramp starts from what really went out
                 self.prev[r.id] = cmd
                 cmds[r.id], debug[r.id] = cmd, dbg
+            kicks = self._kick_tick(now)
             if self.eye is not None and cmds:
                 self.eye.note_cmds(now, cmds)   # heading between decoded tags (eye board tracking)
             acks = self.link.drain_acks() if (self.link and self.run) else []
@@ -1087,7 +1107,8 @@ class App:
                     out[rid] = t.get("last_sent", Cmd()) if held else Cmd.stop("ttl")
                 self.sim.step(out, dt)
             elif self.link:
-                self.link.send({k: v for k, v in cmds.items() if k not in muted}, estop=self._estop_pending(now))
+                self.link.send({k: v for k, v in cmds.items() if k not in muted}, estop=self._estop_pending(now),
+                               **({"kicks": kicks} if kicks else {}))
             if t and t["name"] in ("step", "deadman") and t["robot"] not in muted:
                 c = cmds[t["robot"]]
                 t["sent"].append((now, c.vx, c.vy, c.wz))
@@ -1405,6 +1426,9 @@ class App:
             kind, arg = self.flow.command(r.id)
             if kind == "stop":
                 return Cmd.stop(arg), {"role": "idle", "phase": arg, "target": None}, "app"
+            if kind == "kick":    # the robot's kick controller moves it: zero at once, never the brain
+                self.kick_want[r.id] = {"id": arg["id"], "side": arg["side"]}
+                return Cmd.stop("kick"), {"role": "kick", "phase": "kick", "target": None}, "hard"
             if kind == "app":
                 flow_app = arg
             else:
@@ -1452,6 +1476,13 @@ class App:
                 params["max_vx"] = min(params["max_vx"], tgt[3])
         elif flow_role:
             params = {**params, "role_mode": flow_role}
+            f = self.flow
+            if f is not None and f.phase == "free_kick" and f.fk and r.id == f.fk["grid"] \
+                    and f.fk["stage"] in ("kick", "result"):    # it walks into goal and settles at normal speed
+                # the free-kick goalie (show): on a line near the goal, slow and late, so it moves toward the shot
+                # but a shot aimed past its reach goes in (params free_kick_keeper_*)
+                params.update(goalie_dist=params["free_kick_keeper_dist_m"],
+                              goalie_vmax=params["free_kick_keeper_vmax"], gk_lag_s=params["free_kick_keeper_lag_s"])
         elif mode == "push_ball":
             params = {**params, "role_mode": "attack"}
         elif mode == "goalie":
@@ -2031,8 +2062,16 @@ class App:
                 f.hold_pause(now)
             else:
                 f.pause_held = False
-        for ev in f.update(now, self._dt, world, self.debug, goals, self.params, out=self._out_of_kickoff(world, now)):
-            if ev.startswith("goal:"):
+        kicks = {rid: self._kick_status(rid) for rid in f.cfg} if f.fk else None
+        out = self._out_of_kickoff(world, now)
+        if f.phase == "free_kick":   # ride out a short link gap as play does (LINK_PAUSE_S); a longer drop abandons it
+            out = {r: w for r, w in out.items()
+                   if w != "no_link" or now - self.link_lost_t.get(r, -math.inf) >= LINK_PAUSE_S}
+        for ev in f.update(now, self._dt, world, self.debug, goals, self.params, out=out,
+                           kicks=kicks):
+            if ev.startswith("free_kick:"):
+                self._free_kick_said(f)
+            elif ev.startswith("goal:"):
                 team = ev[5:]
                 self.say(f"GOAL {team}  ({f.score['blue']}-{f.score['red']})", team=team, clock=f.clock)
                 self.ticker.add(None, team, f"GOAL! {team.capitalize()} scores  {f.score['blue']}-{f.score['red']}", "goal")
@@ -2058,8 +2097,18 @@ class App:
             if f.phase == "celebrate":
                 g = f.goals[-1] if f.goals else {}
                 self.say(f"celebrate: {g.get('team')} {self.params.get('celebrate_style')}", scorer=g.get("team"))
-            if f.phase in ("celebrate", "kickoff"):    # fresh goto memory (goto_done latch), ramp from what went out
+            if f.phase in ("celebrate", "kickoff", "free_kick"):   # fresh goto memory (goto_done latch), ramp from what went out
                 self._reset_brains()
+        # a new free-kick walk (start, or Resume restarting it with a new aim) also needs fresh goto memory: Resume
+        # changes the phase outside this tick, so the phase test above misses it
+        if f.phase == "free_kick" and f.fk and f.fk["stage"] == "walk" and t.get("fk_walk") != f.fk["id"]:
+            t["fk_walk"] = f.fk["id"]
+            self._reset_brains()
+        in_fk = f.phase == "free_kick" or (f.phase == "paused" and f.paused_from == "free_kick")
+        if self.sim is not None and not in_fk and "keep_ball0" in t:   # free kick over (also by Resume, Reset or Who
+            self.sim.keep_ball = t.pop("keep_ball0")                   # plays): the match's own keep_ball again
+        if self.sim is not None and f.phase == "free_kick" and f.fk:
+            self._sim_free_kick(f, t, now)
         # sim referee: robots in position but the ball is not at the centre -> put it back (kickoff reset). With
         # keep_ball (show matches: robots must not teleport during a celebration) it only places the ball, like the
         # operator; a ball left in a net / off the field waiting for a restart is placed at the centre too.
@@ -2067,14 +2116,132 @@ class App:
                                 or (f.phase == "restart" and self.sim.keep_ball and not f.ball_ok))
         if sim_ref:
             if now - t.setdefault("ref_wait", now) > (1.0 if f.phase == "kickoff" else 3.0):
-                if self.sim.keep_ball:
-                    self.sim.kick(0.0, 0.0, 0.0, 0.0)
-                    self.say("sim: the operator puts the ball on the centre spot")
+                if self.sim.keep_ball or f.ball_spot != (0.0, 0.0):
+                    self.sim.kick(f.ball_spot[0], f.ball_spot[1], 0.0, 0.0)
+                    self.say("sim: the operator puts the ball on the kickoff spot")
                 else:
                     self._reset_sim("kickoff", list(f.cfg))
                 t.pop("ref_wait", None)
         else:
             t.pop("ref_wait", None)
+
+    def _free_kick_said(self, f: MatchFlow) -> None:
+        """The free-kick result: one ticker line, one run-log event."""
+        fk = f.fk
+        k, g, res = team_name(fk["kicker"]), team_name(fk["goalie"]), fk["result"]
+        text = (f"Free kick: GOAL! {k} gets the first ball" if res == "goal"
+                else f"Free kick: SAVED by {g}! {g} gets the first ball" if res == "saved"
+                else f"Free kick: no goal. {g} gets the first ball" if res == "missed"
+                else "Free kick did not happen: normal kickoff")
+        self.ticker.add(None, fk["winner"], text, "goal")
+        self.say(f"{text} ({res}: {fk['why']})")
+        if self.run:
+            self.run.event({"type": "free_kick", "result": res, "winner": fk["winner"], "kicker": fk["kicker"],
+                            "foot": fk["foot"], "aim_y": round(fk["aim_y"], 3), "why": fk["why"]})
+
+    def _sim_free_kick(self, f: MatchFlow, t: dict, now: float) -> None:
+        """Sim referee for the free kick: the operator holds the ball off the field of play while the kicker walks,
+        puts it at the kicker's paw once it stands, and presses GO NOW if the camera gate does not pass."""
+        fk, sim = f.fk, self.sim
+        st, el = fk["stage"], now - fk["t"]
+        if st == "walk" and t.get("fk_park") != fk["id"]:
+            t["fk_park"] = fk["id"]
+            s = 1.0 if fk["goalie"] == "red" else -1.0       # park it in the kicker's own back corner, north side
+            hl, hw = self.field.length / 2, self.field.width / 2
+            sim.kick(-s * (hl - 0.4), hw - 0.35, 0.0, 0.0)
+            self.say("sim: the operator holds the ball while the kicker walks to the free-kick spot")
+        elif st == "place" and el >= SIM_FK_PLACE_S and t.get("fk_placed") != fk["id"]:
+            b = sim.bots.get(fk["krid"])
+            if b is not None:
+                t["fk_placed"] = fk["id"]
+                px, py = PAW[fk["foot"]]
+                c, sn = math.cos(b.yaw), math.sin(b.yaw)
+                sim.kick(b.x + c * px - sn * py, b.y + sn * px + c * py, 0.0, 0.0)
+                self.say(f"sim: the operator puts the ball at {team_name(fk['kicker'])}'s {fk['foot']} paw")
+        elif st == "place" and el >= SIM_FK_PLACE_S + SIM_FK_GO_S and t.get("fk_go") != fk["id"]:
+            t["fk_go"] = fk["id"]
+            if f.force_start(now):
+                self.say(f"sim: ball gate not passed in {SIM_FK_GO_S:g} s "
+                         f"(off {fk['ball_off_m']} m): the operator presses GO NOW")
+
+    # ---- leg kick (free kick) ------------------------------------------------------------------
+    def _kick_status(self, rid: str) -> dict | None:
+        """The robot's latest kick status (the bridge ack "kick" block, or the sim's emulator), None if none."""
+        if self.sim is not None:
+            return self.sim.kick_status(rid)
+        k = ((self._lstat.get(rid) or {}).get("extra") or {}).get("kick")
+        return k if isinstance(k, dict) else None
+
+    def _kick_over(self, rid: str, kid: str) -> bool:
+        k = self._kick_status(rid)
+        return k is not None and k.get("id") == kid and k.get("phase") in KICK_TERMINAL
+
+    def _kick_tick(self, now: float) -> dict[str, dict]:
+        """Kick requests and aborts for this tick: {rid: kick value} for the link (the sim gets them directly).
+        The request repeats every tick while the flow wants it (UDP can drop packets; the robot runs each id once).
+        A kick the flow stops asking for while it runs gets an abort until it is over, KICK_ABORT_S at most."""
+        out, want = {}, dict(self.kick_want)
+        f = self.flow
+        if f is not None and f.phase == "free_kick" and f.fk:
+            # the flow's own ask: a robot held by the link gate (a short Wi-Fi gap) skips _decide, and its running
+            # kick must not get an abort that arrives when the link is back
+            for rid in f.cfg:
+                if rid not in want:
+                    kind, arg = f.command(rid)
+                    if kind == "kick":
+                        want[rid] = arg
+        for rid, w in want.items():
+            self._kick_live[rid] = w["id"]
+            self._kick_abort.pop(rid, None)
+            if self.sim is not None:
+                self.sim.kick_request(rid, w["id"], w["side"])
+            else:
+                out[rid] = dict(w)
+        for rid, kid in list(self._kick_live.items()):
+            if rid not in want:
+                del self._kick_live[rid]
+                if not self._kick_over(rid, kid):
+                    self._kick_abort[rid] = {"id": kid, "t": now}
+        for rid, a in list(self._kick_abort.items()):
+            if self._kick_over(rid, a["id"]) or now - a["t"] > KICK_ABORT_S:
+                del self._kick_abort[rid]
+            elif self.sim is not None:
+                self.sim.kick_abort(rid, a["id"])
+            else:
+                out[rid] = {"id": a["id"], "abort": True}
+        return out
+
+    def _kick_abort_now(self, rids: list[str] | None = None, send: bool = True) -> None:
+        """Operator STOP / E-STOP: abort every kick in flight now (send: an abort packet at once, robot mode).
+        Caller holds the lock."""
+        now = time.monotonic()
+        for rid, kid in list(self._kick_live.items()):
+            if rids is None or rid in rids:
+                del self._kick_live[rid]
+                self._kick_abort[rid] = {"id": kid, "t": now}
+        aborts = {rid: a for rid, a in self._kick_abort.items() if rids is None or rid in rids}
+        if self.sim is not None:
+            for rid, a in aborts.items():
+                self.sim.kick_abort(rid, a["id"])
+        elif self.link is not None and send and aborts:
+            self.link.send({rid: Cmd.stop("stop") for rid in aborts},
+                           kicks={rid: {"id": a["id"], "abort": True} for rid, a in aborts.items()})
+
+    def free_kick_refusal(self, playing: list[str] | None = None) -> str | None:
+        """Why a new match must not start with its free kick on the robot source: the kicker (toss: either robot)
+        has no kick controller in its bridge ack. None = go. Caller holds the lock."""
+        fk, playing = self.params.get("free_kick", "off"), self.playing if playing is None else playing
+        if fk == "off" or self.link is None:
+            return None
+        teams = {self.cfg[r].team: r for r in playing}
+        if len(playing) != 2 or sorted(teams) != ["blue", "red"]:
+            return None
+        for team in (sorted(teams) if fk == "toss" else [fk] if fk in teams else []):
+            bridge = (self._lstat.get(teams[team]) or {}).get("bridge")
+            if not (bridge.get("kick_ctl") if isinstance(bridge, dict) else None):
+                return (f"Free kick: {team_name(team)}'s stack has no kick controller. Set the free kick before Home"
+                        " (stack kick on), or set it off")
+        return None
 
     def _out_of_kickoff(self, world: World | None, now: float) -> dict[str, str]:
         """Playing robots the kickoff must not wait for: halted / link-dead (they cannot walk to a spot) or not
@@ -2194,7 +2361,7 @@ class App:
                 "preset": self.preset_name, "preset_modified": self.preset_modified(),
                 "preset_profile": self.preset_profile, "preset_stack": self.preset_stack,
                 "profile_running": {rid: st.get("profile") for rid, st in lstat.items()},
-                "stack_running": {rid: {k: (self.robot_status.get(rid) or {}).get(k) for k in ("speed_cap", "back_cap", "heading_hold")}
+                "stack_running": {rid: {k: (self.robot_status.get(rid) or {}).get(k) for k in ("speed_cap", "back_cap", "heading_hold", "kick")}
                                   for rid in self.robot_status},
                 "estops": clean(self.estops),
                 "link": {rid: {"addr": st.get("addr"), "via": st.get("via"), "rtt_p95_ms": st.get("rtt_p95_ms")}
@@ -2330,14 +2497,26 @@ class App:
             unready = [w for w in (self.not_ready(r) for r in self.playing) if w]
             if unready:           # a real robot not standing + linked would just stand there (or lie there)
                 return {"ok": False, "error": "; ".join(unready)}
+            fk_why = self.free_kick_refusal() if a != "restart" else None
+            if fk_why:
+                return {"ok": False, "error": fk_why}
             self._begin("match", None, flow=True, score0={"blue": 0, "red": 0}, playing=list(self.playing))
             self.score = {"blue": 0, "red": 0}
             self.ticker.clear()
             self.flow = MatchFlow([self.cfg[r] for r in self.playing], self.field, now, kickoff=a == "kickoff",
-                                  restart_mode=self.params.get("restart_mode", "ball_rest"))
+                                  restart_mode=self.params.get("restart_mode", "ball_rest"),
+                                  free_kick=None if a == "restart" else self.params.get("free_kick", "off"),
+                                  rng=self.flow_rng, params=self.params)
+            fk = self.flow.fk
             if self.sim is not None:   # celebration: a goal must not teleport the robots back (sim kickoff reset)
                 self.sim.keep_ball = self.params.get("celebrate_style", "none") != "none"
-            self.ticker.add(None, None, "Kickoff: robots walk to their spots" if a == "kickoff" else "Play from here")
+                if fk:                 # ...nor a free-kick goal; the match's own setting comes back at the kickoff
+                    self.test["keep_ball0"], self.sim.keep_ball = self.sim.keep_ball, True
+            if fk:
+                self.ticker.add(None, fk["kicker"], f"Free kick{' (coin toss)' if fk['toss'] else ''}: "
+                                f"{team_name(fk['kicker'])} kicks, {team_name(fk['goalie'])} in goal")
+            else:
+                self.ticker.add(None, None, "Kickoff: robots walk to their spots" if a == "kickoff" else "Play from here")
             return {"ok": True, "run": self.test["run_dir"]}
         if not f:
             return {"ok": False, "error": "no match running: press Kickoff"}
@@ -2522,6 +2701,9 @@ class App:
             unready = [w for w in (self.not_ready(r) for r in want) if w]
             if unready:           # a real robot that is not standing and linked would just stand there
                 return {"ok": False, "error": "; ".join(unready)}
+            fk_why = self.free_kick_refusal(want) if mode in ("human", "pvp") else None
+            if fk_why:            # before ending what runs now
+                return {"ok": False, "error": fk_why}
             if mode in ("human", "pvp") and seconds is not None:
                 lo, hi = LIMITS["match_s"]
                 if not lo <= seconds <= hi:
@@ -2580,6 +2762,7 @@ class App:
         if self.link:
             self.link.stop_all()
         with self.lock:
+            self._kick_abort_now()
             self.teleop.clear()
             self.prev.clear()
             if self._pause_match("STOP (Space)"):
@@ -2624,6 +2807,7 @@ class App:
             threading.Thread(target=lambda: (time.sleep(gap), link.estop(targets, burst=n - 1, gap_s=gap)),
                              daemon=True, name="fc-estop-burst").start()
         with self.lock:
+            self._kick_abort_now(targets, send=False)   # the bridge's own R3 ends a kick; the loop sends aborts after
             whole = len(targets) == len(active)
             # E-STOP all during a match pauses it like Space (score kept, operator Nov 28); the robots stay latched
             # until Get up / Ready, then Resume. Any other test ends.
@@ -2936,6 +3120,10 @@ class App:
             # Only an explicit Home (home=true) may start the stack: every other ready sends --no-home, so a stack
             # that died after the status check is refused on the Pi instead of homing on the floor.
             home = op == "start" or body.get("home") is True
+            if home and self.params.get("free_kick", "off") != "off" and "kick" not in stack:
+                # a free kick needs the kick controller, loaded at stack start. A Ready of a running stack keeps
+                # its stack (fcctl refuses a different --kick); the Start guard names a missing kick controller.
+                stack["kick"] = "on"
             args = [op, profile, "--confirm", *([] if home else ["--no-home"]), *stack_args(stack)]
             pov = body.get("pov")
             if pov is not None and not isinstance(pov, bool):
@@ -3437,7 +3625,8 @@ class App:
     # ---- state for the UI ----------------------------------------------------------------
     STATE_SCHEMA = 2
     STATIC_KEYS = ("choices", "limits", "tests", "presets", "profiles", "events")   # left out of lite states
-    LITE_PARAMS = ("match_s", "ball_decel", "stale_stop_s", "kickoff_x_frac", "countdown_s", "eye_fit_measured_field")
+    LITE_PARAMS = ("match_s", "ball_decel", "stale_stop_s", "kickoff_x_frac", "countdown_s", "eye_fit_measured_field",
+                   "free_kick", "free_kick_foot", "free_kick_place_tol_m")
 
     def config(self) -> dict:
         """What changes rarely: everything the lite /state leaves out (GET /api/config)."""
@@ -3509,6 +3698,7 @@ class App:
         cap = st.get("speed_cap")
         cap = float(cap) if isinstance(cap, (int, float)) and not isinstance(cap, bool) else None
         hh = st.get("heading_hold") if st.get("heading_hold") in STACK_HEADING_HOLD else None
+        kick = st.get("kick") if st.get("kick") in STACK_KICK else None
         back = self._robot_back_cap(rid)
         want, warns = self.preset_stack, []
         if self.link is not None or self.dry_run_ops:   # the sim has no walker cap
@@ -3524,13 +3714,16 @@ class App:
                 warns.append(f"preset wants heading hold {want['heading_hold']}, robot runs {hh}: down, then Ready")
             if "back_cap" in want and back is not None and abs(want["back_cap"] - back) > 1e-6:
                 warns.append(f"preset wants back cap {want['back_cap']:g}, robot runs {back:g}: down, then Ready")
-        return {"speed_cap": cap, "back_cap": back, "heading_hold": hh, "known": bool(st), "want": want, "warn": warns}
+            if self.params.get("free_kick", "off") != "off" and kick == "off":
+                warns.append("free kick on, robot runs no kick controller: down, then Home (adds --kick on)")
+        return {"speed_cap": cap, "back_cap": back, "heading_hold": hh, "kick": kick, "known": bool(st), "want": want,
+                "warn": warns}
 
     def play_state(self, now: float) -> dict:
         """What the Play screen shows beyond the world: flow, labels, ticker, banners, lights.
         Caller holds the lock."""
         moving = self.mode in ("play", "match", "warmup") and (self.flow is None or self.flow.phase in ("play", "kickoff",
-                                                                                                    "celebrate"))
+                                                                                                    "celebrate", "free_kick"))
         lstat = self._lstat if self.link else None
         cal = self._eye_cal()
         cal_note = calibration_note(cal)

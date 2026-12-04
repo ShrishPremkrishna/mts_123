@@ -30,5 +30,6 @@
   "shot_vx": 0.0,
   "end_along": 1.0,
   "aim_cone_deg": 45.0,
-  "gait_mode": "gallop"
+  "gait_mode": "gallop",
+  "free_kick": "blue"
 }

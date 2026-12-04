@@ -17,6 +17,7 @@ import ipaddress
 import json
 import math
 import os
+import re
 import secrets
 import socket
 import subprocess
@@ -45,6 +46,8 @@ RESOLVE_RETRY_S = 5.0                     # unresolved address / failed send: re
 # No ack from any candidate this long: send to all of them. > CONNECTED_AGE_S, so a blip the app already rides out as
 # "no link" (zero commands) does not switch addresses; probing only ever carries those zero commands.
 NOACK_S = 2.5
+KICK_ID_RE = re.compile(r"[A-Za-z0-9_.-]{1,32}")
+KICK_SIDES = ("left", "right")
 
 
 def is_tailscale(addr: str | None) -> bool:
@@ -113,18 +116,33 @@ def packet_ttl(params: dict) -> float:
     return max(TTL_RANGE[0], min(TTL_RANGE[1], _num(params.get("ttl_s", 0.25)) or 0.25))
 
 
+def kick_field(kick: dict) -> dict:
+    """The packet's "kick" value: {"id", "side"} (a kick request) or {"id", "abort": true}. ValueError if malformed."""
+    if not isinstance(kick, dict) or not isinstance(kick.get("id"), str) or not KICK_ID_RE.fullmatch(kick["id"]):
+        raise ValueError(f"bad kick {kick!r}: id must match {KICK_ID_RE.pattern}")
+    if kick.get("abort") is True:
+        return {"id": kick["id"], "abort": True}
+    if kick.get("side") not in KICK_SIDES:
+        raise ValueError(f"bad kick {kick!r}: side must be one of {KICK_SIDES}, or abort true")
+    return {"id": kick["id"], "side": kick["side"]}
+
+
 def packet(key: bytes, robot: str, sid: str, seq: int, cmd: Cmd, params: dict, t: float | None = None,
-           estop: bool = False) -> bytes:
+           estop: bool = False, kick: dict | None = None) -> bytes:
     """Signed datagram. `t` is laptop wall-clock time: the Pi only compares it with earlier
     packets' t (replay window), and wall time keeps increasing across laptop restarts.
     `estop` (SPEC v1.1): all motion fields zero plus "estop": true; the bridge does the R3
-    action (leg controllers off, damped drop) and latches until `fcctl.sh ready ... --confirm`."""
-    vx, vy, wz = (0.0, 0.0, 0.0) if estop else clamp_cmd(cmd, params)
+    action (leg controllers off, damped drop) and latches until `fcctl.sh ready ... --confirm`.
+    `kick` (free kick): a kick request or abort (kick_field); motion fields zero. Never in an e-stop packet."""
+    k = None if estop or kick is None else kick_field(kick)
+    vx, vy, wz = (0.0, 0.0, 0.0) if estop or k else clamp_cmd(cmd, params)
     ttl = packet_ttl(params)
     msg = {"v": VERSION, "robot": robot, "sid": sid, "seq": seq, "t": round(time.time() if t is None else t, 4),
            "vx": round(vx, 4), "vy": round(vy, 4), "wz": round(wz, 4), "ttl": ttl}
     if estop:
         msg["estop"] = True
+    if k:
+        msg["kick"] = k
     return sign(key, msg)
 
 
@@ -233,9 +251,11 @@ class Link:
         return up, up, True, (up[0] if up else None)
 
     # ---- sending -----------------------------------------------------------
-    def send(self, cmds: dict[str, Cmd], estop: set[str] | frozenset = frozenset()) -> None:
+    def send(self, cmds: dict[str, Cmd], estop: set[str] | frozenset = frozenset(),
+             kicks: dict[str, dict] | None = None) -> None:
         """One packet per robot in `cmds` to its chosen address(es); robots in `estop` get an e-stop packet
-        instead, sent to every resolved candidate (more reach is the safe direction)."""
+        instead, sent to every resolved candidate (more reach is the safe direction). `kicks` {robot: kick request
+        or abort} adds the "kick" key to that robot's packet (motion zero; never with an e-stop)."""
         if self.key is None:   # unsigned packets would be dropped by the bridge
             return
         now, wall = time.monotonic(), time.time()
@@ -266,7 +286,8 @@ class Link:
                 if unresolved:
                     self._retry_resolve(rid, now)
                 continue
-            data = packet(self.key, rid, self.sid, seq, cmd, self.params, wall, estop=stop)
+            kick = None if stop else (kicks or {}).get(rid)
+            data = packet(self.key, rid, self.sid, seq, cmd, self.params, wall, estop=stop, kick=kick)
             done, failed = [], []
             for c, ip in targets:   # one unreachable candidate (Tailscale down) must not stop the others
                 try:
@@ -282,7 +303,7 @@ class Link:
                 if done:
                     st["sent"] += 1
                     st["error"] = None
-                    st["last_cmd"] = [0.0, 0.0, 0.0] if stop else list(clamp_cmd(cmd, self.params))
+                    st["last_cmd"] = [0.0, 0.0, 0.0] if stop or kick else list(clamp_cmd(cmd, self.params))
                     if stop:
                         st["estop_sent"] += 1
                 else:
