@@ -1,12 +1,8 @@
 {
-  "length": 3.25,
-  "width": 2.87,
+  "length": 3.19,
+  "width": 2.91,
   "goal_width": 1.27,
   "goal_depth": 0.3,
-  "ball_radius": 0.089,
-  "robot_radius": 0.18,
-  "goal_edit": {
-    "west_dx": -0.01,
-    "east_dx": 0.07
-  }
+  "ball_radius": 0.103,
+  "robot_radius": 0.18
 }

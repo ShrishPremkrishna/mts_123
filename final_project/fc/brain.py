@@ -77,8 +77,10 @@ constant in TUNE, measured or found in the sim; notes/brain.md has the experimen
   aim_cone_deg      close to the attacked mouth, deg (0 = off): no aim more than this off straight-in, measured from the
                     mouth's nearest point: a ball by a post just in front of the line is pushed in, not along the
                     goal line to the far side (_aim)
-  end_along_deg     the attacked end fence beside the mouth, deg (0 = off: aim straight at the goal): the ball is pushed
-                    along that fence toward the mouth, this many deg off the fence (_wall_aim)
+  end_along         the attacked end fence beside the mouth (0 = off: aim straight at the goal, 1 = on): the ball is
+                    pushed along that fence toward the mouth: parallel to it, or 10-20 deg into it when the ball is
+                    too close to the fence to stand beside (_wall_aim, _feasible_dir). No angle off the fence: a
+                    push away from the attacked goal line is never allowed (_feasible_dir)
   gk_lag_s          keeper reaction delay, s (0 = off): the guard-line target (_gk_target) follows the ball as it was
                     gk_lag_s ago, so a quick change of direction beats it; the clear / sweep / block decisions, the
                     sweep's goal guard and the safety guards stay on the current ball (_gk_ball)
@@ -144,10 +146,11 @@ DEFAULTS = {
     # nearest point of the mouth). A ball by a post just in front of the line was aimed at the far side of the mouth:
     # a push along the goal line into the keeper, from a stage point outside the post against the end fence
     "aim_cone_deg": 0.0,
-    # the attacked end fence beside the mouth, deg, 0 = off (aim straight at the goal: a ball a little off that fence
-    # beside the post was pressed 41-74 deg into it, Dec 3 audit): pushed along the fence toward the mouth, this
-    # many deg off the fence, like the side-fence rule; once it is in front of the mouth the normal aim takes over
-    "end_along_deg": 0.0,
+    # the attacked end fence beside the mouth, 0 = off (aim straight at the goal: a ball a little off that fence
+    # beside the post was pressed 41-74 deg into it, Dec 3 audit), 1 = on: pushed along the fence toward the mouth
+    # (parallel; _feasible_dir turns it 10-20 deg into the fence for a ball too close to stand beside); once it is in
+    # front of the mouth the normal aim takes over
+    "end_along": 0.0,
     # keeper reaction delay (_gk_ball), s, 0 = off: the guard-line target follows the ball as it was this long ago
     "gk_lag_s": 0.0,
     # the gait as a decision (_gallop): "auto" = today (the gait follows the wanted vx), "trot" = never the fast gait
@@ -1123,9 +1126,9 @@ class Brain:
             return None
         if len(near) == 2:   # near two fences, not in the corner (_corner_ball): never into the corner
             if B[0] * self.att_x > 0:
-                if p["end_along_deg"] <= 0:
+                if p["end_along"] <= 0:
                     return None  # the attacked end: toward the goal, along the end fence into the mouth
-                near = ["x"]     # ... end_along_deg on: along the end fence toward the mouth (below)
+                near = ["x"]     # ... end_along on: along the end fence toward the mouth (below)
             else:
                 near = ["y"]     # our own end: along the side fence toward the attack end
         if near[0] == "y":
@@ -1134,9 +1137,8 @@ class Brain:
         if B[0] * self.own_x > 0:   # our own end fence: along it away from our mouth, toward the side fence and the
             a = math.radians(p["wall_along_deg"])   # field (never toward our goal line)
             return math.copysign(math.sin(a), self.att_x), math.copysign(math.cos(a), B[1])
-        if p["end_along_deg"] > 0:   # the attacked end fence beside the mouth: along it toward the mouth, off the fence
-            a = math.radians(p["end_along_deg"])
-            return -math.copysign(math.sin(a), self.att_x), -math.copysign(math.cos(a), B[1])
+        if p["end_along"] > 0:   # the attacked end fence beside the mouth: along it toward the mouth. Parallel: no
+            return 0.0, -math.copysign(1.0, B[1])   # angle off the fence survives _feasible_dir (away from that goal line)
         return None  # the attacked end fence: the goal is in that fence, aim straight (it slides along into the mouth)
 
     def _corner_ball(self, B, p: dict) -> bool:

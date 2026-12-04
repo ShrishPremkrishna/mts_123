@@ -2,18 +2,18 @@
  "colors": [
   {
    "lo": [
-    151,
-    151,
-    191
+    6,
+    150,
+    120
    ],
    "hi": [
-    163,
+    21,
     255,
     255
    ]
   }
  ],
- "how": "ball profile purple: ballcal auto, saved 2026-11-27 19:41:02 (ball_color.json)",
- "profile": "purple",
- "saved": "2026-11-27 19:41:02"
+ "how": "ball profile orange: Dec 2 floor (Tej): hand-widened to cover 91 % of the ball (S floor 130 took in a floor patch)",
+ "profile": "orange",
+ "saved": "2026-12-02 17:00:00"
 }

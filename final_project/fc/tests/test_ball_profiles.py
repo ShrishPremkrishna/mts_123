@@ -12,14 +12,17 @@ from fc.core import CONFIG
 TEST_FIELD = Path(__file__).parent / "data" / "field.json"   # test geometry, never the site's config/field.json
 
 ORANGE = [{"lo": [8, 140, 140], "hi": [20, 255, 255]}]
+PURPLE_FILE = {"colors": [{"lo": [151, 151, 191], "hi": [163, 255, 255]}], "how": "test: the purple ball",
+               "profile": "purple", "saved": "2026-11-27 19:41:02"}   # never the site's ball_color.json (per site)
 RED_BOARD = {"red": [{"lo": [0, 120, 120], "hi": [10, 255, 255]}, {"lo": [172, 120, 120], "hi": [179, 255, 255]}],
              "blue": [{"lo": [101, 93, 171], "hi": [113, 255, 255]}]}
 
 
 def make_app(tmp_path):
-    for f in ("field.json", "ball_color.json"):
-        if not (tmp_path / f).exists():
-            shutil.copy((TEST_FIELD if f == "field.json" else CONFIG / f), tmp_path / f)
+    if not (tmp_path / "field.json").exists():
+        shutil.copy(TEST_FIELD, tmp_path / "field.json")
+    if not (tmp_path / "ball_color.json").exists():
+        (tmp_path / "ball_color.json").write_text(json.dumps(PURPLE_FILE))
     a = App("sim", dry_run_ops=True, runs_root=tmp_path / "runs", presets_dir=tmp_path / "presets")
     a.field_path, a.ball_color_path = tmp_path / "field.json", tmp_path / "ball_color.json"
     a.ball_profiles_path = tmp_path / "ball_profiles.json"
@@ -200,7 +203,7 @@ def test_pick_refuses_the_other_balls_colour_and_changes_nothing(app, tmp_path):
     assert not r["ok"] and "orange ball" in r["error"] and "switch Ball to Orange" in r["error"]
     assert eye.ball_colors() == purple and eye.ball_color_source == "file"            # live colours put back
     assert not (tmp_path / "ball_profiles.json").exists()                             # nothing saved
-    assert ballcal.load(tmp_path / "ball_color.json") == ballcal.load(CONFIG / "ball_color.json")
+    assert ballcal.load(tmp_path / "ball_color.json") == purple
 
 
 def test_start_takes_the_ball_radius_from_the_active_profile(app, tmp_path):

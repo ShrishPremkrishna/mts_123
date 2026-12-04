@@ -98,7 +98,7 @@ LIMITS = {
     "spin_deg": (0.0, 175.0), "vy_vx_max": (0.0, 1.5), "carrot_blend_deg": (0.0, 60.0),
     "fast_gate_deg": (0.0, 90.0),
     "gk_sweep_v": (0.0, 0.5), "opp_gap_m": (-0.1, 0.3), "opp_push_v": (0.0, 0.4), "opp_ball_gap_m": (-0.2, 0.1),
-    "aim_open_m": (0.0, 0.4), "gk_lag_s": (0.0, 1.0), "end_along_deg": (0.0, 45.0), "aim_cone_deg": (0.0, 80.0),
+    "aim_open_m": (0.0, 0.4), "gk_lag_s": (0.0, 1.0), "end_along": (0.0, 1.0), "aim_cone_deg": (0.0, 80.0),
     "shot_vx": (0.0, 0.45),   # trot only: at most gait_lo (brain._shot)
 }
 LIMITS.update(FLOW_LIMITS, record=(0, 1), rec_fps=(2, 30))
@@ -3091,6 +3091,13 @@ class App:
         cur = self.ops.get(rid)
         if cur and cur.get("running") and op not in ALWAYS_OPS:   # stop/down are never refused here
             return {"ok": False, "error": f"{cur['op']} still running on {rid}"}
+        with self.lock:
+            stopping = bool((self._estop_ssh.get(rid) or {}).get("running"))
+        if stopping and op in ESTOP_SSH_OPS:
+            # an fcctl estop still on its way (a slow or fallback ssh) would land on this op's robot seconds later and
+            # drop it mid-stand: its result decides nothing about ordering, so the stand waits for it (Dec 3 review)
+            return {"ok": False, "error": f"E-STOP to {rid.upper()} is still on its way over ssh: nothing moved. "
+                    "Wait for its result on the card, then press again"}
         host = r.host  # only ever from robots.json, never from the request
         if not HOST_RE.fullmatch(host) or host.startswith("-"):
             return {"ok": False, "error": f"{rid}: bad host {host!r} in robots.json"}

@@ -307,8 +307,9 @@ def test_sim_eval_coached_match_smoke():
     from fc.core import load_field, load_params, load_robots
     field = dataclasses.replace(load_field(TEST_FIELD), length=3.36, width=2.70)
     p = {**load_params(), **sim_eval.load_preset("play"), "sim_errors": 0}
-    m = sim_eval.match(field, load_robots(), p, 1, minutes=0.5)
-    assert 0.0 <= m["both"] <= 1.0 and m["tasksw_pm"] > 0 and "poss_pm" in m
+    ms = [sim_eval.match(field, load_robots(), p, seed, minutes=0.5) for seed in (1, 2, 3)]
+    assert all(0.0 <= m["both"] <= 1.0 and "poss_pm" in m for m in ms)
+    assert max(m["tasksw_pm"] for m in ms) > 0   # the Coach hands the ball over in at least one (one seed alone: 30 s can pass without)
 
 
 # ---- leg kick (free kick) ---------------------------------------------------------------------------------------

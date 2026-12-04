@@ -346,8 +346,7 @@ function controls(s) {
     out.push(gbtn("resume", r.label ? r.label.toUpperCase() : "RESUME", r.enabled ? "Countdown, then play goes on" : r.reason, { slot: "toggle", tone: "go", enabled: r.enabled, run: opRun("match.resume") }));
   } else if (ph === "restart" || ph === "kickoff" || fkStage === "place") {
     const g = avail("match.start_now");
-    out.push(gbtn("gonow", "GO NOW", !g.enabled ? g.reason : fkStage ? "Ball at the paw but no countdown? Countdown now"
-      : "Ball placed but play has not gone on? Countdown now", { slot: "toggle", tone: "hold", enabled: g.enabled, run: opRun("match.start_now") }));
+    out.push(gbtn("gonow", "GO NOW", !g.enabled ? g.reason : fkStage ? "Ball at the paw but no countdown? Countdown now" : "Ball placed but play has not gone on? Countdown now", { slot: "toggle", tone: "hold", enabled: g.enabled, run: opRun("match.start_now") }));
   } else {
     const p = avail("match.pause");
     out.push(gbtn("pause", "PAUSE", p.enabled ? "Everyone holds still, the clock stops" : f ? p.reason : "No match running", { slot: "toggle", tone: "hold", enabled: p.enabled, run: opRun("match.pause") }));

@@ -334,8 +334,7 @@ export function robotCard(s, r, ops) {
 // card becomes the Get-up steps). For a fall the robot did not report (its walker's own fall stop keeps fcctl "ready").
 // The pause is awaited: sent side by side the estop could land first and pause the match itself, and the pause's
 // refusal ("nothing to pause", red) then replaced the toast that says what to do.
-async function itFell(s, r, ops) {
-  if ((s.avail["match.pause"] || {}).enabled) await ops.run("match.pause");
+function itFell(s, r, ops) {   // the E-STOP alone, at once: the app's latch pauses the match (a pause sent first held the legs-off behind it)
   return ops.run("estop", { robot: r.id, fell: true }, { confirmed: true, done: `${NAME(r.id)} marked fallen: follow the steps on its card`, level: "bad" });
 }
 
