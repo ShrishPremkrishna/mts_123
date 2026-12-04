@@ -188,6 +188,7 @@ Settled Dec 1 (see "Decided Dec 1" above). Still open:
 | `imu_bad` / tracking lost | App already zeroed it. Wait 3 s, referee checks the tag | "It lost sight of itself, so it stopped." |
 | Ball pinned on the fence or in a corner ~3 s / robots tangled | Referee pushes it off toward the middle (stick), touch +1 | "Referee touch, that's one." |
 | App crash | Bridge stops the robot within 0.25 s; one relaunch (< 10 s), else film | "Laptop goes quiet, robot stops." |
+| Ready fails: `IMU reads N deg at rest` (blue, Dec 3, after an empty battery; can recur after any full power loss) | Lie down, robot level on the stand, legs off, **Home**; an agent runs `fcctl.sh imu-level` over ssh (10 s, keeps the old file) and `fcctl.sh stop`; **Home** again, floor, **Ready**. About 3 min. Never `--skip-imu-check` | — |
 | E-STOP not confirmed | R3 | — |
 | Paused match nobody resumes | Ends itself after 3 min (summary + video kept) | — |
 

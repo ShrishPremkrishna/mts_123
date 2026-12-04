@@ -31,7 +31,7 @@ evening run in California is named after the next day). Run folders stay on the 
 | `play` shaping (Dec 2): max_vx 0.8, accel 0.6 / decel 1.0, max_alat 0.6, gait commitment, fast-gait gate, sideways cap in the fast gait, one dribble speed law | **robot** Dec 2 (last three matches: no falls, max tilt 9.7–18.4°) |
 | Striker aims away from the keeper (`aim_open_m`), keeper reacts 0.35 s late (`gk_lag_s`), keeper sweeps a dead ball at its mouth (`gk_sweep_v`) | **robot** Dec 2 `105229Z` (on; one match) |
 | Signed UDP link, 50 Hz bridge, 0.25 s dead-man, fallen cutoff 45°, E-STOP latched until Get up / Ready | **robot** + **device-free** |
-| IMU driver v5 + `imu-level` on both robots | **robot** Nov 28 |
+| IMU driver v5 + `imu-level` on both robots. Blue re-levelled Dec 3 16:10: after its battery ran empty the sensor's own accel error was gone (gravity read 10.0 m/s², was 12.2 on Nov 28), so the stored correction made Ready fail (`IMU reads 10.7 deg at rest`); new correction (0.31, -0.21, 0.02), old kept as `run/imu_cal.prev.json` | **robot** Nov 28; blue Dec 3: `imu-level check` 0.17° on the stand after the restart (no Ready yet) |
 | Phone camera on its USB cable, AWDL off with the guard daemon: link RTT p95 ~12 ms | **robot** Dec 2 |
 | Pi clock jumps no longer break start / ready deadlines (`/proc/uptime` clock) | **robot** Dec 2 (red started after the fix) |
 | Field from corner tags, `ballcal`, `rollcal`, `robotcal`; run logs, presets, `fc.ctl` | **robot** + **device-free** |
