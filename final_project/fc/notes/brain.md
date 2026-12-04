@@ -1,5 +1,7 @@
 # Brain and sim design notes (from 2026-11-23)
 
+> **Status:** Brain and sim design notes with the experiments behind the tuning numbers, Nov 23 - Dec 1, 2026. **Historical**: `brain.py`'s module doc is the current map; read this for why a number is what it is.
+
 **Superseded since (Dec 1 night): `brain.py`'s module doc is the current map; the sections below are dated history.**
 Deleted Dec 1: `wall_wait` (the stuck-fence-ball wait), the Coach challenge task (Coach tasks now attack / defend), the
 dribble shot and long shot, the keeper shuffle and jockey sway. `shape(ramp_stop=…)` is gone: every zero ramps at

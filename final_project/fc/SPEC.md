@@ -1,11 +1,14 @@
-# fc — Pupper FC v1 contract
+# fc: the Pupper FC contract
 
-North star: two Puppers play soccer against each other, each switching between
-offense and defense, moving smoothly. Demo Dec 3, 2026. Everything here serves that.
+What the parts of Pupper FC promise each other: shared types, module interfaces, the laptop → Pi wire protocol and the
+safety rules. Two Puppers play soccer against each other, each switching between offense and defense.
+
+**Status: finished.** This is the contract of the release demoed Dec 3, 2026 (tag `demo-2026-12-03`). New here:
+[HANDOFF.md](HANDOFF.md) first. Usage: [README.md](README.md). Pi side: [robot/README.md](robot/README.md).
 
 Principles: small modular primitives; the same brain drives sim and robots; every
 physical test is a pipeline run from the UI that logs itself; cheap knobs are
-parameters, not forks. Iterate: sim → floor → adjust.
+parameters, not forks.
 
 ## Pipeline
 
@@ -37,16 +40,19 @@ One laptop process (`python -m fc.app`) owns the loop at 30 Hz and serves the UI
   live from the UI. Every tunable lives here (speeds, gains, contact mode, role
   hysteresis, heading-hold flag, ...).
 
-## Modules and owners
+## Modules
+
+One line per file: [HANDOFF "Where everything lives"](HANDOFF.md#where-everything-lives). The ones this contract binds:
 
 | Module | Role |
 | --- | --- |
-| `core.py`, `config/` | contract (overseer) |
+| `core.py`, `config/` | shared types and settings files |
 | `brain.py` | `Brain(cfg, field).decide(world, params) -> (Cmd, debug)`; roles attack/defend/auto/goto; `Coach(brains, field).update(world, params)` -> per-robot params (1v1 tasks) |
 | `sim.py` | 2 robots + ball kinematics with injected real errors; consumes `Cmd`, produces `World` |
 | `eye.py` | fieldcam camera → `World` |
 | `link.py` | `Cmd` → UDP packet to each Pi; heartbeat/ack status |
-| `app.py`, `ui/` | loop, run logging, HTTP UI (Play screen `/`, tests `/ops`), test pipelines |
+| `app.py`, `ops.py`, `ui/` | loop, the list of operations, HTTP UI (operator screen `/`, test bench `/ops`), test pipelines |
+| `runlog.py`, `ctl.py` | run folders; command line for a running app |
 | `play.py`, `media.py` | match flow, ticker, banners, health lights; onboard feeds, run video |
 | `robot/` | Pi side: `drive_bridge.py`, profile start/stop scripts, IMU health |
 
@@ -103,7 +109,7 @@ joint/current limits untouched.
 ## Runs
 
 Each run writes `fc/runs/<UTC timestamp>-<test>/` (gitignored): `params.json`,
-`events.jsonl` (world, cmds, acks at loop rate), `summary.json`.
+`events.jsonl` (world, cmds, acks at loop rate), `summary.json`, and with the camera source `overhead.mp4`.
 
 ## Python interfaces (fixed for v1 lanes)
 

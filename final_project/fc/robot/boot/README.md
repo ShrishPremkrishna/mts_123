@@ -1,7 +1,11 @@
-# fc/robot/boot — power-on service (prepared 2026-11-23, NOT installed)
+# fc/robot/boot: power-on service (prepared 2026-11-23, NOT installed)
+
+A systemd service that would home a robot's legs by itself at power-on. **Status:** prepared, never installed on a
+robot (as far as the repo records). The Dec 3, 2026 demo did not use it: the operator pressed Home on the screen instead
+([RUNBOOK](../../RUNBOOK.md) step 5). Kept for anyone who wants fewer hands-on steps.
 
 Goal: robot powered on → playing with as few hands-on steps as possible. Installing this changes how the
-Pi boots, so it waits for the overseer/operator's approval.
+Pi boots, so it needs the operator's approval.
 
 ## Recommended flow
 
@@ -12,8 +16,8 @@ Pi boots, so it waits for the overseer/operator's approval.
 | 3 | operator | lift the robot from the stand to the floor | `homed` |
 | 4 | operator | **Ready** in the UI (`fcctl.sh ready`): software stand + bridge (about 10-15 s) | `standing` → `ready` |
 
-Budget: Pi boot ~30-40 s + 15 s delay + start ≤ 100 s (RUNBOOK step 2 pass criterion), then Ready ~10-15 s (mostly ROS graph queries).
-Power on during setup, not at the start of the 2-minute slot. Between matches: `fcctl.sh down --keep-stack`
+Budget (estimate, not measured with the service): Pi boot ~30-40 s + 15 s delay + start ≤ 100 s, then Ready ~10-15 s
+(mostly ROS graph queries). Power on during setup, not at the start of a show slot. Between matches: `fcctl.sh down --keep-stack`
 lies the robot down and keeps it homed, so the next Ready needs no stand and no homing.
 
 Why stop at `homed` instead of standing at boot: standing needs the robot on the floor and the operator

@@ -1,5 +1,7 @@
 # Backward walking cap (study, 2026-11-28; `--back-cap` added the same day, default unchanged, not yet run on a robot)
 
+> **Status:** Study of the walker's backward speed limit, Nov 28, 2026. **Current as a study**: the `--back-cap` option exists; the default stayed 0.3 m/s (also at the demo) and a raised cap was never run on a robot.
+
 **Answer:** the 0.3 m/s backward limit is a config value, `max_vx_backward: 0.3`, which CS123 added to the walker
 `neural_controller_default`. The policy itself was trained on vx ±1.5, backward included. Raising the limit needs no
 rebuild and no retraining: it is a per-start YAML parameter. Plan: go to **0.45** first (same trot gait, ~1.5× today),

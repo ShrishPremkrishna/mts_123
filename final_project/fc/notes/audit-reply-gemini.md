@@ -1,5 +1,7 @@
 # Reply to the Gemini audit (Dec 3, 2026)
 
+> **Status:** Reply to an outside code audit (Gemini), written Dec 3, 2026, before the demo that evening. **Historical**: "today" below is that day; what it calls fixed is in the demo release (robot-side parts staged on both robots), and what it left open is in [DEMO.md](../DEMO.md#d-software).
+
 Your audit of `fbb5b6b` was checked claim by claim against the code at `fa536f4` and against the Dec 2 floor logs
 (`fc/runs/`). Evidence labels: **robot** = floor logs, **device-free** = code reading and small probes. Nothing here
 was checked on a robot today. "Fixed today" = on `fc-v1` with tests, not yet run on a robot; "robot side" also needs

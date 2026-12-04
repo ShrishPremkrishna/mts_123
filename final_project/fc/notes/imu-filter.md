@@ -1,5 +1,7 @@
 # IMU crutch: our own tilt filter in the stock driver (2026-11-24)
 
+> **Status:** Notes on our patch to the stock IMU driver, versions v2 to v5, Nov 24-28, 2026. **Current**: v5 is the driver on both robots as of the Dec 3 demo; the older versions are history.
+
 **Current (Nov 28): v5 on both robots** = v4 + SHTP continuation fix (red: 5–7 % bad accel frames, 37 % frozen gyro on v4 → 0 %; mts: 7–8 % → 0 %): [v5](#v5-shtp-continuation-reads-2026-11-28-installed-on-red). History: v4 (Nov 27) = v3 + accel bias calibration (`FC_IMU_CAL`), installed on mts Nov 27 ([RCA](rca-20261127-tilt.md)); v3 (Nov 25) = stall guard, superseded by v4: [v3](#v3-bno-stall-guard-2026-11-25-superseded-by-v4-installed-nov-27); v2 (Nov 24) = the filter, on by default in the stock profile (`FC_IMU_FILTER=0` = stock behaviour): [Deployment status](#deployment-status-2026-11-24).
 
 **Patch:** `fc/robot/imu/stock-imu-filter.patch`, sha `e5d41fef…` (v5 = v4 + SHTP continuation reads; v4 was `5e8ab726…`, v3 `b0d57361…`, v2 `983a6e49…`, in git history).

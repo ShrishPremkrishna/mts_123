@@ -1,4 +1,12 @@
-# fc/robot — Pi side of Pupper FC
+# fc/robot: the Pi side of Pupper FC
+
+What runs on each robot's Raspberry Pi so the laptop can drive it: a small bridge from signed UDP packets to the
+course's stock walker, the control script the laptop calls over ssh, and the setup tools.
+
+**Status: finished.** These files, as staged on both robots (blue = `mts`, red = `pupper-red`; `sha_check` MATCH,
+52 files), ran the Dec 3, 2026 demo (tag `demo-2026-12-03`). New here: [../HANDOFF.md](../HANDOFF.md) first. What
+was seen on the robots and what was only tested: [../STATUS.md](../STATUS.md). Floor procedure and stops:
+[../RUNBOOK.md](../RUNBOOK.md).
 
 Laptop `link.py` → UDP :9870 → `drive_bridge.py` → `/llm_cmd_vel` → `cmd_vel_mux` (500 ms timeout,
 gamepad `/teleop_cmd_vel` wins) → `/cmd_vel` → walker. Contract: [../SPEC.md](../SPEC.md).
@@ -9,9 +17,9 @@ gamepad `/teleop_cmd_vel` wins) → `/cmd_vel` → walker. Contract: [../SPEC.md
 | --- | --- |
 | `drive_bridge.py` | rclpy node. 50 Hz Twist while the newest packet is younger than its ttl (0.25 s default, 0.5 s cap), then one zero and silence. Accepts only HMAC-signed packets for its `--robot-id` (key `link.key`, 0600), rejects malformed/replayed packets (replay state survives restarts), clamps to \|vx\|≤0.5, \|vy\|≤0.3, \|wz\|≤2.0. Holds zero on a bad IMU or a missing/stalled mux (below). Signed ack (seq, `imu`, profile, `hold`, `imu_hold`, `mux_ok`, `estopped`, stats) to accepted packets only. vx ceiling = the stack's speed cap (`--max-vx`, at most 1.5). E-stop + fallen cutoff: [below](#e-stop-and-fallen-cutoff-spec-v11). If its UDP receiver thread dies it logs `[bridge] FATAL udp thread died: <error>` + traceback and exits 1 (one zero Twist on the way out; `status` then shows the bridge down with `bridge.last_error`), instead of staying up deaf (Dec 2, 8e47eaf). |
 | `rosq.py` | fcctl's rclpy queries (no ros2 daemon): `probe` (velocity topology + controllers + host DDS participant count), `controllers`, `switch` (BEST_EFFORT, or `strict` for the lie-down handover). `probe` waits until the graph settles (2-8 s) and names the reason when the mux is missing (process running but undiscovered vs no process). |
-| `fcctl.sh` | Runs on the Pi from `~/fc-v1/robot/`: `status` (incl. `phase`/`light`, `mux_alive`, `mux_ok`, `ros.mux`), `ready [profile] [--confirm] [--no-home]`, `down [--keep-stack]`, `start <profile> --confirm`, `stop`, `bridge start\|stop`, `cam start\|stop` (POV feed), `imu-test <seconds>`, `imu-level [check\|show]` (accel bias calibration, below), `i2c-recover`, plus `walk`/`rest` and `boot` (service only). |
+| `fcctl.sh` | Runs on the Pi from `~/fc-v1/robot/`: `status` (incl. `phase`/`light`, `mux_alive`, `mux_ok`, `ros.mux`), `ready [profile] [--confirm] [--no-home]`, `getup`, `down [--keep-stack]`, `estop`, `start <profile> --confirm`, `stop`, `bridge start\|stop`, `cam start\|stop` (POV feed), `imu-test <seconds>`, `imu-level [check\|show]` (accel bias calibration, below), `i2c-recover`, plus `walk`/`rest` and `boot` (service only). |
 | `readiness.py` | Pure: the `status` phase (`off/starting/homed/standing/ready/fault`) and the controller check `ready` uses. |
-| `boot/` | Power-on service, prepared and **not installed**: `fc-boot.service`, `install.sh` (install/uninstall/status/print). What it does, rollback and the homing-posture evidence: [boot/README.md](boot/README.md). |
+| `boot/` | Power-on service, prepared and **not installed** (the demo used Home from the screen): `fc-boot.service`, `install.sh` (install/uninstall/status/print). What it does, rollback and the homing-posture evidence: [boot/README.md](boot/README.md). |
 | `profiles/stock.sh` | Class platform: monorepo `ros2 launch neural_controller launch.py teleop:=False` + teleop→`/teleop_cmd_vel` + `cmd_vel_mux_node`. Domain 0. Default because it is the simplest stack known to walk (25 min on Nov 19, no driver fault), with the stock driver `01813d58` and policy `ecf3a4ab`; the Pi's neural_controller has local changes, so it is "as installed", not pristine. `FC_IMU_FILTER=1` by default ([below](#imu-driver-v5-on-both-robots-since-2026-11-28-operator-approved)). |
 | `profiles/stock_hh0.sh` | Alias of the base profile with `--heading-hold off` (set `FC_HEADING_HOLD=0`, source the base; `--heading-hold on` with an alias is refused). |
 | `stack_overlay.py` | The one per-start overlay builder (generalises `imu/heading_hold.py`, whose kp=0 policy helper it reuses): `--speed-cap`, `--back-cap`, `--heading-hold off`, and (stock) the lie-down controller, in `<run>/overlay/`, re-read and verified (YAML parsed and compared with the source plus exactly the intended edits; launch text compared; policies compared; gains/limits never wider). Any failure refuses the start before motion. Details: [Stack options](#stack-options-spec-v11). |
@@ -19,8 +27,8 @@ gamepad `/teleop_cmd_vel` wins) → `/cmd_vel` → walker. Contract: [../SPEC.md
 | `sim/liedown_sim.py` | Laptop only (not staged): MuJoCo check of the gentle lie-down. [Gentle lie-down](#gentle-lie-down-stock-down-and-stop). |
 | `stage.sh <host>` | Laptop: rsync this dir (minus `provision/`, `sim/`; files removed here are removed on the Pi) to `<host>:~/fc-v1/robot/`, print changes; copy `fc/config/link.key` (0600) and write `robot_id` from the `robots.json` entry for `<host>` (or `FC_ROBOT_ID`). Keeps the Pi-side `imu_params.json` (excluded from `--delete`). `sha_check.sh <host>` (read-only) then compares every staged file's sha256 and prints MATCH. |
 | `provision/` | Laptop: `provision.sh [--check] <host> <id> <team> <tag>` takes a new Pi to game-ready (read-only probe + readiness report; stages via `stage.sh`; writes only `~/fc-v1/` unless `--fix-clone-identity` or `--apply-os`, which applies the Pi OS items below to a fresh card via `provision/os_items.sh`). Second-robot plan, clone vs class card, and per-robot calibration: [provision/PROVISION.md](provision/PROVISION.md). Not staged to the Pi. |
-| `camstream.py` | Optional robot-POV feed: front camera as small MJPEG on :8090 (`/stream.mjpg`, `/frame.jpg`, `/health`) for the laptop Play screen (`cam_url` in robots.json; blue: `http://10.5.6.112:8090/stream.mjpg`). Started by `fcctl.sh cam start`. `--source picamera2` opens the sensor at the stream rate (sensor `FrameRate` = `--fps`); `--source ros` subscribes read-only to camera_ros `/camera/image_raw/compressed`. Cost: [Robot-POV feed](#robot-pov-feed-cam-measured-on-mts-2026-11-25). |
-| `net.sh` | Pi Wi-Fi for demo venues, one JSON line out: `status`, `radio-on`, `add <ssid>` (password on stdin only → root 0600 keyfile), `prefer <ssid>...`, `join <ssid>`, `up <ssid>...`. [Network](#network). |
+| `camstream.py` | Optional robot-POV feed: front camera as small MJPEG on :8090 (`/stream.mjpg`, `/frame.jpg`, `/health`) for the laptop Play screen (`cam_url` in robots.json; blue: `http://mts:8090/stream.mjpg`). Started by `fcctl.sh cam start`. `--source picamera2` opens the sensor at the stream rate (sensor `FrameRate` = `--fps`); `--source ros` subscribes read-only to camera_ros `/camera/image_raw/compressed`. Cost: [Robot-POV feed](#robot-pov-feed-cam-measured-on-mts-2026-11-25). |
+| `net.sh` | Pi Wi-Fi for demo venues, one JSON line out: `status`, `radio-on`, `add <ssid>` (password on stdin only → root 0600 keyfile), `prefer <ssid>...`, `join <ssid>`, `up <ssid>...`, `forget <ssid>`. [Network](#network). |
 | `visitor.sh`, `dispatcher/` | Stanford Visitor's Cisco sign-in ACCEPT pressed headlessly; `dispatcher/90-fc-visitor` (installed on both robots Nov 30 by `dispatcher/install.sh`) runs it whenever wlan0 joins Visitor. |
 | `keygen.py` | Laptop, once: `python -m fc.robot.keygen` writes `fc/config/link.key` (0600, gitignored). |
 
@@ -92,11 +100,21 @@ Laptop side: `fc/run.sh net …` runs `net.sh` on both robots over ssh; venues i
 in [RUNBOOK](../RUNBOOK.md#network). On the Pi, from `~/fc-v1/robot/`:
 
     bash net.sh status                          # radio, SSID, wlan0 address, online / portal URL, Tailscale, saved profiles
-    bash net.sh add "CODA SSID" --priority 100  # prompts for the password (or reads one line from stdin); --open, --replace
-    bash net.sh prefer "CODA SSID" "Stanford Visitor" TP-Link_03CC_5G   # 100, 90, 80
-    bash net.sh up "CODA SSID" "Stanford Visitor" TP-Link_03CC_5G       # prefer + join the first in range
-    bash net.sh add eduroam --eap SUNETID@stanford.edu --domain stanford.edu   # 802.1X; [--ca-cert FILE|-] [--anon ID]
+    bash net.sh add "SSID" --priority 100       # prompts for the password (or reads one line from stdin); --open, --replace
+    bash net.sh prefer TP-Link_03CC_5G "Stanford Visitor"   # autoconnect order: 100, 90, ...
+    bash net.sh up TP-Link_03CC_5G "Stanford Visitor"       # prefer + join the first in range
+    bash net.sh add eduroam --eap SUNETID@stanford.edu --domain stanford.edu --ca-cert FILE   # 802.1X; [--anon ID]
     bash net.sh forget eduroam                  # delete what add saved (and its CA)
+
+- **At the demo (robot, Dec 3):** both robots on the owner's router by its 5 GHz name `TP-Link_03CC_5G`, first in
+  their order; they rejoin it by themselves after a power cycle.
+- **`join` has no way back.** If the connection fails, the script reports why and stops; the robot stays off every
+  network until NetworkManager picks another saved one (Dec 3: red was off for about 5 minutes). Do first joins with
+  Ethernet at hand.
+- **eduroam was never run on a robot** (device-free tests only). Stanford's login server (`radius-cert.stanford.edu`)
+  is signed by a private CA ("Stanford University MyDevices Root CA" / "... Intermediate CA"), so `--domain` alone,
+  which checks against the Pi's public CAs, refuses it: pass both certificates with `--ca-cert`. The defaults PEAP +
+  MSCHAPv2 are a guess. Steps: [RUNBOOK Network](../RUNBOOK.md#network).
 
 - Changes use `sudo -n nmcli` and refuse without passwordless sudo. `net.sh` owns autoconnect priorities 50–100: a
   `prefer` drops any other profile in that band to 0; lower ones (`preconfigured` = 10, the rest 0) stay.
@@ -242,7 +260,8 @@ with a `[bridge] FATAL` or `spin error` line names it there, else null) and `wif
 Blind spot: the stock walker's internal fall e-stop keeps the controller "active", so a fallen robot can
 still read `standing`/`ready` until R3 (which deactivates) or `down`.
 
-**Software stand, per profile** (source evidence 2026-11-23; not yet run on the robot):
+**Software stand, per profile** (source evidence 2026-11-23; on the robots Ready has stood both up this way since
+Nov 24, [STATUS](../STATUS.md#what-works)):
 
 - `stock`, `stock_hh0`: yes. The stock `estop_controller` X handler sends a plain BEST_EFFORT
   `SwitchController` (activate `neural_controller_default`, deactivate the other `controller_names`) to
@@ -293,8 +312,12 @@ way (no overlay = stock defaults: cap 0.49, back cap 0.3, hold on).
 
 ## Free-kick leg kick
 
-Off by default. Built Dec 2 (device-free: unit tests and a fake-ROS run of the bridge main loop). **Not run on a
-robot.** The policy has no recorded course approval: get it, then do a stand test, before the floor.
+Off by default on the Pi (`--kick off`); the laptop's `play` / `gallop` presets set `free_kick` blue, and Home then
+starts the stack with `--kick on`. **Robot, Dec 3** (blue, right paw; the `lk` records of the run folders): four
+kicks ran to `done` with the walker back, two at home that did not move the ball and two at CODA that scored
+(`20261204T031353Z` through `armed`, `20261204T041821Z`); one was aborted by the laptop during the blend and
+switched back to the walker (`20261204T041723Z`). Also device-free: unit tests and a fake-ROS run of the bridge main
+loop. The policy has no recorded course approval.
 
 **Controller.** `fcctl.sh start|ready stock --kick on` makes `stack_overlay.py` point the course student slot
 `neural_controller_student` at a run-dir copy of `policies/leg_kick.json` (sha256 pinned; clips `stand_idle`,
@@ -345,11 +368,10 @@ approximately 1.45 s into the clip.
 - After an e-stop, park or IMU lie-down, the bridge drops every later kick action except the R3 action: a late
   switch answer cannot re-stand the robot or start a clip.
 
-**Untested** (check on first use): the bridge-driven switch on the stock `libneural_controller.so` (the robot runs
-used the 2 + 2 s student slot); the clip_status format and the clip queue of the stock plugin; a `kick_left` on a
-placed ball on the stock stack; ROS timing of the switch answers on the Pi; the fcctl `--kick` test
-(`tests/test_fcctl.py`, Linux only, not run on the Mac). The joint-speed watchdog of `leg_kick_buttons.py` is not
-built (time caps only).
+**Not seen on a robot** (check on first use): red as the kicker; a `kick_left`; an abort or a pause while
+`armed`; any of the failure branches (refused switch, no clip status, `kick_return`). The fcctl `--kick` test
+(`tests/test_fcctl.py`) needs Linux and is not run on the Mac. The joint-speed watchdog of `leg_kick_buttons.py` is
+not built (time caps only).
 
 ## Robot-POV feed (`cam`, measured on mts 2026-11-25)
 
@@ -457,11 +479,13 @@ re-arm with Ready).
 
 Done on mts Nov 24 (stock, robot): gentle lie-down (`down`, smooth, no drop), link E-STOP on the stand, fast gait at
 `--speed-cap 0.8` (0 falls in 8 pushes). Since then (robot): the fallen cutoff fired on real falls (Nov 27 ×2, Nov 30 ×2:
-legs off, `estop.reason` `fallen`); red's link E-STOP + Get up re-arm on the stand (Nov 28). Still needed:
+legs off, `estop.reason` `fallen`); red's link E-STOP + Get up re-arm on the stand (Nov 28); a link E-STOP of both
+robots while they walked in a match (Dec 3, run `20261204T042135Z`: both acks said legs off within 0.1 s). Not
+recorded:
 
-1. Link e-stop from the UI while walking slowly: legs off within a frame, UI shows estopped, Get up re-arms.
-2. Get up timed after a fallen cutoff: robot set on its belly, Get up stands it in ~20 s without homing; on its side
+1. Get up timed after a fallen cutoff: robot set on its belly, Get up stands it in ~20 s without homing; on its side
    Get up refuses (`at:"upright"`) and nothing moves.
+2. `fcctl.sh estop` over ssh during a stuck stand or a homing (the path with no bridge).
 
 State lives in `~/fc-v1/run/` (pidfiles with process start times, `active` = profile + run dir, `lock`,
 `bridge_state.json`); each start
@@ -479,7 +503,7 @@ mux in domain 77 every command is held as `mux_unseen`; start a lone `cmd_vel_mu
 `/cmd_vel`). `bridge start` also takes `--robot-id ID` (default: `robot_id` file), `--allow-from IP[,IP]`,
 `--reset-replay`, `--no-imu-stop`, `--no-mux-guard`.
 
-Tests (no ROS): `.venv/bin/python -m pytest -q fc/robot/tests` from `final_project/` (incl. `test_stack_overlay.py`;
+Tests (no ROS): `../.venv-fc/bin/python -m pytest -q fc/robot/tests` from `final_project/` (incl. `test_stack_overlay.py`;
 the e-stop ROS test `test_estop_ros.py` skips without rclpy: run it in `cs123-ros-jazzy-slew-check`, command in its
 docstring). `test_fcctl.py` (fake
 profile: lock, stop during homing, topology gate, stack-overlay gate and options, e-stop latch/re-arm, tilt gate

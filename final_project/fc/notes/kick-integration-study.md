@@ -1,5 +1,7 @@
 # Leg kick for fc v1: study (Nov 24, 2026, read-only)
 
+> **Status:** Read-only study of adding a leg kick, Nov 24, 2026. **Historical**: its no-go was reversed; a free-kick leg kick was built on Dec 2-3 and ran on Dec 3 ([robot/README "Free-kick leg kick"](../robot/README.md#free-kick-leg-kick)).
+
 **Recommendation: no-go before Dec 3.** DEMO.md already lists "leg kick" under do-not-build.
 
 ## 1. Assets

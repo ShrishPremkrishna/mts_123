@@ -1,109 +1,132 @@
-# Pupper FC handoff
+# Pupper FC: start here
 
-Read this first, then [AGENTS.md](../../AGENTS.md) (rules: git, docs, robot safety). Updated Dec 2, 2026 (night).
+**What it is.** Two Stanford Pupper quadrupeds play 1v1 soccer on a small fenced field, with nobody driving. One
+laptop process watches the field through an overhead phone camera, decides what each robot does, and sends each
+robot speed commands 30 times a second.
 
-## Project
+**Status: finished.** Demoed live on Thu Dec 3, 2026 at CODA (Stanford), the CS123 final. The release that ran is
+git tag `demo-2026-12-03`; every later commit is docs, comments and cleanup. What happened that evening, from the
+logs: [STATUS.md "Demo day"](STATUS.md#demo-day-dec-3-2026-coda). Owner and operator: Shrish.
 
-- Two Stanford Pupper quadrupeds play a 1v1 soccer exhibition, live, on Thu Dec 3, 2026 (CS123 final, CODA).
-- One laptop process: overhead phone camera → AprilTag field + robot/ball tracking → brain + Coach (roles) → signed
-  UDP at 30 Hz → small Pi bridge → each robot's stock RL walker. The operator drives everything from the web UI.
-- Robots: `blue` = host `mts`, tag 10; `red` = host `pupper-red`, tag 11 (clone of mts). Owner and operator: Shrish.
+No robot is needed to try it: the same code runs against a built-in simulator ([Run it](#run-it-no-robot-needed)).
 
-## Objectives (in order)
+## The system
 
-1. **No falls on stage.** Dec 2 `play` shaping: no falls in the last three floor matches (max tilt ≤ 18.4°).
-2. **Reliable setup and show from the UI**: Home all → Ready all → Pupper vs Pupper, ~3 min match in a 5-min slot.
-3. **Network that just works**: CODA router → Stanford Visitor (auto sign-in) → owner's TP-Link → Tailscale.
-4. **Fallback ready**: a film of a good 1v1, then a one-Pupper game (Human vs Pupper tile).
-5. ≥ 2 goals per game; nobody visibly driving; fails safe.
+```
+overhead phone camera ─> eye.py ─> World (robots + ball, field frame)
+                                     │
+                    sim.py ──────────┤            app.py: one loop at 30 Hz, serves the operator screen
+                                     ▼
+                         brain.py: Coach picks who attacks and who defends,
+                         each Brain turns the World into a Cmd (vx, vy, wz)
+                                     │
+                         link.py: signed UDP packet per robot, port 9870
+                                     ▼
+              on each robot's Pi:  robot/drive_bridge.py ─> velocity mux ─> the course's stock RL walker
+```
 
-## Ground truth (owner, Dec 1 night) — wins over any other doc, note or sim
+- **Why this shape.** The robots carry no soccer code. Each runs the course's stock walking policy, which already
+  turns "go this fast, turn this fast" into leg motion. So the project is a remote brain plus a small, strict bridge.
+- **Eye** ([eye.py](eye.py)): AprilTags on four corner posts give the field; a tag on each robot's back gives its
+  pose (blue = tag 10, host `mts`; red = tag 11, host `pupper-red`); the ball is found by colour.
+- **Brain** ([brain.py](brain.py)): pure logic, the same object in sim and on the robots. Attack = get behind the
+  ball and dribble it into the goal (the robot "shoots" by running through the ball). Defend = shadow goal-side or
+  keep goal. Every command passes the safety layer: fences, the other robot, speed and acceleration limits.
+- **Link and bridge** ([link.py](link.py), [robot/drive_bridge.py](robot/drive_bridge.py)): each packet is signed
+  with a shared key and expires after 0.25 s, so a dead laptop or Wi-Fi stops the robot by itself. The bridge also
+  holds zero on a bad IMU and drops the legs on an E-STOP packet or a fall.
+- **Match flow** ([play.py](play.py)): optional free kick (one robot kicks a placed ball with a trained leg-kick
+  policy) → kickoff walk → 3-2-1 → play → goal → restart → full time. A fall, a lost link (5 s) or a lost camera
+  (3 s) pauses the match and keeps the score.
+- **Operator screen** ([ui/play.html](ui/play.html), served at `/`): STOP ALL / E-STOP ALL, the live field, Start /
+  Pause / Restart / End, one card per robot (Home, Ready, Get up, battery, link) and a camera card. Every button is
+  an operation in [ops.py](ops.py), so the screen, the command line ([ctl.py](ctl.py)) and agents share one list.
+- **Robot side** ([robot/](robot/README.md)): `fcctl.sh` starts and stops the walker stack and the bridge. **Home**
+  finds the leg zero positions (robot on its stand). **Ready** stands it up and starts the bridge (robot on the floor).
 
-- **Floor results decide.** The sim is not trusted; it is a quick sanity check only. Get real runs from the owner fast.
-- **Field:** the size is per site (the camera fit measures it). Measurements are between **corner-tag centres** (the tag
-  centres sit on the field corners). The corner tags are **raised**: `eye_field_tag_height` 0.311 in params.json is
-  right. Goal mouth **1.27 m**. Current site (owner-confirmed Dec 1): **3.25 × 2.87 m** between tag centres, mouth 1.27 m (config/field.json). Fit field uses this rectangle (`eye_fit_measured_field` true): the free tag survey mis-sized the field and picked 93° / 2.78 m; the measured fit on the floor Dec 1 night: lens 101.5°, camera 2.48 m (taped 2.46), 2.5 px.
-- **Camera:** phone on the **0.5× lens**; the phone's height can be changed as needed.
-- **Reversing is allowed** when it does something. The problem was useless forward/back jitter (84 per min Dec 1).
-- **Goal target** (≥ 2 per game) stays as is; judged on the floor, not in the sim.
-- **Run folders** before Dec 1 night were deleted on purpose (disk space); later runs are in `fc/runs/` on the laptop.
-- Ground truth is updated here as the owner gives it.
+## Principles that shaped it
 
-## Current state (Dec 2 night)
+- **Floor results decide.** The sim is a quick sanity check, not evidence. Every claim is labelled **robot** /
+  **device-free** / **sim** ([STATUS](STATUS.md)); say plainly what is untested.
+- **Root cause, not patches.** Break a symptom down by cause from the run logs and fix why it broke. A stopgap
+  (rate limit, hold, hysteresis) is a flag that defaults off.
+- **Simplicity.** Deletions over rewrites; no new layers, modes or settings without a measured gain.
+- **Safety first.** Robots never move unexpectedly; Ready never homes; an operator E-STOP never clears by itself.
+- **One operator.** Shrish runs every hardware step; agents prepare software, read run folders and keep the docs.
+- **Always a working version.** Improve up to the demo, conservatively; new behaviour lands off by default.
+- **Don't trust claims, check them**: against code, logs and run folders. That includes these docs.
 
-- **Floor (robot), Dec 2:** ten matches; link loss 0 %, RTT p95 ~12 ms (phone on USB, laptop AWDL off with a guard
-  daemon: [notes/mac-setup.md](notes/mac-setup.md)). Last match `105229Z`: full 300 s, blue 1–0, no falls, but the ball
-  sat by a fence 88 % of the time. Details: [STATUS](STATUS.md#floor-history--robot-blue--mts-red--pupper-red-purple-ball-field-325--287-m).
-- **Built after the floor (device-free, not floor-tested):** the fence root cause (body footprint, the dribble ramp
-  no longer fed by guard trims, own-end and corner rules, dead mechanisms deleted); Ready's stand retries; E-STOP over
-  ssh when no bridge runs; the Pi times out before the laptop; `fc/run.sh camera` finds the robots itself; camera
-  reconnect fix. List and evidence: [STATUS "NOT floor-tested"](STATUS.md#since-the-dec-2-floor-session-not-floor-tested).
-- **Robots (robot):** Tej staged the bridge start-crash fix (395ecea) on both Dec 2 afternoon and turned power save off
-  by hand. Dec 3 changed robot files again (a dead bridge receiver exits; Ready turns power save off; status reports
-  both; `net.sh` gained the eduroam login, ca3eac7): **restage both robots** at power-on (owner's OK), then
-  `sha_check` MATCH; eduroam test after that (RUNBOOK U21). The laptop app's checkout
-  (`~/workspace/cs123`, fc-v1) is current; the app picks it up on its next start. Dec 3 fixes, one at a time:
-  RUNBOOK U14-U20.
-- **Off / sim only:** `shot_vx` 0, `gait_mode` auto (trot / gallop untested on the floor).
-- **UI (device-free + sim, Dec 2 night):** one screen at `/`: STOP ALL / E-STOP ALL, the field, Start / Pause-Resume /
-  Restart / End, a robot strip (state, battery, link, every action visible, It fell → Get-up steps) and a Camera card.
-  Buttons only (Space / Esc are the stops). Match controls hardened: one match at a time, link or camera loss pauses.
-  First floor use: DEMO test 17.
-- **Run summary** per robot (ctl prints it): `vx_rev_per_min`, `vx_rev_useless`, `tilt20_frac`, `tilt_max_deg`.
+## Ground truth about the setup
 
-## Test next (floor, in this order)
+- **Field**: the size is per site; the camera fit measures it between the corner-tag centres. At the demo
+  3.19 × 2.91 m, goal mouth 1.27 m ([config/field.json](config/field.json)). The corner tags are raised 0.311 m
+  (`eye_field_tag_height`).
+- **Camera**: a phone overhead on its 0.5× lens, on a USB cable (over Wi-Fi it wrecked the robot link).
+- **Balls**: purple (radius 0.089 m) and orange (0.103 m); both were used on Dec 3.
+- **Run folders** (`fc/runs/<UTC>-<test>/`) hold each run's events, summary and video. They stay on the laptop that
+  made them and are not in git. Those from before Dec 1 night were deleted on purpose.
 
-1. Restart the app from Terminal: `fc/run.sh camera` (no `--venue`). Fit field passes (RUNBOOK step 3).
-2. **E-STOP mid-stand** (DEMO test 14), robot on the stand: Ready, E-STOP during the stand → cancelled, never stands.
-3. **Fence play** (DEMO test 15): Pupper vs Pupper 5 min with fence balls; no attacker parked > 3 s at a fence ball.
-4. **Measure the body** (DEMO test 16) → `brain.py` TUNE `body_half_w` / `body_half_l`.
-5. **One screen by buttons** (DEMO test 17), then the **full show** with operator and referee; film one clean 1v1
-   for the fallback if none yet.
-6. Anything fails: keep the run folder, find the cause in its events.jsonl / video, fix it, re-test. No sim sweeps.
+## Where everything lives
 
-Every change not yet run on the floor, how to check it and where to look when it fails (agents work this list after each
-run; the owner only operates): [RUNBOOK "Untested on the floor"](RUNBOOK.md#untested-on-the-floor-built-dec-2-night-check-on-first-use).
+All paths are under `final_project/fc/`.
 
-Open threads, physical tasks and decisions before Dec 3: **[DEMO.md → Open threads to Dec 3](DEMO.md#open-threads-to-dec-3)**.
-
-## Where to look
-
-| Need | File |
+| Path | What it is |
 | --- | --- |
-| What works, how verified (robot / device-free / sim); what is NOT floor-tested | [STATUS.md](STATUS.md) |
-| Plan, owner decisions, the ONE open-threads list (tests, hardware, decisions) | [DEMO.md](DEMO.md) |
-| Floor procedure, stops, network card | [RUNBOOK.md](RUNBOOK.md) |
-| App, UI, presets, CLI (`fc.ctl`), network commands | [README.md](README.md) |
-| Robot side (fcctl, bridge, IMU driver, staging) | [robot/README.md](robot/README.md) |
-| Design notes and sim numbers | [notes/](notes/) (brain.md, imu-filter.md, …) |
-| Troubleshooting a link drop, bridge death, ball offset, goal stall or strong keeper: Tej's Dec 2 findings, his fixes (incl. unmerged ones on `tej/fc-floor-dec2`) and what fc-v1 did with each | [notes/tej-dec2.md](notes/tej-dec2.md) |
-| Dated checkpoint: owners, access (points back here) | `python3 foundation/scripts/session_status.py` |
-| Code | `brain.py` (decisions, `shape()` limits), `app.py` (loop, ops, show flow), `eye.py` (camera), `ui/`, `robot/` |
+| [STATUS.md](STATUS.md) | What works and how each claim was verified; the demo-day record |
+| [DEMO.md](DEMO.md) | The show plan as run, and the one open-threads list (future work) |
+| [RUNBOOK.md](RUNBOOK.md) | Floor procedure: stops, checklist, free kick, camera lens, network |
+| [README.md](README.md) | App usage: commands, screens, tests on the bench, params and presets |
+| [SPEC.md](SPEC.md) | The contract: shared types, wire protocol, safety rules |
+| [run.sh](run.sh) | Launcher: makes the Python environment, starts the app (`sim` or `camera`) or `net` commands |
+| [app.py](app.py) | The 30 Hz loop, the HTTP server, robot operations over ssh, test pipelines |
+| [brain.py](brain.py) | Decisions: `Brain` (one robot), `Coach` (who attacks), `shape()` (limits) |
+| [play.py](play.py) | Match flow, free kick, warm-up, robot card states, ticker and banner wording |
+| [eye.py](eye.py) | Camera → `World`: field fit from corner tags, robot and ball tracking, camera reconnect |
+| [link.py](link.py) | `Cmd` → signed UDP packets; acks, link health, E-STOP burst |
+| [sim.py](sim.py), [sim_eval.py](sim_eval.py) | The 2D simulator with measured errors; batch matches for comparing settings |
+| [core.py](core.py) | Shared types (`Pose`, `Ball`, `World`, `Cmd`, `Field`) and config loaders |
+| [ops.py](ops.py) | The one list of operations the app accepts (UI, `fc.ctl`, agents) |
+| [ctl.py](ctl.py) | Command line for a running app: `python -m fc.ctl status`, `op`, `test`, `set`, ... |
+| [runlog.py](runlog.py), [media.py](media.py) | Run folders (events, summary); run video and onboard camera feeds |
+| [goals.py](goals.py), [ballcal.py](ballcal.py), [ballvel.py](ballvel.py) | Goal-mouth edits; ball colour pick; ball velocity and rolling fit |
+| [ui/](ui/) | `play.html` (the operator screen), `index.html` (the test bench `/ops`), `kit/` (shared CSS and JS) |
+| [config/](config/) | `params.json`, `presets/` (`play`, `slow`, `gallop`), `field.json`, `robots.json`, `robots/` (tag mounts), `venues.json` (Wi-Fi), ball colours. Git-ignored: `link.key` (the link key) and `eye_cal.json` (camera fit) |
+| [tools/](tools/) | `fcnet.py` (robot Wi-Fi from the laptop), `awdl_guard*.sh` (Mac Wi-Fi fix), replay and benchmark scripts, `free_kick_u5.py` (an earlier stand-alone free-kick runner) |
+| [sessions/](sessions/) | `S1.batch`: the Nov 24 first floor session as a `fc.ctl` batch (historical) |
+| [tests/](tests/) | Laptop-side tests (pytest, plus `js/` for the screen's JavaScript) |
+| [robot/README.md](robot/README.md) | The Pi side, in full |
+| [robot/fcctl.sh](robot/fcctl.sh) | On the Pi: `status`, `ready`, `getup`, `down`, `estop`, `start`, `stop`, bridge and IMU commands |
+| [robot/drive_bridge.py](robot/drive_bridge.py) | On the Pi: packets → walker commands; dead-man, holds, E-STOP, kick sequence |
+| [robot/stage.sh](robot/stage.sh), [robot/sha_check.sh](robot/sha_check.sh) | Copy `robot/` to a Pi; verify the copy matches |
+| [robot/net.sh](robot/net.sh), [robot/visitor.sh](robot/visitor.sh), [robot/dispatcher/](robot/dispatcher/) | Pi Wi-Fi: saved networks, join, Stanford Visitor sign-in |
+| [robot/stack_overlay.py](robot/stack_overlay.py), [robot/profiles/](robot/profiles/), [robot/policies/](robot/policies/) | Per-start walker options (speed cap, kick slot); the stock stack profile; the leg-kick policy |
+| [robot/rosq.py](robot/rosq.py), [robot/readiness.py](robot/readiness.py), [robot/heat.py](robot/heat.py), [robot/touch.sh](robot/touch.sh), [robot/camstream.py](robot/camstream.py), [robot/keygen.py](robot/keygen.py) | ROS queries; status phase; heat readout; touchscreen switch; onboard camera stream; link-key maker |
+| [robot/imu_health.py](robot/imu_health.py), [robot/imu_test.py](robot/imu_test.py), [robot/imu/](robot/imu/) | IMU fault detection, the driver patch and the levelling tool |
+| [robot/provision/](robot/provision/PROVISION.md), [robot/boot/](robot/boot/README.md), [robot/sim/](robot/sim/) | Setting up a second robot; a power-on service (not installed); a lie-down physics check |
+| [robot/tests/](robot/tests/) | Pi-side tests; `test_fcctl.py` and `test_estop_ros.py` need Linux (Docker) |
+| [notes/](notes/) | Dated design notes and root-cause analyses; each starts with a status line saying whether it is current |
+| [../overhead_perception/](../overhead_perception/README.md) | The camera library `eye.py` builds on |
 
-## Principles
+## Run it (no robot needed)
 
-- **Root cause, not patches.** Break a symptom down by cause from floor logs, fix why it broke; any stopgap (rate
-  limit, hold, hysteresis) is a flag that defaults off.
-- **First principles, on the floor.** Find the mechanism in logs, run folders and video → one principled fix → test
-  it for real → next. Don't sweep sim variants (Dec 1: hours lost); a sim run is only a quick sanity check.
-- **Simplicity.** Deletions over rewrites; reuse what exists; no new layers, modes or params without a measured gain.
-  Owner dislikes bloat and preset layering.
-- **Adversarial verification.** Don't trust claims (including agents' and docs'): check code and data. Label every
-  claim robot / device-free / sim. Say plainly what is untested.
-- **Safety first.** Robots never fall or move unexpectedly; Ready never homes; an operator E-STOP never auto-clears.
-- **No freeze (owner, Dec 2).** Keep pushing, conservatively, always with a working version; a change gets a floor
-  run before it is trusted on stage.
-- **Keep the repo clean and current.** Update STATUS on capability changes; close threads in DEMO; no stale docs.
-- **Commits are Shrish's**: no AI attribution. Commit to `fc-v1`; `main` always matches it ([AGENTS.md](../../AGENTS.md#git)).
+Needs Python 3.12 (`brew install python@3.12`). From `final_project/`:
 
-## How to work here
+```sh
+fc/run.sh                                        # sim; open http://127.0.0.1:8800/ and press Start
+../.venv-fc/bin/python -m pytest -q --fast fc/tests fc/robot/tests                       # pre-push set, ~1.5 min
+../.venv-fc/bin/python -m pytest -q fc/tests fc/robot/tests overhead_perception/tests   # everything, ~5 min
+```
 
-- Orchestrate: focused subagents with disjoint file ownership; Fable for reviews/audits, Opus (high) for building.
-  Every safety-path change gets an independent review.
-- The owner runs all physical tests; agents prepare software, sim and the exact floor checks.
-- Test: `cd final_project && ../.venv-fc/bin/python -m pytest -q --fast fc/tests fc/robot/tests` before a push;
-  everything (no `--fast`, plus `overhead_perception/tests`) before a robot restage
-  (a few wall-clock tests fail while the live app loads the Mac: rerun them alone). When robot files change: `fc/robot/stage.sh mts` and
-  `fc/robot/stage.sh pupper-red`, then `fc/robot/sha_check.sh` each.
-- Communicate with the owner short and plain; explain the "why"; push back when the evidence says so; when the owner says
-  "let's talk", discuss — don't build.
+The first `fc/run.sh` creates `../.venv-fc` from [requirements.txt](requirements.txt). `--fast` skips the slow tests
+listed in [../conftest.py](../conftest.py). A few tests timed by the wall clock fail on a busy machine and pass
+when run alone ([DEMO (d) 1](DEMO.md#d-software)). The exact code of the demo: `git checkout demo-2026-12-03`.
+
+Real robots need the link key, ssh access to the Pis and the hardware: [README "Quickstart"](README.md#quickstart),
+then [RUNBOOK](RUNBOOK.md). Know the stops first.
+
+## Read next
+
+1. [STATUS.md](STATUS.md): what is proven, and by what.
+2. [brain.py](brain.py)'s module doc: how a robot decides. Then [SPEC.md](SPEC.md) for the wire contract.
+3. [DEMO.md "Open threads"](DEMO.md#open-threads-future-work): what is left, if you pick this up.
+4. Working in the repo (git, docs, robot safety): [AGENTS.md](../../AGENTS.md).

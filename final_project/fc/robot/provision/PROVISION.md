@@ -1,11 +1,16 @@
 # Second robot: from box to game-ready
 
-Goal: the second Pupper (`red`, tag 11) passes `provision.sh` and its calibration in under an hour.
+How a second Pupper is set up for Pupper FC, and how `red` (tag 11) was. **Status:** current as a procedure; red was
+made this way on Nov 28, 2026 and played through the Dec 3 demo. Its per-robot calibration below was never recorded
+as done.
 
-**State (Nov 28, device-free):** red was made by cloning mts (path A below). It boots (Pi 5), answers `ssh pupper-red`
+Goal: a second Pupper passes `provision.sh` and its calibration in under an hour.
+
+**State on Nov 28 (device-free):** red was made by cloning mts (path A below). It boots (Pi 5), answers `ssh pupper-red`
 (LAN 10.5.6.37, Tailscale node `pupper-red` 100.92.219.105), and `provision.sh --check pupper-red red red 11` gives 20 pass,
 1 fail (no paired DualSense), all Pi OS items ok incl. `imu_v4`; I2C shows the IMU (0x4B) and ADC (0x48). `robots.json`
-red: host `pupper-red`, `udp_host` 10.5.6.37. Red has played since Nov 30; what it still needs is in [DEMO open threads](../../DEMO.md#open-threads-to-dec-3) (test 11).
+red: host `pupper-red`, `udp_host` 10.5.6.37. Red has played since Nov 30; what it still needs is in [DEMO open threads](../../DEMO.md#open-threads-future-work) (tests 0 and 11, (b) 1).
+The addresses above are the home network's; they change per Wi-Fi.
 
 ## Why cloning is safe
 
@@ -82,8 +87,7 @@ identity reset on the booted clone (needs passwordless sudo; keep mts off until 
 ## Per-robot calibration (red, ~20 min; repeat for blue if its tag is ever remounted)
 
 **Easiest: copy blue's tag mount exactly.** Use the same height, the same forward offset, and the tag's
-top edge toward the tail. Then red needs no `eye_*` overrides. This also matters because the eye currently uses one mount for all
-tags until `app.py`/`eye.py` are wired (below). With the robot **standing** (gamepad X), measure:
+top edge toward the tail. Then red needs no `eye_*` overrides of its own. With the robot **standing** (gamepad X), measure:
 
 | Knob (`fc/config/robots/red.json`) | Measure | Check in the UI |
 | --- | --- | --- |
@@ -98,23 +102,11 @@ To record a value, move each measured key from `_to_measure` to the top level of
 `_measured` (date, who). Then run `python -m pytest -q fc/tests/test_core_robot_params.py`, which rejects
 unknown keys and wrong types, and commit.
 
-## Per-robot params: how the app should load them (not wired yet)
+## Per-robot params: what is wired
 
-`fc/core.py` provides `load_robot_overrides(robot_id, root=ROBOTS_DIR, known=None)` and
-`robot_params(base, robot_id)`. A missing file gives `{}`. Keys starting with `_` are notes. With `known`,
-any unknown key or wrong value type raises `ValueError`. `params.json` stays the shared base, so nothing
-changes until these functions are called. The wiring in `app.py` is for the overseer:
-
-```python
-from .core import load_robot_overrides
-# __init__, right after self.base_params: read once, fail fast at startup
-self.robot_over = {r.id: load_robot_overrides(r.id, known=self.params) for r in self.all_robots}
-def params_for(self, rid): return {**self.params, **self.robot_over.get(rid, {})}   # presets < robot
-# _decide: params = self.params_for(r.id) for brain.decide and shape(); record self.robot_over in run meta.
-```
-
-The eye also needs per-tag mounts. Pass `robot_over` to `Eye`, and in `Eye.process` merge
-`self.robot_over.get(rid, {})` into the params before building `mount` for that robot, both in
-`process` and in `cfg["robots"]` in `__init__`. Until then, `eye_*` overrides are ignored, so copy blue's
-mount. Overrides win over presets and over live UI edits of the same key, so the UI should show each
-robot's overridden keys.
+- **Tag mount** (`eye_tag_height`, `eye_tag_offset_x`, `eye_yaw_offset_deg`): wired. `eye.py` reads
+  `fc/config/robots/<id>.json` at start and again within ~1 s of an edit; a robot's own value wins over `params.json`.
+  Blue has measured values; red's are unmeasured (`_to_measure` in `red.json`), so red runs on the shared defaults.
+- **Everything else** (for example `act_lag_s`): not wired. `fc/core.py` has `load_robot_overrides(robot_id)` and
+  `robot_params(base, robot_id)`, but `app.py` does not call them, so the brain uses one value for both robots.
+  Keys starting with `_` are notes; with `known`, an unknown key or a wrong value type raises `ValueError`.

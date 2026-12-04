@@ -1,5 +1,7 @@
 # Fast gait for the demo (2026-11-23)
 
+> **Status:** Study of the stock walker's fast gait and its speed caps, Nov 23, 2026. **Historical study; its result is current**: the `--speed-cap` stack option exists, and the demo ran the walker capped at 1.5 with the brain's `max_vx` at 0.8.
+
 **Answer:** no retraining needed. The deployed walker (`default_policy.json`, sha `ecf3a4ab`) was trained for vx up to ±1.5 m/s and has a fast gait that switches on at |vx| ≥ 0.5. Config caps keep the robot below that. **Raise the caps and command 0.75 m/s:** that gives about 0.7 m/s, roughly 2.7× today, with margin in sim and earlier hardware evidence.
 
 ## 1. Trained range and controller limits

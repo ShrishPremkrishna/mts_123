@@ -1,5 +1,7 @@
 # Mac changes for floor sessions (Dec 1–2, 2026)
 
+> **Status:** Every change made to the owner's Mac for floor sessions and how to undo it, Dec 1-2, 2026. **Current**: the AWDL guard daemon was still installed and running on that Mac on Dec 3.
+
 Everything changed on the laptop for Pupper FC, and how to undo each one. Run from `~/workspace/cs123/final_project`.
 
 ## Wi-Fi interference (AWDL)

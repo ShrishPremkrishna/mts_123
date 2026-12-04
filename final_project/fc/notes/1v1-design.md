@@ -1,5 +1,7 @@
 # 1v1 exhibition design (Nov 27, design only, nothing built)
 
+> **Status:** Design note for the two-robot Coach (who goes for the ball, who defends), Nov 27, 2026. **Historical**: partly replaced on Dec 1; the current behaviour is the `brain.Coach` docstring.
+
 **Superseded in part (Dec 1):** the Coach now has two tasks, attack and defend (goal-side shadow, keeper on the guard
 line); the challenge / dash, jockey and recover tasks below were deleted. Current behaviour: the `brain.Coach` docstring.
 

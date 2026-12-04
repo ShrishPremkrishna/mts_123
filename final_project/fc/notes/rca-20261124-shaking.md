@@ -1,5 +1,7 @@
 # RCA: blue (`mts`) seizing/shaking while standing, 2026-11-24 ~06:00 UTC
 
+> **Status:** Root-cause analysis of blue shaking while standing, Nov 24, 2026. **Historical**: it led to the bridge's IMU lie-down and to our driver filter ([imu-filter.md](imu-filter.md)).
+
 Written 2026-11-24 ~06:11 UTC from laptop evidence. Updated ~06:45 UTC with read-only Pi evidence after the battery swap (stack off; the only device access was one battery ADC read).
 
 **Bottom line:** the Pi logs confirm that the stack ran normally and only zero was commanded. They refute a driver/walker stall, a controller switch and a Pi-rail brownout up to the last flushed log line. They cannot see the shaking itself: the last ~15–30 s before power-off were never written to disk. The IMU (BNO output content) remains the leading cause. Battery on the motor rail in the final seconds is not excluded until the old pack is measured.

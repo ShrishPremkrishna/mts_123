@@ -1,6 +1,13 @@
-# fc — Pupper FC v1 laptop app
+# fc: the Pupper FC laptop app
 
-Contract: [SPEC.md](SPEC.md). Run everything from `final_project/`.
+Pupper FC: two Pupper robots play 1v1 soccer, driven by this one laptop process from an overhead camera. This page is
+the app's manual: commands, screens, bench tests, settings.
+
+**Status: finished.** Demoed Dec 3, 2026; release tag `demo-2026-12-03`. New here: read [HANDOFF.md](HANDOFF.md)
+first (the system and a map of every file). What works: [STATUS.md](STATUS.md). Running robots:
+[RUNBOOK.md](RUNBOOK.md). Contract: [SPEC.md](SPEC.md). Pi side: [robot/README.md](robot/README.md).
+
+Run everything from `final_project/`.
 
 ## Quickstart
 
@@ -32,7 +39,7 @@ Below, `python` means `../.venv-fc/bin/python` (macOS has no bare `python`; or `
 ```bash
 fc/run.sh                                          # http://127.0.0.1:8800/: home (Play / Simulation / Test bench)
 fc/run.sh camera [--venue coda]                    # resolves each robot's address (venue auto; --venue adds Wi-Fi checks); keeps the Mac awake
-fc/run.sh net status|add|prefer|up|join <venue>    # both robots' Wi-Fi over ssh (RUNBOOK network)
+fc/run.sh net status|add|prefer|up|join|forget ... # both robots' Wi-Fi over ssh (RUNBOOK network)
 python -m fc.app --source sim                      # what fc/run.sh runs, without the venv check
 
 # camera, robots listed in config/robots.json (needs OpenCV: see requirements.txt)
@@ -52,7 +59,7 @@ python -m fc.ctl show kickoff --wait               # K, then follow the match: 3
 python -m fc.ctl set free_kick=toss                # a free kick before the first kickoff (off | blue | red | toss); then show kickoff
 python -m fc.ctl rollcal --apply                   # roll the ball a few times: fits ball_decel (brain prediction), sets it live
 python -m fc.ctl ballcal [X Y]                     # ball colour from the ball (or pixel X Y); --show; also Shift-click on /ops
-python -m fc.ctl op ball.use profile=orange        # switch ball (purple/orange: colour + radius, live, saved; idle); Home camera card: Ball, Pick colour, r cm
+python -m fc.ctl op ball.use profile=orange        # switch ball (purple/orange: colour + radius, live, saved; idle); on the screen: Camera card, Ball / Pick colour
 ```
 
 Flags: `--port 8800`, `--host <LAN IP>` (UI from another device; default 127.0.0.1), `--camera NAME|INDEX`,
@@ -153,7 +160,8 @@ the play phase. UI notes: [notes/ui-handoff.md](notes/ui-handoff.md).
 **Stop vs E-STOP** (both screens). STOP (space) = zero speed to every robot; it stands still with its legs on.
 E-STOP (Esc or the striped key-bar prompt = all robots; the robot card button = that robot) = `Link.estop`: a signed
 burst of 5 `"estop": true` packets 20 ms apart (SPEC v1.1), then one e-stop packet per tick until an ack reports
-`estopped` (at most 3 s). The bridge does the R3 action (legs off, damped drop) and latches. The app latches too
+`estopped` (at most 3 s; a press no ack confirms within 1 s also goes over ssh as `fcctl.sh estop`). The bridge does
+the R3 action (legs off, damped drop) and latches. The app latches too
 (`state.estop`): zero commands to that robot, its test ends `estop`/`estopped`, new tests are refused, the card says
 BLUE STOPPED (DOWN, Get up) and a pitch banner `BLUE E-STOPPED: legs off, latched. Re-arm = Get up`. Never by time or acks: a Get up / Ready on that robot that
 ends in phase `ready`, or a Home that ends `homed` (fcctl re-arms there too), and started after the e-stop clears it
@@ -186,7 +194,7 @@ ask) or full time end it. Reset (walk to the kickoff spots) is refused while pau
 while a Get up / Ready runs) ends the match like End match (summary + video closed). A
 robot the bridge halts (IMU/mux) is zeroed and bannered but the match goes on for the other one. Each
 tick logs `m` (phase, score, clock, touches) and new ticker lines `tk` to `events.jsonl`. The show settings (90 s
-`match_s`, 25/75 % kickoff spots, 3-2-1, spin celebration, kickoff restarts) are plain params in `config/params.json`;
+`match_s`, 25/75 % kickoff spots, 3-2-1, no celebration, kickoff restarts) are plain params in `config/params.json`;
 the show runs with whatever brain preset is loaded (`play`).
 
 Free kick (`free_kick`: off (default) | blue | red | toss; two robots only; Kickoff, Start and Pupper vs Pupper, never
@@ -292,15 +300,18 @@ edited since) and its stack; each robot card shows the running `speed_cap`/`head
 (refreshed after a successful Ready) and warns when `max_vx` exceeds the robot's speed cap (unknown cap: stock
 0.49) or the running options differ from the preset's. Each run's `params.json` records `preset`,
 `preset_modified`, `preset_profile`, `preset_stack`, `profile_running` (acks), `stack_running`, `estops` and the
-link address. Shipped (two; older ones are in git history before the Nov 27 simplification):
-- `play`: the demo brain at `max_vx` 0.8 (owner, Nov 30) with the softer turn/speed shaping (max_wz 1.2,
-  accel/decel_wz 1.5, accel_vx 0.8, decel_vx 1.2; its `_note` has the why) and `wall_brake` 0.5, under a walker cap
-  of 1.5 (`_stack.speed_cap`). `stale_stop_s` 1.6 (the brain dead reckons through short tag dropouts).
-- `slow`: the same brain at walking speed (0.15 m/s, stock walker cap) for the first motion after a change.
+link address. Shipped (three):
+- `play`: the demo brain at `max_vx` 0.8 (accel_vx 0.6, decel_vx 1.0, max_wz 2.0, `max_alat` 0.6, `wall_brake` 0.5;
+  its `_note` has the why of every key), `free_kick` blue, the weaker keeper (`gk_commit` 0.7, `gk_lag_s` 0.6), under
+  a walker cap of 1.5 (`_stack.speed_cap`). `stale_stop_s` 1.6 (the brain dead reckons through short tag dropouts).
+- `gallop`: `play` with `gait_mode` gallop (sim only, never run on a robot).
+- `slow`: walking speed (`max_vx` 0.15, same walker cap) for the first motion after a change.
 
-Network: `link.py` sends to `--udp-host` (what `--venue` passes), else robots.json `udp_host`, else the ssh alias's
-address (a Tailscale 100.x address: relayed, p95 up to 1.1 s on Nov 24 vs ~8 ms on the LAN). The card shows address,
-RTT, p95 and loss per robot.
+Network: each robot has a list of control addresses, best first: `--udp-host` (what `fc/run.sh camera` resolves and
+passes), robots.json `udp_host`, the mDNS name and Tailscale address from venues.json, the ssh alias. `link.py` sends
+to the best one that answered lately and moves back when a better one answers; with no acks it tries them all
+(`FC_LINK_PROBE=0` = the first address only). Tailscale is relayed: p95 up to 1.1 s on Nov 24 against ~8 ms on the
+LAN. The card shows address, RTT, p95 and loss per robot.
 
 Robot ops run `ssh <host> bash ~/fc-v1/robot/fcctl.sh ...` (host silent for 3 s: `pi@<mdns>` from venues.json, then
 `pi@<udp_host>`) or `fc/robot/stage.sh <host>` in the
@@ -308,7 +319,7 @@ background; `start` and `ready` ask for confirmation because they home the legs 
 the app then passes `--confirm` (`ready <profile> --confirm [--no-home] [stack options]`: stack off → homes and
 stops, only for Home (`home=true`; every other Ready adds `--no-home`: stack off → refused, exit 7);
 homed → stands, starts the bridge and re-arms an e-stop). `ready` and `down` stream their JSON progress lines
-(`phase`, `elapsed`, `ok`, `msg`/`error`) into the op state and the Play card (timeout 300 s / 90 s); `phase`
+(`phase`, `elapsed`, `ok`, `msg`/`error`) into the op state and the Play card (timeout 300 s / 150 s); `phase`
 from `ready`/`status` feeds the health light. `stop` and `down` are never refused, and never get `--force`. The host comes only from
 `config/robots.json`; profile must be a `robot/profiles/*.sh` name (picked per robot in the UI; a preset's
 `_profile` is the default), `imu_test` seconds an int in 1–900 with optional `mode` (bno|ros|auto) and

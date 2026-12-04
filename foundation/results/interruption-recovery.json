@@ -1,10 +1,10 @@
 {
   "schema": "pupper_current_session_v2",
-  "objective": "Dec 3 demo: Pupper FC on final_project/fc/ (lean v1). A 1v1 exhibition match (warm-up, 3-2-1 kickoff, match length per tile in a 5-min slot, goal celebration, >= 2 goals per game) with a one-robot show as fallback (final_project/fc/DEMO.md). Shot = running through the ball at speed; no kick policy.",
+  "objective": "Done: Pupper FC (final_project/fc/) was demoed on Dec 3, 2026 at CODA: two Puppers in a 1v1 exhibition match with a free kick before the first kickoff, run from one operator screen. The release that ran is git tag demo-2026-12-03. Nothing is scheduled; future work is listed in final_project/fc/DEMO.md (Open threads).",
   "worktree": "/Users/shrish/workspace/cs123",
   "branch": "fc-v1",
-  "mode": "fc_v1_floor_testing",
-  "updated_utc": "2026-12-03T08:00:00+00:00",
+  "mode": "fc_v1_finished_demo_done",
+  "updated_utc": "2026-12-04T07:47:00+00:00",
   "current_report": "final_project/fc/HANDOFF.md",
   "historical_recovery": {
     "path": "foundation/results/history/interruption-recovery-20261116-before-movement-release.json",
@@ -25,7 +25,8 @@
     "fc_gyro_notes": "final_project/fc/notes/gyro.md",
     "fc_imu_tilt_rca": "final_project/fc/notes/rca-20261127-tilt.md",
     "fc_1v1_design": "final_project/fc/notes/1v1-design.md",
-    "fc_provision": "final_project/fc/robot/provision/PROVISION.md"
+    "fc_provision": "final_project/fc/robot/provision/PROVISION.md",
+    "fc_tej_dec2": "final_project/fc/notes/tej-dec2.md"
   },
   "environment": {
     "python": ".venv-fc/bin/python",
@@ -33,9 +34,9 @@
     "durable_artifacts": "/Users/shrish/workspace/pupper-foundation-artifacts",
     "frozen_hardware_inputs": "artifacts/hardware/2026-10-30/floor-stock-selected-inputs-v1.tar.gz",
     "frozen_hardware_sha256": "9baa7f2e3ee222e3ce80c7554c37343da0be48be6720c5f440f045ef51adeb2d",
-    "note": "fc/run.sh makes or repairs .venv-fc (Python 3.12). frozen_hardware_inputs belongs to the old stack."
+    "note": "fc/run.sh makes or repairs .venv-fc (Python 3.12). frozen_hardware_inputs and durable_artifacts belong to the old stack; on Dec 3 neither the artifacts/ link nor /Users/shrish/workspace/pupper-foundation-artifacts was present on the owner's machine (where the archives are now: not verified)."
   },
-  "authorization": "Shrish operates the physical robot and runs every hardware step from the fc UI (RUNBOOK). Agents prepare software and sim; no agent starts motion on its own.",
+  "authorization": "Shrish operates the physical robots and runs every hardware step from the fc UI (RUNBOOK). Agents prepare software and sim; no agent starts motion on its own.",
   "compute_spend_policy": {
     "approval_threshold_usd": 5,
     "rule": "Ask before any experiment/batch expected above $5; do not split to evade it. Authenticated Claude account use authorized; report usage limits, not inferred billing from list-price metadata.",
@@ -44,21 +45,21 @@
   "activity": {
     "automation": "No automation controls the physical session.",
     "owners": {
-      "physical_robot": "Shrish, in person: operator for every floor session; owner of robot 2, balls, fence, goals, tags, room access.",
-      "software": "Claude main session as overseer; focused subagents with disjoint file ownership per task."
+      "physical_robot": "Shrish, in person: operator for every hardware step; owner of robot 2, balls, fence, goals, tags, room access.",
+      "software": "Nobody after the Dec 3 wrap-up (docs, comments, cleanup). New work: one overseer session, subagents with disjoint file ownership (AGENTS.md)."
     },
-    "goal_status": "Current state, owner ground truth and what to test next: final_project/fc/HANDOFF.md. Capabilities and how each was verified: final_project/fc/STATUS.md. This file keeps owners, access and dated pointers only.",
+    "goal_status": "Finished and demoed. What works and how each claim was verified, plus the demo-day record: final_project/fc/STATUS.md. Start page: final_project/fc/HANDOFF.md. This file keeps owners, access and dated pointers only.",
     "pending_archives": [],
     "processes": "none",
     "resume_here": {
-      "note": "If a session drops (Wi-Fi), resume from final_project/fc/HANDOFF.md; git fc-v1 is the source of truth.",
-      "open_threads": "final_project/fc/DEMO.md#open-threads-to-dec-3 (the only open-threads list)",
+      "note": "Start from final_project/fc/HANDOFF.md; git fc-v1 (= main) is the source of truth, tag demo-2026-12-03 is the release that ran.",
+      "open_threads": "final_project/fc/DEMO.md#open-threads-future-work (the only open-threads list)",
       "floor_steps": "final_project/fc/RUNBOOK.md"
     }
   },
   "hardware_session": {
-    "status": "Dec 2 night (robot): both robots staged with the Dec 2 robot code (stand retry, fcctl estop, monotonic deadlines), sha_check MATCH (48 files) on mts and pupper-red. Red's touchscreen does not answer (cable); red's back-right motor fidgets (check pending). Not a live check: run sha_check and fcctl status before the next session.",
-    "observed_utc": "2026-12-03",
+    "status": "Dec 3 (robot): both robots held the demo release's robot files (sha_check MATCH, 52 files, staged 18:35-18:42) and ran the demo at CODA on the owner's router (TP-Link_03CC_5G). On red, auto-join is off for two saved networks. Red's own DualSense, robotcal and touchscreen cable are not recorded as done; red lost all power once on Dec 3 (cause unknown). Not a live check: run sha_check and fcctl status before any new session.",
+    "observed_utc": "2026-12-04",
     "ssh": "mts, pupper-red",
     "pi_install": "~/fc-v1 only",
     "teammate_experiment": "/home/pi/kick preserved; do not modify or name-kill its processes"
@@ -90,24 +91,34 @@
   },
   "pointers": {
     "start_here": "final_project/fc/HANDOFF.md",
-    "open_threads": "final_project/fc/DEMO.md#open-threads-to-dec-3",
+    "status": "final_project/fc/STATUS.md",
+    "open_threads": "final_project/fc/DEMO.md#open-threads-future-work",
     "floor_steps": "final_project/fc/RUNBOOK.md"
   },
   "legacy_branches": [
     "pupper-foundation"
   ],
-  "context_review_date": "2026-12-01",
+  "context_review_date": "2026-12-03",
   "alignment": {
     "confirmed_2026_11_23": "Staged plan Shootout -> Keeper -> Switch -> Match adopted with its gates and dates (advisor reconciliation). Shot = hitting the ball at speed; leg kick maybe a later iteration. Goals widened to 1.0 m (now 1.22 m in field.json, Nov 24). Owner is getting light balls, a fence with 45 deg corners and rigid tags.",
-    "do_not_build": "kick policy, commentator, retraining, self-righting.",
+    "do_not_build": "commentator, retraining, self-righting, jersey plate. The Nov 23 list also named a kick policy; that was reversed on Dec 2-3 (confirmed_2026_12_03).",
     "confirmed_2026_11_27": "Owner approved the exhibition show flow (warm-up, 3-2-1, 90 s, goal celebration) and the simplification to two presets (slow, play). Supersedes the staged Shootout -> Keeper -> Switch -> Match gates.",
     "confirmed_2026_11_30": "Owner: play max_vx 0.8 for now; E-STOP all keeps the score; referee pushes fence balls off after ~3 s; demo driven from the UI only; network order CODA router > Stanford Visitor (auto sign-in) > TP-Link > Tailscale, automatic as possible, simplified only after using it at CODA; command-surface / latch consolidation and /ops retirement deferred past Dec 3.",
-    "confirmed_2026_12_01": "Owner ground truth (field per site, raised corner tags, 0.5x lens, reversing allowed when useful, floor results decide) lives in final_project/fc/HANDOFF.md. Freeze is a principle, not a lock: changes after the last good rehearsal get re-rehearsed."
+    "confirmed_2026_12_01": "Owner ground truth (field per site, raised corner tags, 0.5x lens, reversing allowed when useful, floor results decide) lives in final_project/fc/HANDOFF.md. Freeze is a principle, not a lock: changes after the last good rehearsal get re-rehearsed.",
+    "confirmed_2026_12_03": "Owner: the free kick (leg-kick policy before the first kickoff) was tried on the floor and kept for the show; keeper weakened (gk_commit 0.7, gk_lag_s 0.6); network for CODA = the owner's TP-Link router. After the demo: 'The demo went great.' Supersedes the Nov 23 'no kick policy' line and the Nov 30 network order."
   },
   "verified_commands": {
     "status": "python3 foundation/scripts/session_status.py",
     "fc_tests": "cd final_project && ../.venv-fc/bin/python -m pytest -q fc/tests fc/robot/tests overhead_perception/tests",
     "fc_sim_app": "cd final_project && fc/run.sh",
-    "fc_sim_eval": "cd final_project && python -m fc.sim_eval --preset slow play"
+    "fc_sim_eval": "cd final_project && ../.venv-fc/bin/python -m fc.sim_eval --preset slow play",
+    "fc_fast_tests": "cd final_project && ../.venv-fc/bin/python -m pytest -q --fast fc/tests fc/robot/tests"
+  },
+  "repo": {
+    "release_tag": "demo-2026-12-03",
+    "branches": "fc-v1 and main (identical); teammates' course-lab branches tej/opt-lab-3, tej/opt-lab1-implicit-compliance, markus/opt-lab-2",
+    "retired_branches": "each kept as an annotated tag archive/<branch> (git tag -l 'archive/*'; restore: git branch <name> archive/<name>). pupper-foundation is one of them.",
+    "worktrees": "none besides the main checkout (Dec 3)",
+    "run_folders": "final_project/fc/runs/ on the owner's laptop only (git-ignored)"
   }
 }

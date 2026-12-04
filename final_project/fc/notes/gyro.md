@@ -1,5 +1,7 @@
 # Gyro fault containment: ImuHealth and imu_test (2026-11-23)
 
+> **Status:** Design note for the IMU fault monitor (`robot/imu_health.py`) and the IMU test (`robot/imu_test.py`), Nov 23, 2026. **Current in substance**: both are in the demo release; the thresholds below were not re-checked against the code after Nov 28.
+
 Code lives in `fc/robot/`: `imu_health.py`, `imu_test.py` and `imu/`. Tests: `pytest fc/robot/tests/test_imu_health.py` (24 pass).
 
 ## ImuHealth (thresholds are params)

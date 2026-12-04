@@ -1,5 +1,7 @@
 # Tej's Dec 2 floor session: issues found, his fixes, what fc-v1 did with each
 
+> **Status:** Tej's Dec 2 floor findings, his fixes and what `fc-v1` did with each, written Dec 3, 2026. **Historical record, still the first place to look** when one of these symptoms returns. His branch is now the tag `archive/tej/fc-floor-dec2` (restore: `git branch tej/fc-floor-dec2 archive/tej/fc-floor-dec2`).
+
 Tej ran 1v1 matches with both robots on Dec 2 (~12:45–5:00 pm PT, his MacBook Air, orange ball). His code is on branch
 **`origin/tej/fc-floor-dec2`** (do not delete it; it is a teammate's branch). This note is for troubleshooting: when one
 of these symptoms comes back, start here. Open threads still live only in [DEMO.md](../DEMO.md); floor checks in

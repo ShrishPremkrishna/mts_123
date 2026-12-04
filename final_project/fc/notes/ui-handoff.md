@@ -1,5 +1,7 @@
 # UI handoff (Nov 24, 2026, night)
 
+> **Status:** Handoff note for the operator screens, Nov 24, 2026. **Historical**: it describes the UI before the one-screen rewrite of Dec 2; the screen that ran the demo is described in [../README.md](../README.md) (Screens).
+
 For the next chat continuing the Pupper FC screens. Usage and keys: [../README.md](../README.md) (Screens section).
 
 ## Principles (read first)
