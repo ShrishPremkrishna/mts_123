@@ -6,7 +6,7 @@
     fc/run.sh net add eduroam --eap SUNETID@stanford.edu --domain stanford.edu [--ca-cert FILE] [--anon ID]
                                           WPA-Enterprise (802.1X); --domain makes the robot check the server's
                                           certificate (a fake hotspot cannot collect the login); FILE = CA PEM here
-    fc/run.sh net prefer VENUE            autoconnect order from config/venues.json (coda: CODA > Visitor > TP-Link)
+    fc/run.sh net prefer VENUE            autoconnect order from config/venues.json (coda: TP-Link_03CC > its 5 GHz name > Visitor)
     fc/run.sh net up VENUE                prefer + switch now to the first venue network in range, then report
     fc/run.sh net join "SSID"             switch now (Stanford Visitor: presses the sign-in ACCEPT)
     fc/run.sh net forget "SSID"           delete the profile net add saved (a personal eduroam login after use)

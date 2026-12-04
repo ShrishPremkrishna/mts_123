@@ -1,5 +1,6 @@
 """fc/tools/fcnet.py and run.sh --venue with a fake ssh (no network, no robots)."""
 import json
+import re
 import os
 import subprocess
 from pathlib import Path
@@ -40,7 +41,10 @@ def config(tmp_path):
 
 def test_venues_file_has_the_demo_order():
     coda = VENUES["venues"]["coda"]
-    assert coda["ssids"][1:] == ["Stanford Visitor", "TP-Link_03CC_5G"] and coda["control"] == "lan"
+    assert coda["ssids"] == ["TP-Link_03CC", "TP-Link_03CC_5G", "Stanford Visitor"] and coda["control"] == "lan"
+    assert VENUES["venues"]["eduroam"]["ssids"][:2] == ["eduroam", "TP-Link_03CC"]     # the backup, then the router
+    assert not [s for v in VENUES["venues"].values() for s in v["ssids"] if "TBD" in s]   # no placeholder left
+    assert not re.search(r"pass|psk|secret", json.dumps(VENUES["venues"]), re.I)   # names only: passwords are typed
     assert VENUES["venues"]["tailscale"]["control"] == "tailscale"
     assert {"blue", "red"} <= set(VENUES["robots"])
 
@@ -87,7 +91,7 @@ def test_resolve_gives_udp_host_args(tmp_path):
     out = fcnet.resolve(ROBOTS, VENUES, "coda", run=ssh, src=lambda ip: "10.31.4.7", log=logs.append)
     assert out == ["--udp-host", "blue=10.31.0.20", "--udp-host", "red=10.31.0.21"]
     text = "\n".join(logs)
-    assert "fallback 'Stanford Visitor'" in text and "placeholder SSID" in text   # CODA-TBD until set
+    assert "fallback 'Stanford Visitor'" in text and "placeholder SSID" not in text   # coda = the owner's router
 
 
 def test_resolve_warns_when_robots_are_on_different_networks():
@@ -105,7 +109,7 @@ def test_unknown_venue_is_refused():
 def test_prefer_sends_the_venue_order_quoted(tmp_path, capsys):
     ssh = FakeSsh({"mts": {"ok": True, "changed": [], "missing": []}, "pupper-red": {"ok": True, "changed": []}})
     assert fcnet.main(["prefer", "visitor"], run=ssh, config=config(tmp_path)) == 0
-    assert {c[1] for c in ssh.calls} == {"bash ~/fc-v1/robot/net.sh prefer 'Stanford Visitor' TP-Link_03CC_5G"}
+    assert {c[1] for c in ssh.calls} == {"bash ~/fc-v1/robot/net.sh prefer 'Stanford Visitor' TP-Link_03CC TP-Link_03CC_5G"}
 
 
 def test_add_sends_the_password_on_stdin_only(tmp_path, capsys):
