@@ -162,7 +162,8 @@ KICKOFF_ABSENT_S = 3.0     # a playing robot not seen this long is gone (a tag b
                            # waiting for it; no playing robot seen this long pauses a match (camera lost)
 KICK_ABORT_S = 3.0         # a kick the flow no longer wants: send abort until the robot reports it over, at most this
 SIM_FK_PLACE_S = 1.0       # sim free kick: the operator places the ball this long after the kicker stops
-SIM_FK_GO_S = 5.0          # ...and presses GO NOW if the camera gate has not passed this long after that
+SIM_FK_GO_S = 1.0          # ...and presses KICK this long after that
+SIM_FK_END_S = 2.5         # ...and END FREE KICK this long after the result, once the kicker's walker is back
 
 
 def _dur(s: float) -> str:
@@ -2141,7 +2142,7 @@ class App:
 
     def _sim_free_kick(self, f: MatchFlow, t: dict, now: float) -> None:
         """Sim referee for the free kick: the operator holds the ball off the field of play while the kicker walks,
-        puts it at the kicker's paw once it stands, and presses GO NOW if the camera gate does not pass."""
+        puts it at the kicker's paw once it stands, presses KICK, and END FREE KICK after the result."""
         fk, sim = f.fk, self.sim
         st, el = fk["stage"], now - fk["t"]
         if st == "walk" and t.get("fk_park") != fk["id"]:
@@ -2161,8 +2162,12 @@ class App:
         elif st == "place" and el >= SIM_FK_PLACE_S + SIM_FK_GO_S and t.get("fk_go") != fk["id"]:
             t["fk_go"] = fk["id"]
             if f.force_start(now):
-                self.say(f"sim: ball gate not passed in {SIM_FK_GO_S:g} s "
-                         f"(off {fk['ball_off_m']} m): the operator presses GO NOW")
+                self.say(f"sim: the operator presses KICK (ball {fk['ball_off_m']} m off the paw)")
+        elif st == "result" and el >= SIM_FK_END_S and f._kick_over() and t.get("fk_end") != fk["id"]:
+            t["fk_end"] = fk["id"]
+            if f.end_free_kick(now):
+                self._reset_brains()
+                self.say("sim: the operator presses END FREE KICK")
 
     # ---- leg kick (free kick) ------------------------------------------------------------------
     def _kick_status(self, rid: str) -> dict | None:
@@ -2447,8 +2452,8 @@ class App:
                 return {"ok": True}
             if a == "test":
                 return self._start_test(body)
-            if a in ("kickoff", "play_here", "start_now", "pause", "resume", "reposition", "touch", "variant",
-                     "job", "end"):
+            if a in ("kickoff", "play_here", "start_now", "end_free_kick", "pause", "resume", "reposition", "touch",
+                     "variant", "job", "end"):
                 return self._play_action(a, body)
         return {"ok": False, "error": f"unknown action {a!r}"}
 
@@ -2523,6 +2528,12 @@ class App:
         if a == "start_now":
             ok = f.force_start(now)
             return {"ok": True, "phase": f.phase} if ok else {"ok": False, "error": f"not waiting (phase {f.phase})"}
+        if a == "end_free_kick":       # operator: the free kick is over, straight to the kickoff
+            if not f.end_free_kick(now):
+                return {"ok": False, "error": f"no free kick running (phase {f.phase})"}
+            self._reset_brains()
+            self.say(f"free kick ended by the operator: kickoff, first ball {f.fb_due or 'nobody'}")
+            return {"ok": True, "phase": f.phase}
         if a == "pause":              # strict: pausing twice is refused (resume is its own action)
             if f.pause(now, "Paused by the operator (P)"):
                 # an ordinary stop: the paused zero ramps down (_decide). (Was a zero burst with the ramp memory kept:

@@ -113,8 +113,8 @@ buttons not keys, no hidden menus). Everything is visible at 1280×800 and up, n
 - **Centre**: the field (camera or sim) with goal, countdown, paused and final overlays and the decision ticker.
 - **Game column**: **Start** (`match.play_here`: countdown, then play from where the robots and ball are; place the
   ball yourself), **Pause / Resume** (one button), **Restart** (`match.restart`: asks, new match at 0-0), **End**
-  (asks; the score so far is final). While a restart waits for the ball at rest, or a free kick waits for the ball
-  at the kicker's paw, the Pause slot is **Go now** (`match.start_now`). Between matches: **Who plays** (both / one robot: the one-robot fallback game) and the match
+  (asks; the score so far is final). While a restart waits for the ball at rest, the Pause slot is **Go now** (`match.start_now`); in the free kick it is
+  **KICK** (same op), and **END FREE KICK** (`match.end_free_kick`) goes straight to the kickoff. Between matches: **Who plays** (both / one robot: the one-robot fallback game) and the match
   length; **Home all / Ready all** while a robot is at that step. Every button shows Sending / Sent / Not sent at once.
 - **Robot strip**: one card per robot, one state from `play.robot_state` (UNKNOWN → Check; OFF → **Home**, on the
   stand; HOMED → **Ready**, on the floor, never homes; READY; DOWN → the Get-up steps; ERROR; BUSY with its step and

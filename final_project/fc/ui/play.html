@@ -291,13 +291,13 @@ function fkCenter(s, f) {
     const m = fk.ball_off_m, tol = s.params.free_kick_place_tol_m;
     const off = m == null ? "ball not seen" : [h("b", { class: "num", "data-level": tol != null && m <= tol ? "ok" : null }, `${Math.round(m * 100)} cm`), " off"];
     return { low: true, node: h("div", null, title("PLACE THE BALL"), sub(paw, " · ", off),
-      sub(f.waiting.length ? "Countdown when the ball is still at the paw (or press Go now)" : "Ball in place: countdown next")) };
+      sub("Press KICK when the ball is at the paw")) };
   }
   if (fk.stage === "kick") return { low: true, node: h("div", null, title("KICK!", fk.kicker)) };
   const r = fkResult(s, fk);
   if (!r) return { low: true, node: h("div", null, title("FREE KICK"), sub("Judging the kick")) };
   return { node: h("div", null, r.title === "GOAL!" ? h("div", { class: "plate goal display", "data-team": r.team, "data-fill": "team" }, h("span", null, r.title)) : title(r.title, r.team),
-    sub(r.rest), !r.team && fk.why ? sub(cap(fk.why)) : null) };
+    sub(r.rest), !r.team && fk.why ? sub(cap(fk.why)) : null, sub("END FREE KICK for the kickoff")) };
 }
 // paused match: why (a robot DOWN pauses it), who is down and its card's own next button (robots.downNext: Get up,
 // Home with the stack off, Re-arm), the auto-end countdown (param
@@ -344,15 +344,21 @@ function controls(s) {
   if (ph === "paused") {
     const r = avail("match.resume");
     out.push(gbtn("resume", r.label ? r.label.toUpperCase() : "RESUME", r.enabled ? "Countdown, then play goes on" : r.reason, { slot: "toggle", tone: "go", enabled: r.enabled, run: opRun("match.resume") }));
-  } else if (ph === "restart" || ph === "kickoff" || fkStage === "place") {
+  } else if (fkStage === "place") {   // free kick: the operator starts it once the ball is at the paw (no time limit)
     const g = avail("match.start_now");
-    out.push(gbtn("gonow", "GO NOW", !g.enabled ? g.reason : fkStage ? "Ball at the paw but no countdown? Countdown now"
-      : "Ball placed but play has not gone on? Countdown now", { slot: "toggle", tone: "hold", enabled: g.enabled, run: opRun("match.start_now") }));
+    out.push(gbtn("fkkick", "KICK", g.enabled ? "Ball at the paw: 3-2-1, then the kick" : g.reason, { slot: "toggle", tone: "go", enabled: g.enabled, run: opRun("match.start_now") }));
+  } else if (ph === "restart" || ph === "kickoff") {
+    const g = avail("match.start_now");
+    out.push(gbtn("gonow", "GO NOW", g.enabled ? "Ball placed but play has not gone on? Countdown now" : g.reason, { slot: "toggle", tone: "hold", enabled: g.enabled, run: opRun("match.start_now") }));
   } else {
     const p = avail("match.pause");
     out.push(gbtn("pause", "PAUSE", p.enabled ? "Everyone holds still, the clock stops" : f ? p.reason : "No match running", { slot: "toggle", tone: "hold", enabled: p.enabled, run: opRun("match.pause") }));
   }
   const rs = avail("match.restart");
+  if (ph === "free_kick") {   // free kick over (any stage): straight to the kickoff
+    const e = avail("match.end_free_kick");
+    out.push(gbtn("endfk", "END FREE KICK", e.enabled ? "Straight to the kickoff (first ball: the result so far)" : e.reason, { tone: "go", enabled: e.enabled, run: opRun("match.end_free_kick") }));
+  }
   out.push(gbtn("restart", "RESTART", rs.enabled ? "New match at 0–0 (asks first)" : `Restart: ${rs.reason}`, { enabled: rs.enabled, run: opRun("match.restart") }));
   const en = avail("match.end");
   out.push(gbtn("end", "END", en.enabled ? "Final score now, summary and video saved (asks)" : "No match running", { tone: "stop", enabled: en.enabled, run: opRun("match.end") }));

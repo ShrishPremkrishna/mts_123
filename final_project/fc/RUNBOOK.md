@@ -115,16 +115,15 @@ switches back to its walker (~4 s) and the match goes on.
 1. Robot files changed: stage both robots and do a check (checklist step 2).
 2. Set **Free kick** on the game column (Blue kicks / Red kicks / Coin toss; Right paw) **before Home all**: Home loads
    the kick policy into the student slot. A robot homed before that: Stack off, then Home on the stand. Ready all.
-3. **Start**. The goalie walks into its goal; the kicker walks to its spot 0.9 m out, facing 0.45 m off the goal centre
-   on its paw's side (`free_kick_aim_side` foot).
+3. **Start**. The goalie walks onto its goal line, 0.25 m to the side away from the aim (`free_kick_keeper_y_m`), and
+   holds there; the kicker walks to its spot 0.9 m out, facing 0.15 m off the goal centre on its paw's side
+   (`free_kick_aim_m`, `free_kick_aim_side` foot: right paw, right of centre).
 4. **PLACE THE BALL** at the kicker's paw (the ring). Right paw: ball centre 26 cm ahead of the body centre, 4.6 cm right
-   of the midline (it almost touches the chest). The countdown starts when the ball is still within 6 cm of the ring;
-   **GO NOW** if the camera does not agree.
-5. 3-2-1, then the kick: blend 4 s, swing ~1.5 s later; the walker is back ~13 s after the request. From the kick on,
-   the goalie is slow and late (`free_kick_keeper_*`): it moves toward the shot but should not reach it.
-   The banner says GOAL / SAVED / NO GOAL and who gets the first ball.
-6. Both walk to their kickoff spots. Put the ball on the ring 40 cm toward the winner (`free_kick_ball_m`); the
-   countdown starts when it is still there (**GO NOW** if not). Play.
+   of the midline (it almost touches the chest). No time limit: nothing starts by itself.
+5. Press **KICK**: 3-2-1, then the kick (blend 4 s, swing ~1.5 s later). Once the ball moves, the goalie goes for it,
+   slow and late (`free_kick_keeper_*`). The banner says GOAL / SAVED / NO GOAL and who gets the first ball, and stays.
+6. Press **END FREE KICK** (any time, any stage): both walk to their kickoff spots. Put the ball on the ring 40 cm
+   toward the winner (`free_kick_ball_m`); the countdown starts when it is still there (**GO NOW** if not). Play.
 
 Stops: Space aborts the kick (switch back to the walker). Esc / E-STOP and R3 drop the robot as always. Do not press
 square on the kicker's gamepad (it selects the kick slot). A refused or failed kick gives a normal kickoff.
