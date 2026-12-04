@@ -45,6 +45,26 @@ from .runlog import RUNS, Metrics, RunLog, list_runs
 from .sim import Sim
 from .sim import SIM_DEFAULTS
 
+# Notes for readers (kept out of the module docstring: main() prints that as the --help text).
+# Map of this file:
+#   constants and small pure helpers: param limits, stack options, ssh settings, timeouts
+#   pipeline analysis: analyze_step / analyze_deadman (the step and deadman test reports), ball_crossing
+#   draw_field_jpeg (the /frame.jpg overlay); ShotCounter (camera: goal-line referee and the goalie test's shots)
+#   class App: __init__ (all state), tick (one loop pass), _decide (one robot's command; the two kinds of stop),
+#     field / goals / ball / calibration, test and match bookkeeping (_check_test, _flow_tick, _begin, _finish),
+#     commands from the UI (action, _play_action), stops (stop, estop), params and presets, robot ops over ssh
+#     (robot_op and its workers, the status / battery watchers), state for the UI (state, play_state)
+#   HTTP (make_handler, serve) and main
+# Threads: "fc-loop" runs App.tick at loop_hz and is the only place a non-zero command is sent; the HTTP server
+# gives each request its own thread (App.action / state / robot_op / ...); each robot op, background status or
+# battery read, e-stop over ssh, e-stop burst tail, run-summary write, sim_eval and app restart is a daemon thread.
+# App.lock (re-entrant) guards App state. tick holds it for the whole pass, so work under it must be short: ssh and
+# the eye's re-fit run outside it.
+# Files: reads fc/config (params.json, field.json, robots.json, venues.json, presets/, ball files); writes
+# fc/runs/<run>/ through runlog.py (+ overhead.mp4 through media.Recorder), presets, field.json (size, goal edit,
+# ball radius) and the ball / robot colour files.
+# Units: SI, field frame for poses, body frame for commands (core.py). Times in this file's logic are laptop
+# time.monotonic() seconds; the clock strings in messages are wall time.
 HERE = Path(__file__).parent
 UI = HERE / "ui"
 PRESETS = CONFIG / "presets"
@@ -107,12 +127,15 @@ LIMITS.update(shot_vmin=(0.05, 3.0), shot_horizon_s=(0.5, 10.0), shot_mouth_marg
               ball_decel=(0.0, 3.0))
 CHOICES = {"role_mode": ["auto", "attack", "defend"], "restart_mode": RESTART_MODES, **FLOW_CHOICES,
            "gait_mode": ["auto", "trot", "gallop"]}   # brain gait as a decision (brain._gallop)
-TESTS = ["drive", "goto", "step", "deadman", "push_ball", "goalie", "match", "sim_eval", "autoplay"]
-ONE_ROBOT_TESTS = {"drive", "goto", "step", "deadman", "push_ball", "goalie", "autoplay"}
+TESTS = ["drive", "goto", "step", "deadman", "push_ball", "goalie", "match", "sim_eval", "autoplay"]   # test.run names
+ONE_ROBOT_TESTS = {"drive", "goto", "step", "deadman", "push_ball", "goalie", "autoplay"}   # the other robots idle
+# Modes in which a Brain makes the commands: its ramp memory is told what really went out (tick), and a re-armed
+# robot gets the rejoin hold (_rejoin_hold). "play" = free play, "warmup" = the show warm-up; the rest are TESTS.
 BRAIN_MODES = {"play", "goto", "push_ball", "goalie", "match", "autoplay", "warmup"}
 # Sim scenario each test starts from (sim source only; the UI can override).
 SIM_SCENARIO = {"push_ball": "attack_solo", "goalie": "shot_on_goal", "match": "kickoff", "autoplay": "attack_solo"}
 SIM_HUMAN_S = 3.0      # sim autoplay: the "please roll the ball out" banner is up this long before the sim person does it
+# What App.robot_op accepts (POST /robot and the robot.* ops): fcctl.sh commands on the Pi, plus the local stage.sh.
 ROBOT_OPS = ["status", "ready", "getup", "down", "start", "stop", "bridge_start", "bridge_stop", "imu_test", "stage",
              "battery"]
 CONFIRM_OPS = {"start", "ready", "getup"}          # may home the legs / stand the robot up
@@ -136,8 +159,8 @@ HOST_RE = re.compile(r"[A-Za-z0-9_.@-]{1,253}")   # robots.json host: [user@]nam
 SSH_OPTS = ("-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3",
             "-o", "ControlMaster=no", "-o", "ControlPath=none", "-o", "StrictHostKeyChecking=accept-new")
 SSH_PROBE_S = 3.0   # the robots.json ssh host must accept a connection this fast, else the robot's LAN/mDNS address is used
-IMU_TEST_S = (1, 900)
-IMU_MODES = ("auto", "bno", "ros")
+IMU_TEST_S = (1, 900)   # imu_test: seconds allowed
+IMU_MODES = ("auto", "bno", "ros")   # imu_test --mode values passed on to fcctl
 IMU_CONDITION_RE = re.compile(r"[a-z0-9_]{1,24}")
 # The Pi times out first, with its own message: a killed ssh can leave a half-done step (standing, no bridge).
 # start: fcctl start waits up to 160 s for READY. ready/getup on a homed stack (fcctl ready, worst case): tilt gate
@@ -149,7 +172,7 @@ ESTOP_SSH_OPS = ("ready", "start", "getup")   # an op in flight that E-STOP canc
 ESTOP_SSH_TIMEOUT_S = 120   # fcctl estop: latch + kill < 1 s, bridge <= 3 s, then stop (homing) or 3 rosq runs
 CAM_URL_RE = re.compile(r"https?://[A-Za-z0-9_.\-]+(:\d{1,5})?(/[A-Za-z0-9_./\-]*)?")
 STEP_PRE_S = 0.7                                   # step: still before the command (start pose)
-DEADMAN_PRE_S = 0.5
+DEADMAN_PRE_S = 0.5                                # deadman: still before the walk
 PRESET_NAME_RE = re.compile(r"[A-Za-z0-9_\-]{1,40}")
 # Stack options a preset's "_stack" passes to fcctl ready/start (SPEC v1.1), allowlisted.
 STACK_SPEED_CAP = (0.30, 1.50)                    # = robot/stack_overlay.py SPEED_CAP_RANGE
@@ -239,8 +262,8 @@ def stack_args(stack: dict) -> list[str]:
 
 
 def load_robot_config(path: Path = CONFIG / "robots.json") -> tuple[list[RobotCfg], dict[str, str]]:
-    """robots.json -> (RobotCfg list, {id: udp_host}). Extra keys such as "udp_host" are allowed
-    even while core.RobotCfg does not declare them."""
+    """robots.json -> (RobotCfg list, {id: udp_host}). Keys core.RobotCfg does not declare are dropped, not an
+    error (core.load_robots would raise on them); udp_host is "" when the entry has none."""
     raw = json.loads(path.read_text())
     names = {f.name for f in fields(RobotCfg)}
     robots = [RobotCfg(**{k: v for k, v in r.items() if k in names}) for r in raw]
@@ -335,7 +358,7 @@ def pov_feeds_allowed(source: str, video: str | None, camera: str, linked: bool)
 
 
 def variants(active: list[str]) -> list[list[str]]:
-    """Demo variants the V key cycles through: every active robot, then each one alone."""
+    """Who-plays variants (op match.players steps through them): every active robot, then each one alone."""
     return [list(active)] + ([[r] for r in active] if len(active) > 1 else [])
 
 
@@ -361,6 +384,8 @@ def _xyyaw(o):
 
 
 def world_json(w: World | None, now: float) -> dict | None:
+    """World -> the JSON shape of /state and the run log: ball and robots with `age` = now - capture time (s).
+    None for no world."""
     if w is None:
         return None
     ball = None
@@ -374,6 +399,7 @@ def world_json(w: World | None, now: float) -> dict | None:
 
 
 def truth_json(tr) -> dict | None:
+    """Sim.truth() (exact poses, for drawing) -> {ball, robots} as x/y[/yaw] dicts; None without one."""
     if not tr:
         return None
     robots = tr.get("robots", {}) if isinstance(tr, dict) else {}
@@ -435,14 +461,17 @@ def validate_params(current: dict, changes: dict) -> tuple[dict, list[str]]:
 # pipeline analysis (pure functions: obs = [(t_capture, x, y, yaw)], sent = [(t, vx, vy, wz)])
 # ---------------------------------------------------------------------------------------
 def _mean(v):
+    """Mean of a list; None when it is empty."""
     return sum(v) / len(v) if v else None
 
 
 def _circmean(a):
+    """Mean of angles (rad), safe across the +-pi wrap."""
     return math.atan2(sum(math.sin(x) for x in a), sum(math.cos(x) for x in a))
 
 
 def _unwrap(yaws):
+    """Yaws made continuous (no +-pi jumps), so they can be subtracted and averaged."""
     out = []
     for y in yaws:
         out.append(y if not out else out[-1] + wrap(y - out[-1]))
@@ -450,6 +479,7 @@ def _unwrap(yaws):
 
 
 def _interp(t, ts, vs):
+    """vs over the sorted times ts, linearly interpolated at t and held at the end values; 0.0 with no data."""
     if not ts:
         return 0.0
     if t <= ts[0]:
@@ -635,15 +665,18 @@ def draw_field_jpeg(jpg: bytes, ov: dict | None, goals: dict, quality: int = 75)
     th = max(2, round(wid / 400))
 
     def px(pts):
+        """Field points (m) -> integer pixels: H maps onto 0..1 of the picture, scaled here by its size."""
         a = np.hstack([np.asarray(pts, dtype=np.float64).reshape(-1, 2), np.ones((len(pts), 1))]) @ H.T
         return np.round(a[:, :2] / a[:, 2:3] * [wid, hgt]).astype(np.int32)
 
     def line(pts, col, w, closed=False):
+        """Polyline through field points, on a wider black line so it shows on any floor."""
         q = px(pts).reshape(-1, 1, 2)
         cv2.polylines(img, [q], closed, _BGR["ink"], w + 2 * th, cv2.LINE_AA)
         cv2.polylines(img, [q], closed, col, w, cv2.LINE_AA)
 
     def label(text, at, col, scale=0.6):
+        """Text on a dark box centred at a field point, kept inside the picture."""
         x, y = (int(v) for v in px([at])[0])
         fs = scale * wid / 1280
         (tw, tht), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, fs, 2)
@@ -734,10 +767,13 @@ class ShotCounter:
         self.armed = True           # False after a goal until the ball is back in play
 
     def counts(self) -> dict:
+        """{conceded, saved, missed, unclear, shots} over the shots ended so far."""
         c = {k: sum(1 for s in self.log if s["result"] == k) for k in ("conceded", "saved", "missed", "unclear")}
         return {**c, "shots": len(self.log)}
 
     def on_target(self, b) -> tuple[bool, float, float | None]:
+        """(shot?, seconds to our goal line, y there) for ball fix b under the rolling model. Not a shot: slower than
+        shot_vmin, already past the line, arriving later than shot_horizon_s or outside the mouth + margin."""
         p, f = self.p, self.f
         sp = math.hypot(b.vx, b.vy)
         if sp < float(p.get("shot_vmin", 0.3)) or self.side * b.x >= f.length / 2:
@@ -825,6 +861,8 @@ class ShotCounter:
         return ended
 
     def _end(self, s: dict, now: float, result: str, unseen: bool = False) -> dict:
+        """Close shot s with `result`: its record goes into self.log and is returned. unseen: a goal with no shot
+        seen first."""
         rec = {"t0": s["t0"], "t1": now, "result": result, "v": s.get("v"), "y": s.get("y"),
                "eta_s": s.get("eta_s"), "from": s.get("from"), "near": s.get("near", False)}
         if unseen:
@@ -838,9 +876,19 @@ class ShotCounter:
 # the app
 # ---------------------------------------------------------------------------------------
 class App:
+    """The laptop app, one per process: the world source (Sim or Eye), the brains and Coach, the Link, the run in
+    progress (test / match / warm-up) and everything the UI shows. start() runs tick() on the loop thread; HTTP
+    threads call the public methods, which take self.lock themselves. A method whose docstring says "Caller holds
+    the lock" must be called with it held. Threads, files and units: the notes at the top of this file."""
+
     def __init__(self, source: str = "sim", robot_ids: list[str] | None = None, video: str | None = None,
                  camera: str = "phone", dry_run_ops: bool = False, seed: int = 0, no_link: bool = False,
                  runs_root: Path = RUNS, presets_dir: Path = PRESETS, udp_hosts: dict[str, str] | None = None):
+        """source "sim" or "camera"; robot_ids: the robots to control (None = default_robot_ids); video: a file,
+        folder or "synthetic" instead of the live `camera`; no_link: camera source that sends nothing;
+        dry_run_ops: robot ops go to a pretend robot instead of ssh; udp_hosts: --udp-host overrides.
+        Builds everything and (camera source) starts the Eye; the loop starts in start(). An unknown robot id
+        raises SystemExit."""
         self.source, self.dry_run_ops = source, dry_run_ops
         self.runs_root, self.presets_dir = runs_root, presets_dir
         self.field_path = CONFIG / "field.json"
@@ -907,18 +955,23 @@ class App:
             self.link = None if no_link else Link(self.active, self.params, hosts=hosts)
             if self.link is not None:
                 self.eye.gyro_source = self.link.gyro   # measured yaw rate from the acks: heading between tags
-        self.lock = threading.RLock()
+        self.lock = threading.RLock()   # guards everything below; re-entrant, so locked methods may call each other
+        # The run in progress. mode: "idle", or the run's name: "play" (free play), a TESTS name, or "warmup".
+        # test: that run's dict (name, robot, t0, run_dir + per-test keys; "flow": True = a Play-screen match driven
+        # by self.flow), None while idle. _begin sets mode / test / run / metrics, _finish clears them.
         self.mode = "idle"
         self.test: dict | None = None
         self.run: RunLog | None = None
         self.metrics: Metrics | None = None
-        self.last_summary: dict | None = None
-        self.teleop: dict[str, tuple] = {}
-        self.events: deque = deque(maxlen=60)
+        self.last_summary: dict | None = None   # the last ended run's summary (also written to its summary.json)
+        self.teleop: dict[str, tuple] = {}      # drive test: rid -> (vx, vy, wz as fractions of max_*, time set)
+        self.events: deque = deque(maxlen=60)   # say(): {t, msg} lines for the UI
+        # rid -> its latest robot op (robot_op): {op, cmd, running, rc, out, seq, t0, t_confirm, timeout_s, ...;
+        # streamed ops add progress, t_end, cancelled}. Shown on the robot card and sent whole in /state.
         self.ops: dict[str, dict] = {}
         self._op_procs: dict[str, object] = {}   # rid -> Popen of its running streamed op (ready/getup/down): E-STOP kills it
         self._estop_ssh: dict[str, dict] = {}    # rid -> the fcctl estop over ssh in flight / last ({running, t, msg})
-        self.robot_status: dict[str, dict] = {}
+        self.robot_status: dict[str, dict] = {}   # rid -> its last fcctl status reply (_take_status)
         self.score = {"blue": 0, "red": 0}
         self.world: World | None = None
         self.cmds: dict[str, Cmd] = {}
@@ -926,10 +979,16 @@ class App:
         self.debug: dict[str, dict] = {}
         self.imu_bad: set[str] = set()      # bridge IMU level bad -> zero + end test (imu_bad)
         self.mux_lost: set[str] = set()     # bridge mux_ok false -> zero + end test (mux_lost)
-        # E-stop latch per robot: {t, wall, by: operator|robot, confirmed, reason}. Cleared only by a
-        # successful Ready on that robot (or estop_clear in sim). Never by time or by acks.
+        # E-stop latch per robot: {t, wall, by: operator|robot, confirmed, reason} (+ legs_off, ssh, ssh_sending,
+        # ssh_due as evidence arrives). A latched robot gets a hard zero in every mode (halted). Cleared only by
+        #   - a successful Home / Ready / Get up whose operator confirm came after the latch was set (_stream_body);
+        #   - a latch the ROBOT set: also by an fcctl status that shows its stack off, or (idle only) the robot
+        #     standing and not latched (_status_truth);
+        #   - estop_clear in the sim.
+        # Never by time, and never by acks: acks only set a latch or confirm one (_health_watch).
         self.estops: dict[str, dict] = {}
-        self.estop_cleared: dict[str, float] = {}
+        self.estop_cleared: dict[str, float] = {}   # rid -> when its latch was cleared: an "estopped" ack from before
+        #                                             that (+ 0.5 s) must not latch it again (_health_watch)
         self._watch_t: dict[str, float] = {}   # _status_watch: last background fcctl status per robot (monotonic)
         self._watch_busy: set[str] = set()     # ...and the robots whose background status is in flight
         self._fall_suspect: dict[str, float] = {}   # tilt held high / back down: check whether the legs went off
@@ -941,20 +1000,20 @@ class App:
         self.link_back: dict[str, float] = {}   # robot -> monotonic time its link-back hold ends
         self.link_lost_t: dict[str, float] = {}  # robot -> when its link dropped; gone once that drop paused the match
         self.tilt: dict[str, TiltThrottle] = {}   # ack IMU tilt held high -> zero translation (brain.TiltThrottle)
-        self._lstat: dict[str, dict] = {}
-        self._sim_ev_n = 0
+        self._lstat: dict[str, dict] = {}   # this tick's Link.status() ({} without a link)
+        self._sim_ev_n = 0                  # sim.events already read by _goal_events
         # camera referee: one goal-line watcher per goal (ShotCounter.goal_seen), keyed by the team that defends it
         self._goal_refs = {t: ShotCounter(t, self.field, self.params) for t in ("blue", "red")}
         self._shots: ShotCounter | None = None    # camera goalie test: shots on the robot's goal
         self._paused = False                       # eye reported CAMERA PAUSED last tick
         self._ball_track: deque = deque(maxlen=2400)   # sim: ball sightings for /ball_track (the eye keeps its own)
-        self._err_t: dict[str, float] = {}
+        self._err_t: dict[str, float] = {}   # _throttled: when each message key was last said
         self._coach_errs: set[str] = set()   # Coach error kinds already logged
         self._seen_t: dict[str, float] = {}  # last sighting per robot (kickoff: stop waiting for an absent one)
-        self._lk_t = 0.0
+        self._lk_t = 0.0                     # last time link / eye health went into the run log (2 Hz)
         self.loop_stats = {"hz": 0.0, "overruns": 0, "tick_ms": 0.0}
-        self._dt = 1.0 / 30
-        # Play screen: who plays (V key), the match flow, decision ticker, robot phases, feeds, video
+        self._dt = 1.0 / 30                  # this tick's period, s (1 / loop_hz)
+        # Play screen: who plays (op match.players), the match flow, decision ticker, robot phases, feeds, video
         self.playing: list[str] = [r.id for r in self.active]
         self.flow: MatchFlow | None = None
         # coin toss for a free kick: seeded in the sim (repeatable runs), random on the floor
@@ -967,7 +1026,7 @@ class App:
         self.auto_brain: Brain | None = None       # ...its own brain, whose team picks the attacked goal
         self.warm: Warmup | None = None            # show warm-up (play.Warmup), op show.warmup
         self.ticker = Ticker()
-        self.robot_phase: dict[str, str] = {}
+        self.robot_phase: dict[str, str] = {}    # rid -> last fcctl phase (off ... ready, fault: SPEC); absent = unknown
         self.battery: dict[str, dict] = {}       # last fcctl battery per robot: {ok, pct, volts, wall_power, error, t}
         self._batt_t: dict[str, float] = {}      # _battery_watch: last background read per robot (monotonic)
         self._batt_reading: dict[str, threading.Event] = {}   # _battery_watch: set when that robot's read ends
@@ -981,7 +1040,7 @@ class App:
                      if real and r.cam_url and CAM_URL_RE.fullmatch(r.cam_url) and (r.host or self.udp_hosts.get(r.id))}
         self.recorder: Recorder | None = None
         self._finishing: threading.Thread | None = None   # the last run's summary writer (close() waits for it)
-        self._stop = False
+        self._stop = False                       # close() sets it: the loop thread ends
         self.say(f"started: source={source}, robots={[r.id for r in self.active]}"
                  + (f" ({', '.join(self.skipped)} not active: no host in robots.json; --robots to add)" if self.skipped else "")
                  + (", LINK OFF (nothing sent)" if source != "sim" and self.link is None else ""))
@@ -991,19 +1050,24 @@ class App:
 
     # ---- small utilities -----------------------------------------------------
     def say(self, text: str, **extra) -> None:
+        """One line for the UI's event list and, while a run is on, an event in its run log (extra: structured
+        fields, logged only)."""
         self.events.append({"t": time.strftime("%H:%M:%S"), "msg": text})
         if self.run:
             self.run.event({"ev": text, **clean(extra)})
 
     def presets(self) -> list[str]:
+        """Names of the saved presets (presets_dir/*.json)."""
         return sorted(p.stem for p in self.presets_dir.glob("*.json")) if self.presets_dir.exists() else []
 
     def preset_modified(self) -> list[str]:
+        """Param keys whose live value is not base + the loaded preset (live edits since the load)."""
         want = {**self.base_params, **self.preset_vals}
         return sorted(k for k, v in self.params.items() if want.get(k) != v)
 
     # ---- loop ------------------------------------------------------------------
     def start(self) -> None:
+        """Start the loop thread. Camera source: also one fcctl status per robot with a host (robot_op threads)."""
         threading.Thread(target=self._loop, daemon=True, name="fc-loop").start()
         if self.source == "camera":   # Play: one read-only fcctl status per robot, so each card shows a real next step
             for r in self.active:
@@ -1011,6 +1075,9 @@ class App:
                     self.robot_op({"robot": r.id, "op": "status"})
 
     def _loop(self) -> None:
+        """The loop thread: tick at loop_hz against absolute deadlines (a late tick counts as an overrun and the
+        schedule restarts from now), then the background status / battery watchers. A tick that raises is survived:
+        zero burst to every robot, the running test ends as loop_error, and the loop goes on."""
         nxt, last, period = time.monotonic(), time.monotonic(), None
         while not self._stop:
             dt = 1.0 / float(self.params.get("loop_hz", 30))
@@ -1045,15 +1112,25 @@ class App:
             time.sleep(max(0.0, nxt - time.monotonic()))
 
     def _throttled(self, key: str, msg: str, every: float = 2.0) -> None:
+        """say(msg) at most once per `every` seconds per key (messages the loop would repeat each tick)."""
         now = time.monotonic()
         if now - self._err_t.get(key, 0) > every:
             self._err_t[key] = now
             self.say(msg)
 
     def link_status(self) -> dict[str, dict]:
+        """Link.status() per robot; {} without a link (sim, --no-link)."""
         return self.link.status() if self.link else {}
 
     def tick(self, dt: float) -> None:
+        """One loop pass, all under the lock. The order matters:
+        1. the world (sim or eye; camera frame -> play frame), with its time set to now; field size, camera pause;
+        2. link status, then the watchers that can halt a robot: health / e-stop acks, e-stop over ssh, link loss;
+        3. Coach tasks, then one command per active robot (_decide): a brain command as is, an emergency zero as is,
+           any other app command through brain.shape; the tilt throttle on top; self.prev remembers what goes out;
+        4. kick requests, metrics, and a halted robot may end the test (_health_end_test);
+        5. out: Sim.step, or Link.send with the e-stop set and kicks (the deadman test's muted robot gets no packet);
+        6. the run-log record, then _check_test (goals, test end, match flow), which shapes the NEXT tick's commands."""
         with self.lock:
             self._dt = dt
             now = time.monotonic()
@@ -1146,6 +1223,7 @@ class App:
                 self.run.event(rec)
             self._check_test(world, now)
 
+    # ---- watchers: run every tick before the commands; each can halt a robot ----------------------------
     def _health_watch(self, lstat: dict) -> None:
         """Robot health from the bridge acks: IMU level bad, or the mux no longer forwarding."""
         bad = {rid for rid, st in lstat.items() if ((st or {}).get("imu") or {}).get("level") == "bad"}
@@ -1299,6 +1377,8 @@ class App:
         return thr
 
     def halted(self, rid: str) -> str | None:
+        """Why this robot gets a hard zero in every mode, or None: "estopped" (latch), "imu_bad", "mux_lost", or
+        "rejoining" (the hold after a re-arm, which expires here)."""
         if rid in self.estops:
             return "estopped"
         if rid in self.imu_bad:
@@ -1372,6 +1452,8 @@ class App:
         return None
 
     def _health_end_test(self) -> None:
+        """A latched, IMU-bad or mux-lost robot that the running test involves ends the test with that result. Not a
+        Play-screen match (a latch pauses it: _latch; otherwise that robot just holds zero) and not sim_eval."""
         t = self.test
         if not t or t["name"] == "sim_eval" or t.get("flow") or not (self.imu_bad or self.mux_lost or self.estops):
             return
@@ -1389,6 +1471,7 @@ class App:
                 self._finish(result, **{key: {rid: self._lstat.get(rid, {}).get(key) for rid in hit}})
                 return
 
+    # ---- one robot's command -------------------------------------------------------------------------
     def _decide(self, r: RobotCfg, world: World | None, now: float) -> tuple[Cmd, dict, str]:
         """(want, debug, src): src "brain" = already shaped by the brain, "hard" = immediate zero, "app" = app-made
         command that goes through brain.shape.
@@ -1645,6 +1728,8 @@ class App:
             return out
 
     def goals_nudge(self, goal: str, dx: float = 0.0, dy: float = 0.0, dw: float = 0.0) -> dict:
+        """op goals.nudge: move one goal mouth / widen both (m), live at once and not saved (goals_save). A step past
+        the limits is clamped and the reply warns. Idle and camera only."""
         with self.lock:
             why = self.goals_busy()
             if why:
@@ -1659,6 +1744,8 @@ class App:
             return out
 
     def goals_save(self, reset: bool = False) -> dict:
+        """op goals.save / goals.reset: write the goal edit (reset: an empty one, applied live first) into field.json.
+        Idle and camera only."""
         with self.lock:
             why = self.goals_busy()
             if why:
@@ -1949,6 +2036,7 @@ class App:
             out["error"] = msg
         return out
 
+    # ---- end of tick: goals, the running test's rules, the match flow ---------------------------------
     def _goal_events(self, world: World | None, now: float) -> list[str]:
         """Teams that scored since last tick."""
         if self.sim is not None:
@@ -1961,6 +2049,9 @@ class App:
                 for defender, sc in self._goal_refs.items() if sc.goal_seen(now, world)]
 
     def _check_test(self, world: World | None, now: float) -> None:
+        """End of the tick (lock held): count this tick's goals, then apply the running run's own rules for progress
+        and its end. A Play-screen match goes to _flow_tick, autoplay and warm-up to theirs; the other tests end here
+        through _finish(result, summary fields)."""
         goals = self._goal_events(world, now)
         if self.test and self.test.get("flow") and self.flow:
             return self._flow_tick(world, now, goals)
@@ -2057,6 +2148,9 @@ class App:
                     self._finish(t.get("abort") or res, time_s=round(el, 2), **rep)
 
     def _flow_tick(self, world: World | None, now: float, goals: list[str]) -> None:
+        """One tick of a Play-screen match: MatchFlow.update and its events (free-kick result, goal, play, pause
+        timeout, full time), a pause when the camera sees no playing robot, fresh brain memory on the phase changes
+        that need it, and in the sim the stand-ins for the operator and referee (free kick, ball back on its spot)."""
         f, t = self.flow, self.test
         before = f.phase
         if f.phase == "paused":       # a Get up / Ready running for a playing robot holds the pause auto-end clock
@@ -2180,6 +2274,7 @@ class App:
         return k if isinstance(k, dict) else None
 
     def _kick_over(self, rid: str, kid: str) -> bool:
+        """The robot reports kick `kid` in a terminal phase (done / aborted / failed / refused)."""
         k = self._kick_status(rid)
         return k is not None and k.get("id") == kid and k.get("phase") in KICK_TERMINAL
 
@@ -2273,6 +2368,7 @@ class App:
         self.coach.reset()
 
     def _warm_tick(self, t: dict, world: World | None, now: float) -> None:
+        """One tick of the show warm-up: Warmup.update and its events; "done" ends the run."""
         w = self.warm
         evs = w.update(now, world, self.debug, self.params)
         for ev in evs:
@@ -2288,6 +2384,9 @@ class App:
         t.update(steps={rid: st["step"] for rid, st in w.st.items()}, finishing=w.finishing)
 
     def _auto_tick(self, t: dict, world: World | None, now: float, goals: list[str]) -> None:
+        """One tick of the autoplay test: AutoPlay.update and its events (log lines; fresh memory for the autoplay
+        brain per phase, and its team = the goal it attacks set at each attack), the sim's person who rolls the ball
+        out of a net, and the test dict fields the UI shows."""
         a, rid = self.auto, t["robot"]
         evs = a.update(now, world, goals)
         if "done" in evs:
@@ -2332,6 +2431,8 @@ class App:
         self.say("sim: a person rolls the ball back onto the field")
 
     def _goto_report(self, t: dict, el: float) -> dict:
+        """goto summary fields: final position error (pass under 0.08 m) and heading error against the asked yaw, or
+        against the start -> target direction when no yaw was asked."""
         p, tgt = t.get("last_pose"), t["target"]
         if p is None:
             return {"time_s": round(el, 2), "pos_err_m": None}
@@ -2342,6 +2443,7 @@ class App:
                 "pass": err < 0.08}
 
     def _reset_sim(self, scenario: str, robots: list[str] | None = None) -> None:
+        """Sim.reset(scenario[, robots]); a scenario that fails falls back to kickoff. Sim events so far count as read."""
         try:
             if robots:
                 self.sim.reset(scenario, robots=robots)
@@ -2424,6 +2526,9 @@ class App:
 
     # ---- commands from the UI ------------------------------------------------------
     def action(self, body: dict) -> dict:
+        """POST /action, the older route the ops registry also uses for a few handlers. body["action"]: stop, estop,
+        estop_clear (sim), go (free play), teleop, reset (sim), score_reset, test, or a match action (_play_action).
+        Replies {"ok": bool, "error"?: text, ...}."""
         a = body.get("action")
         if a == "stop":
             return self.stop()
@@ -2577,6 +2682,7 @@ class App:
 
     @staticmethod
     def _num(body: dict, key: str, default: float, lo: float, hi: float) -> float:
+        """body[key] as a float in [lo, hi] (missing, None or "" = default); anything else raises ValueError."""
         v = body.get(key, default)
         if v is None or v == "":
             v = default
@@ -2591,6 +2697,9 @@ class App:
         return {"ok": False, "error": "a match is running: End match first"}
 
     def _start_test(self, body: dict) -> dict:
+        """Start one of TESTS: body {test, robot?, scenario? + per-test keys}. Refused during a match, for a one-robot
+        test on an inactive or halted robot, and for bad arguments. The sim is put at the test's scenario first. A
+        test already running is ended as "replaced" (_begin). Caller holds the lock."""
         if self.flow is not None:
             return self._match_running()
         name = body.get("test")
@@ -2755,6 +2864,8 @@ class App:
             return {**res, "mode": mode, "ended": busy}
 
     def _sim_eval(self, test: dict, args: str) -> None:
+        """Thread of the sim_eval test: run `python -m fc.sim_eval <args>`, collect its output in test["output"] and
+        <run>/sim_eval.txt, and end the test with its exit code. Stopping the test kills it at its next output line."""
         cmd = [sys.executable, "-m", "fc.sim_eval", *shlex.split(args)]
         test["output"] = f"$ {' '.join(cmd)}\n"
         try:
@@ -2774,6 +2885,12 @@ class App:
             if self.test is test:
                 self._finish("ok" if rc == 0 else f"exit {rc}", returncode=rc, output_tail=test["output"][-4000:])
 
+    # ---- stops ---------------------------------------------------------------------------------------
+    # STOP (Space, stop()): zero speed now, legs stay on, nothing latches; a match pauses, any other run ends.
+    # E-STOP (Esc, estop()): legs off on the robot and a latch here (self.estops) until a Home / Ready / Get up
+    # re-arms it. It travels three ways: the signed UDP burst plus a resend every tick (_estop_pending); fcctl estop
+    # over ssh when the bridge does not ack or a stand-up op is in flight (_estop_ssh_plan); and the loop's backstop
+    # for a press no ack confirmed (_estop_escalate).
     def stop(self) -> dict:
         """Immediate: zero bursts first, then bookkeeping. A running match pauses instead of ending (every
         robot holds zero in the paused phase, the score is kept; End match ends it); anything else ends."""
@@ -2791,6 +2908,7 @@ class App:
         return {"ok": True}
 
     def _pause_end_words(self) -> str:
+        """pause_end_s in words ("3 min"), for messages."""
         return _dur(self.params.get("pause_end_s", FLOW_DEFAULTS["pause_end_s"]))
 
     def _pause_match(self, why: str) -> bool:
@@ -2889,6 +3007,7 @@ class App:
                 self._estop_ssh_fire(plan, e["t"])
 
     def _op_name(self, op: dict | None) -> str:
+        """The op's name for messages; a Ready that homes is "home"."""
         o = (op or {}).get("op")
         return "home" if o == "ready" and (op or {}).get("home") else str(o)
 
@@ -2929,6 +3048,9 @@ class App:
         return fired
 
     def _estop_ssh_run(self, rid: str, why: str, cancelled: str, t_press: float) -> None:
+        """Thread: fcctl estop over ssh for the press at t_press (up to ESTOP_SSH_TIMEOUT_S). An ok reply confirms that
+        press's latch (and legs off, when the reply says so); a failure tells the operator to press again. Then a
+        status refresh, unless an op runs on the robot."""
         state = self._estop_ssh[rid]
         res, rc = None, None
         try:
@@ -2980,6 +3102,7 @@ class App:
             self._rejoin_hold(rid)
         return {"ok": True, "cleared": ids}
 
+    # ---- params and presets ----------------------------------------------------------------------------
     def _apply_params(self, new: dict) -> None:
         """Replace every value in place: Link and Eye hold this same dict."""
         self.params.clear()
@@ -2988,6 +3111,8 @@ class App:
             self.sim.set_params(self.params)  # the sim copies its params
 
     def set_params(self, changes: dict) -> dict:
+        """POST /params, op params.set: apply the valid subset live (validate_params) and report the rest; ok only
+        when nothing was rejected. Not saved: params.json and presets are the files."""
         with self.lock:
             ok, errors = validate_params(self.params, changes)
             if ok:
@@ -3072,14 +3197,23 @@ class App:
             self.robot_phase[rid], self.robot_phase_t[rid] = phase, time.monotonic()
 
     def phase_age(self, rid: str, now: float | None = None) -> float | None:
+        """Seconds since the robot's fcctl phase was reported; None while it is unknown."""
         t = self.robot_phase_t.get(rid)
         return None if t is None or rid not in self.robot_phase else (time.monotonic() if now is None else now) - t
 
     @staticmethod
     def profiles() -> list[str]:
+        """Robot profile names (fc/robot/profiles/*.sh)."""
         return sorted(p.stem for p in PROFILES_DIR.glob("*.sh"))
 
     def robot_op(self, body: dict) -> dict:
+        """Start one robot op: body {robot, op in ROBOT_OPS, + per-op keys}. Runs `fcctl.sh <args>` on the Pi over ssh
+        (stage: the local stage.sh; --dry-run-ops: a pretend robot) on a worker thread and replies at once with
+        {ok, cmd, seq}; progress and the result land in self.ops[robot] (/state "ops").
+        Refused: an op already running on that robot (stop and down are always let through); start / ready / getup
+        without confirm=true, with an E-STOP latched after the operator's confirm, or while an fcctl estop to that
+        robot is still on its way. The host comes from robots.json only; every remote argument is allowlisted and
+        shell-quoted."""
         rid, op = body.get("robot"), body.get("op")
         r = self.cfg.get(rid)
         if r is None or op not in ROBOT_OPS:
@@ -3301,6 +3435,10 @@ class App:
             state["running"] = False
 
     def _stream_body(self, rid: str, state: dict, p, timeout: float) -> None:
+        """Read the op's JSON progress lines until it exits (killed at `timeout`), then settle the result: the robot's
+        phase, the e-stop latch (cleared only by a clean Ready / Get up / Home, and only a latch from before the
+        operator's confirm), the POV feed, a status refresh. A failed or cancelled Ready / Get up leaves the phase
+        unknown and asks the robot for its status."""
         timed_out = []
         timer = threading.Timer(timeout, lambda: (timed_out.append(1), p.kill()))
         timer.start()
@@ -3373,13 +3511,14 @@ class App:
 
     @staticmethod
     def _op_word(op: str) -> str:
+        """The button's name for messages."""
         return "Get up" if op == "getup" else "Ready"
 
     def _rejoin_hold(self, rid: str) -> None:
         """A re-armed robot holds zero for REJOIN_HOLD_S (halted "rejoining": out of the Coach, the kickoff does not
         wait for it), then plays again from a fresh brain whose ramp starts at zero. The match is not paused: the
         other robot keeps playing. E-stop / IMU / mux holds still win (halted() checks them first). Caller holds
-        the lock. Only while the brain drives robots (play, match, autoplay, warm-up)."""
+        the lock. Only while a brain drives robots (BRAIN_MODES)."""
         self.prev[rid] = Cmd.stop("rejoining")
         b = self.brains.get(rid)
         if b is not None:
@@ -3612,6 +3751,8 @@ class App:
                      robot=rid)
 
     def _run_op(self, rid: str, state: dict, cmd: list[str], timeout: float) -> None:
+        """Worker for an op with one result (status, battery, start, stop, bridge, stage, imu_test): run it, keep the
+        output tail and rc in `state`. A status reply goes through _take_status, a battery reply through _take_battery."""
         cmd = self._ssh_via(rid, cmd, state)
         try:
             p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, cwd=FINAL_PROJECT)
@@ -3654,6 +3795,9 @@ class App:
                           "events": list(self.events)[-30:]})
 
     def state(self, lite: bool = False) -> dict:
+        """GET /state: everything the UI polls, JSON-safe. "t" is the server's time.monotonic(): a client sends it
+        back as seen_t with a confirmed op (robot_op). lite (/state?lite=1): without STATIC_KEYS and with only
+        LITE_PARAMS; GET /api/config carries what that leaves out."""
         with self.lock:
             now = time.monotonic()
             test = None
@@ -3832,11 +3976,14 @@ class App:
         return {"ok": True, "source": source, "restarting": True, "preset": preset}
 
     def _restart(self, source: str, preset: str | None = None) -> None:
+        """Thread: close everything, then replace this process (restart_hook)."""
         time.sleep(0.25)          # let the HTTP reply leave first
         self.close()
         self.restart_hook(source, preset)
 
     def close(self) -> None:
+        """Clean shutdown (Ctrl-C, SIGTERM, mode switch): zero every robot, end the run in progress as "aborted" with
+        its summary and video finished, stop the loop thread, close the POV feeds, the link and the eye."""
         rec = self.recorder      # before stop(): ending a run hands the recorder off
         self.stop()
         with self.lock:
@@ -3863,6 +4010,9 @@ class App:
 # HTTP
 # ---------------------------------------------------------------------------------------
 def make_handler(app: App):
+    """The request handler class for this app. GET: the two pages, the UI kit, /state, /api/ops, /api/config,
+    pictures (/view.jpg, /frame.jpg, /cam/<robot>.jpg), /runs and /ball_track. POST (JSON, from this server's
+    own pages only): /api/op, and the older routes /action /params /robot /preset /ballcal /robotcal."""
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a):  # quiet
             pass
@@ -3882,6 +4032,8 @@ def make_handler(app: App):
             self._send(code, json.dumps(obj).encode(), "application/json")
 
         def do_GET(self):  # noqa: N802
+            """Static pages and read-only JSON / pictures; 404 for anything else. Paths are matched whole, so no
+            request can name a file outside ui/ or a run folder."""
             path = self.path.split("?")[0]
             if path in ("/", "/play", "/home"):     # the operator screen (one screen, Dec 2); /play, /home: old links
                 return self._send(200, (UI / "play.html").read_bytes(), "text/html; charset=utf-8")
@@ -3932,6 +4084,8 @@ def make_handler(app: App):
             return origin is None or origin in self.server.allowed_origins
 
         def do_POST(self):  # noqa: N802
+            """403 cross-site, 400 bad JSON. /api/op: 200 ok, 404 unknown op, 400 bad arguments, 409 refused or
+            unavailable. The older routes: 200 ok, 400 not."""
             if not self._post_allowed():
                 return self._json({"ok": False, "error": "forbidden: JSON from this page only"}, 403)
             try:
@@ -3956,6 +4110,8 @@ def make_handler(app: App):
 
 
 def serve(app: App, host: str, port: int) -> ThreadingHTTPServer:
+    """Start the HTTP server on a daemon thread (one thread per request) and return it. POSTs are accepted only
+    from its own origins: loopback, plus `host` when it is a specific address."""
     srv = ThreadingHTTPServer((host, port), make_handler(app))
     srv.daemon_threads = True
     p = srv.server_address[1]
@@ -3966,6 +4122,7 @@ def serve(app: App, host: str, port: int) -> ThreadingHTTPServer:
 
 
 def _udp_arg(s: str) -> tuple[str, str]:
+    """argparse type for --udp-host: "ID=ADDRESS" -> (id, address)."""
     rid, sep, addr = s.partition("=")
     if not sep or not rid or not HOST_RE.fullmatch(addr):
         raise argparse.ArgumentTypeError("use ID=ADDRESS, e.g. blue=192.168.1.42")
@@ -4002,6 +4159,9 @@ def start_preset(arg: str | None, available: list[str]) -> str | None:
 
 
 def main(argv=None) -> None:
+    """python -m fc.app: parse the flags, build the App, load the start preset, start the loop and the HTTP
+    server, then wait. Ctrl-C or SIGTERM closes cleanly (App.close). A mode switch re-executes this process with
+    the other --source (restart_hook)."""
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--source", choices=["sim", "camera"], default="sim")
     ap.add_argument("--robots", default=None, help="comma list of robot ids to control (default: all in robots.json)")

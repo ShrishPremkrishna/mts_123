@@ -1,5 +1,10 @@
 /* Pupper FC primitives. One class per component; state goes in data-* / aria-* attributes. Values come only
    from tokens.css. Screens add layout (grid placement), never new looks. */
+/* Loaded by play.html after tokens.css; the test bench (index.html) has its own inline styles. play.html's script,
+ * kit.js, robots.js and feeds.js create the elements these classes style. No current page creates: .prompt (only kit
+ * ops.prompt(), which no page calls), .morepop, .stat, .tile / .role / .action / .stats, .steps, .drawer, .feedbox /
+ * .chip (feeds.js, not imported), .card .st, .card details.more, .plate[data-fill="outline" | "stop"]. */
+/* base: reset, the root font size (every rem scales with --root), the focus ring, fixed-width digits, the display face */
 * { box-sizing:border-box; }
 html { font-size:var(--root); }
 body { margin:0; background:var(--c-bg); color:var(--c-ink); font:500 var(--t-2)/1.3 var(--f-text); -webkit-font-smoothing:antialiased; }
@@ -16,6 +21,7 @@ button { font:inherit; color:inherit; background:none; border:0; padding:0; curs
 .plate[data-fill="team-r"] { background:linear-gradient(260deg, var(--team-deep), var(--team)); box-shadow:none; }
 .plate[data-fill="outline"] { background:transparent; box-shadow:inset 0 0 0 .1rem var(--team-soft); color:var(--team-soft); }
 .plate[data-fill="stop"] { background:var(--c-stop); box-shadow:none; color:#fff; }
+/* data-dim: a team with no robot playing (play.html scoreboard) */
 .plate[data-dim] { filter:saturate(.25) brightness(.55); }
 
 /* key: a keyboard keycap */
@@ -49,10 +55,13 @@ button { font:inherit; color:inherit; background:none; border:0; padding:0; curs
   font:700 var(--t-4)/1 var(--f-display); letter-spacing:.06em; color:#fff; white-space:nowrap; box-shadow:var(--shadow); }
 .bigstop .key { font-size:var(--t-1); background:#fff; }
 .bigstop[data-safety="stop"] { background:var(--c-stop); } .bigstop[data-safety="stop"] .key { color:var(--c-stop); box-shadow:0 .12em 0 #7a1d17; }
+/* E-STOP ALL: darker red with a hazard stripe down its left edge */
 .bigstop[data-safety="estop"] { padding-left:calc(var(--s-5) + .55em);
   background:repeating-linear-gradient(-45deg, var(--c-volt) 0 .45em, #111 .45em .9em) left/.55em 100% no-repeat, #b8140c; }
 .bigstop[data-safety="estop"] .key { color:#b8140c; box-shadow:0 .12em 0 #5c0d08; }
 .bigstop:active { transform:translateY(.1em); }
+/* data-pressed = SENDING / SENT / NOT SENT, set for 2.5 s by the page's inline safety block: shown after the label,
+ * with a white ring (yellow when not sent) */
 .bigstop[data-pressed] { box-shadow:var(--shadow), 0 0 0 .2rem #fff; }
 .bigstop[data-pressed]::after { content:attr(data-pressed); font:700 var(--t-1)/1 var(--f-text); letter-spacing:.04em; }
 .bigstop[data-pressed="NOT SENT"] { box-shadow:var(--shadow), 0 0 0 .2rem var(--c-volt); }
@@ -111,15 +120,17 @@ button { font:inherit; color:inherit; background:none; border:0; padding:0; curs
 .seg { display:flex; padding:.15rem; gap:.15rem; border-radius:var(--r-panel); background:var(--c-bg); box-shadow:inset 0 0 0 1px var(--c-stroke); }
 .seg button { flex:1; padding:var(--s-2) var(--s-3); border-radius:var(--r-key); color:var(--c-ink-2); font-weight:600; }
 .seg button[aria-pressed="true"] { background:var(--team, var(--c-ink)); color:#fff; }
+/* the kit disables with aria-disabled, which does not stop a click by itself: pointer-events does */
 .seg[aria-disabled="true"] { opacity:.4; pointer-events:none; }
 
-/* btn: buttons outside the key bar. Tone says what kind of effect it has. */
+/* btn: the standard button (cards, the dialog, steppers). Tone says what kind of effect it has. */
 .btn { display:inline-flex; align-items:center; justify-content:center; gap:var(--s-2); padding:var(--s-2) var(--s-4); border-radius:var(--r-panel);
   font-weight:700; background:var(--c-raise); box-shadow:inset 0 0 0 1px var(--c-stroke-2); color:inherit; text-decoration:none; white-space:nowrap; }
 .btn:hover { box-shadow:inset 0 0 0 1px var(--c-ink-2); }
 .btn[data-tone="go"] { background:var(--team, var(--c-ok)); box-shadow:none; color:#fff; }
 .btn[data-tone="stop"] { background:transparent; color:var(--c-red-soft); box-shadow:inset 0 0 0 1px var(--c-red-deep); }
 .btn[data-tone="warn"] { background:transparent; color:var(--c-warn); box-shadow:inset 0 0 0 .1rem var(--c-warn); }
+/* a disabled .btn takes no click and shows no title tooltip; play.html's .gbtn stays clickable to say why */
 .btn[aria-disabled="true"] { opacity:.4; pointer-events:none; }
 
 /* meter: progress of a long operation (homing takes ~25 s) */
@@ -153,7 +164,7 @@ button { font:inherit; color:inherit; background:none; border:0; padding:0; curs
   box-shadow:0 -1rem 3rem rgb(0 0 0 / .6), inset 0 1px 0 var(--c-stroke-2); transform:translateY(105%); transition:transform var(--d-med) var(--ease-out); }
 .drawer[data-open] { transform:none; }
 
-/* card: a robot or camera in the setup lists (home screen, robots drawer) */
+/* card: a panel with a stripe on top: the robot cards and the Camera card in the operator strip, the Edit goals panel */
 .card { display:grid; gap:var(--s-3); align-content:start; padding:var(--s-4); border-radius:var(--r-panel); background:var(--c-glass);
   box-shadow:inset 0 .25rem 0 var(--team, var(--c-ink-3)), inset 0 0 0 1px var(--c-stroke); }
 .card-head { display:flex; align-items:center; gap:var(--s-3); }
@@ -167,7 +178,7 @@ button { font:inherit; color:inherit; background:none; border:0; padding:0; curs
 /* the robot card's physical instruction (PUT BLUE ON THE STAND): the biggest line while it applies */
 .card .say { font-size:var(--t-5); color:var(--c-ink); }
 .card .say[data-level="bad"] { color:var(--c-red-soft); } .card .say[data-level="ok"] { color:var(--c-ok); }
-/* the card's More: the actions that are not the next step, collapsed */
+/* the card's More menu (collapsed actions): not created now, the cards show every action as a button */
 .card details.more summary { list-style:none; cursor:pointer; display:inline-flex; }
 .card details.more summary::-webkit-details-marker { display:none; }
 .card details.more[open] summary { color:var(--c-ink); }
@@ -178,6 +189,7 @@ button { font:inherit; color:inherit; background:none; border:0; padding:0; curs
 .card .why[data-level="bad"] { color:var(--c-red-soft); } .card .why[data-level="ok"] { color:var(--c-ok); }
 .card .why[data-level="warn"] { color:var(--c-warn); }
 /* robot card (operator strip): name, state word, battery top right; facts; the one line; the Get-up steps; buttons */
+/* a card in trouble (robot DOWN or ERROR, camera picture frozen): red frame and tint */
 .card[data-level="bad"] { box-shadow:inset 0 .25rem 0 var(--c-stop), inset 0 0 0 .18rem var(--c-stop); background:rgb(61 9 6 / .55); }
 .rcard, .ccard { gap:var(--s-2); }
 .card .rname { font-size:var(--t-6); }
@@ -185,6 +197,7 @@ button { font:inherit; color:inherit; background:none; border:0; padding:0; curs
 .card .stword[data-level="ok"] { background:var(--c-ok); color:#04140b; }
 .card .stword[data-level="bad"] { background:var(--c-stop); color:#fff; animation:flash 1.2s ease-in-out infinite; }
 .card .stword[data-level="warn"] { background:var(--c-warn); color:var(--c-bg); }
+/* head row: the light takes the free space before it (margin auto); the battery follows it at the right end */
 .card-head .batt { margin-left:auto; display:inline-flex; align-items:baseline; gap:var(--s-2); padding:var(--s-1) var(--s-2); border-radius:var(--r-key); }
 .card-head .light + .batt { margin-left:var(--s-2); }
 .card-head .light { margin-left:auto; }
@@ -199,6 +212,7 @@ button { font:inherit; color:inherit; background:none; border:0; padding:0; curs
 .rcard .acts .btn { padding:var(--s-3) var(--s-4); font-size:var(--t-2); }
 .rcard .acts .btn.big { flex:1; font-size:var(--t-4); font-family:var(--f-display); letter-spacing:.04em; padding-top:calc(var(--s-3) + .12em); }
 .rcard .say { font-size:var(--t-4); line-height:1.05; }
+/* Camera card: two columns: status and Fit field (.cmain) left, the setup rows (.cset: field size, goals, ball) right */
 .ccard { grid-template-columns:minmax(0, 11rem) minmax(0, 1fr); gap:var(--s-2) var(--s-4); }
 .ccard .cmain, .ccard .cset { display:grid; gap:var(--s-2); align-content:start; min-width:0; }
 .ccard .cmain .facts { flex-direction:column; }
@@ -206,6 +220,7 @@ button { font:inherit; color:inherit; background:none; border:0; padding:0; curs
 .ccard .acts { align-items:center; }
 .ccard .num-in { width:3.8em; }
 .ccard .acts .btn { padding:var(--s-1) var(--s-3); }
+/* the goals sentence gives way (ellipsis) so its buttons stay on the row */
 .ccard .goalsline .why:first-child { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 /* number fields on a card (ball radius, field size) */
 .card .num-in { width:4.8em; padding:var(--s-1) var(--s-2); border-radius:var(--r-key); background:var(--c-bg); color:var(--c-ink);
@@ -215,7 +230,8 @@ button { font:inherit; color:inherit; background:none; border:0; padding:0; curs
 .dpad { display:flex; gap:var(--s-1); flex-wrap:wrap; }
 .dpad .btn { min-width:2.6em; padding:var(--s-2) var(--s-3); }
 
-/* dialog: one question, two answers. Cancel is focused; Esc never closes it (Esc is E-stop). */
+/* dialog: one question (kit ask): Cancel plus one button per answer. The first answer has the focus unless the
+ * question asks for Cancel. Esc is E-STOP: it does not close the dialog by itself (the E-STOP handler cancels it). */
 .dialog { border:0; padding:var(--s-6); max-width:32rem; border-radius:var(--r-panel); background:var(--c-raise); color:var(--c-ink);
   box-shadow:0 1.5rem 4rem rgb(0 0 0 / .7), inset 0 .25rem 0 var(--team, var(--c-volt)), inset 0 0 0 1px var(--c-stroke-2); }
 .dialog > .stopall { position:fixed; top:var(--s-4); right:var(--s-5); }   /* the page's stop pair, above the backdrop (kit ask) */
@@ -226,6 +242,8 @@ button { font:inherit; color:inherit; background:none; border:0; padding:0; curs
 .dialog li::before { content:""; flex:none; width:.4em; height:.4em; margin-top:.45em; border-radius:50%; background:var(--team, var(--c-volt)); }
 .dialog .acts { display:flex; justify-content:flex-end; gap:var(--s-2); }
 
+/* toast: one line of feedback at the bottom centre, shown while data-show is set (kit createToast); red for a
+ * refusal. play.html moves it above its robot strip. */
 .toast { position:fixed; left:50%; bottom:calc(var(--s-7) + var(--s-6)); transform:translateX(-50%); z-index:var(--z-toast); padding:var(--s-2) var(--s-4);
   border-radius:var(--r-panel); background:var(--c-raise); font-weight:600; box-shadow:var(--shadow); opacity:0; transition:opacity var(--d-med); pointer-events:none; }
 .toast[data-show] { opacity:1; } .toast[data-level="bad"] { background:var(--c-red-deep); }
@@ -236,6 +254,7 @@ button { font:inherit; color:inherit; background:none; border:0; padding:0; curs
 .offline[data-on] { display:grid; }
 .offline b { font:700 var(--t-7)/1 var(--f-display); letter-spacing:.04em; padding-top:.12em; }
 .offline span { color:var(--c-ink-2); font-weight:600; }
-/* Home all / Ready all: above the robot cards (home screen) and atop the Play drawer */
+/* Home all / Ready all: the wrapper robots.setupAllBar returns. play.html moves the two buttons into its own
+ * .ctrl .setup row, so this class is not on screen now. */
 .acts.all { display:flex; gap:var(--s-2); margin-bottom:var(--s-3); }
 .acts.all .btn { flex:1; }

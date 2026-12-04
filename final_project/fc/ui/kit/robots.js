@@ -9,6 +9,12 @@
 // Every button has a data-k naming its action: kit.morph never hands a button's node to another action.
 // setupAllBar(): Home all (robots in OFF) / Ready all (robots in HOMED). getUpOp(): Get up the robot that is down.
 // battery(): the Battery line. cameraCard() / goalsRow(): the Camera card (Fit field, field size, goals, ball).
+// Also exported: setupPress(), setupAll() (the presses behind the buttons), downNext() (the pause panel's line),
+// linkFact(), piFacts() (card facts; tests/js/ask_test.mjs checks them).
+// Needs kit.js (h, ask, press) and pitch.js (fieldUi: Edit goals, Pick colour). Talks to the app only through the ops
+// object the page passes in (kit createOps): ops.run -> POST /api/op, ops.store.get() -> the page's last /state.
+// Every card function builds fresh nodes from that state; the page patches them in on each poll. State kept in this
+// module, per page load: busy and checked (robots), fit (the last Fit field).
 import { h, NAME, cap, ask, press, pressOf } from "/kit/kit.js";
 import { fieldUi } from "/kit/pitch.js";
 
@@ -16,6 +22,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const busy = new Set();          // robots whose press is being checked / asked in this page
 const checked = new Set();       // robots this page has checked once by itself (phase unknown on first sight)
 const FRESH_OK_S = 12;           // a phase younger than this is acted on without a new fcctl status (server: 15 s)
+// card: the robot's /state play.robots entry now. say: its instruction line in lower case, for toasts.
 const card = (ops, rid) => (ops.store.get().play.robots[rid] || {});
 const say = (pr) => ((pr.setup || {}).say || "").toLowerCase();
 
@@ -29,6 +36,7 @@ async function freshStatus(ops, rid) {
     if (!r || !r.ok) return null;
     seq = r.seq;
   }
+  // at most 70 s, looking at the page's state every 150 ms
   for (const t0 = performance.now(); performance.now() - t0 < 70000;) {
     await sleep(150);
     const s = ops.store.get(), o = s && s.ops[rid];
@@ -56,6 +64,7 @@ async function runAction(ops, rid, p, seenT, quiet) {
   const r = await ops.run(p.op, { robot: rid, ...(p.args || {}), ...(prm.confirm ? { confirm: true } : {}),
                                   ...(prm.seen_t && seenT != null ? { seen_t: seenT } : {}) }, { confirmed: true });
   if (!r || !r.ok || r.seq == null) return { text: `${NAME(rid)}: ${(r && r.error) || "refused"}`, bad: true };   // ops.run toasted it
+  // wait for THIS op (its seq) to end in /state, at most 330 s; past that the press ends without a toast
   for (const t0 = performance.now(); performance.now() - t0 < 330000;) {
     await sleep(250);
     const s = ops.store.get(), op = s && s.ops[rid], pr = s && s.play.robots[rid];
@@ -72,8 +81,8 @@ async function runAction(ops, rid, p, seenT, quiet) {
 // Re-arm) needs a fresh phase: with an old one the fcctl status runs WHILE the question is open, and after Yes it acts
 // only if the fresh state is still the one asked about (re-read from the CURRENT card after the waits) and no latch
 // landed since Yes. Get up needs no status (it never homes; fcctl refuses a dead stack and a robot on its side). Every
-// early return says why in a toast: no silent lost clicks. k: press that card action (primary or More) instead of the
-// primary (G: Get up, also where it sits under More).
+// early return says why in a toast: no silent lost clicks. k: press the card action with that key (the primary, or one
+// of setup.more: the card's other buttons) instead of the primary (Get up, wherever the server lists it).
 const action = (pr, k) => { const su = (pr && pr.setup) || {}; return k ? [su.primary, ...(su.more || [])].find((a) => a && a.k === k) || null : su.primary; };
 export async function setupPress(ops, r, k) {
   if (busy.has(r.id)) { ops.toast(`${NAME(r.id)}: still checking the last press, wait`, "bad"); return; }
@@ -146,7 +155,8 @@ export async function setupAll(ops, robots, which) {
   if (res.length) ops.toast([...notes, ...res.map((m) => m.text)].join(" · "), notes.length || res.some((m) => m.bad) ? "bad" : null);
 }
 
-// The bar above the cards: Home all / Ready all, each on only while some robot is in its state.
+// Home all / Ready all, each on only while some robot is in its state; null when no real robot is active. play.html
+// takes the two buttons out of this wrapper into its game column ("All robots"), between matches only.
 export function setupAllBar(s, ops) {
   const real = s.robots.filter((r) => s.active.includes(r.id) && ((s.play.robots[r.id] || {}).setup || {}).state !== "SIM");
   if (!real.length) return null;
@@ -161,7 +171,8 @@ export function setupAllBar(s, ops) {
     b("ready", "Every homed robot, ON THE FLOOR: stands each up and starts its link, in parallel (asks once)"));
 }
 
-// G (Home and Play screens): Get up (or Re-arm) the robot that is down, first one if both. Nobody down: "Which robot
+// The G key's op. No page registers it now (play.html binds only the stops and the field keys); tests/js/ask_test.mjs
+// still runs it. G: Get up (or Re-arm) the robot that is down, first one if both. Nobody down: "Which robot
 // fell?" marks it fallen (estop fell=true: the bridge drops the legs and latches, so the next Get up really cycles the
 // walker) - for a fall the robot did not report (the walker's own fall stop keeps its controller "active", so fcctl
 // still says ready). Sim: clears the emulated latch. A latched robot that is not DOWN (its Get up running: BUSY; stack
@@ -221,9 +232,10 @@ function autoCheck(s, r, ops) {
   setTimeout(() => ops.run("robot.status", { robot: r.id }), 0);
 }
 
-// The Battery line, always shown: the last fcctl battery (the app reads it every 90 s while idle; More > Battery reads
+// The Battery line, always shown: the last fcctl battery (the app reads it every 90 s while idle; a click on it reads
 // it now) with its age. Below 50 % it pulses ("low"); below 25 % or with the server's swap warning it is red ("bad").
 // No reading, a failed one, or one older than BATT_OLD_S: "–" and the age, never a pulse (an old number may be wrong).
+// Returns {text: the tooltip, short: the big figure, level: null | "low" | "bad", ago: the small line beside it}.
 const BATT_FLASH_PCT = 50, BATT_LOW_PCT = 25, BATT_OLD_S = 600;
 const ago = (sec) => sec < 90 ? `${Math.max(0, Math.round(sec))} s ago` : `${Math.round(sec / 60)} min ago`;
 export function battery(s, rid) {
@@ -239,6 +251,7 @@ export function battery(s, rid) {
     + (level === "bad" ? " · LOW: swap before playing" : ""), short: pct != null ? `${pct} %` : "?", level, ago: ago(age) };
 }
 
+// LEVEL: card state -> colour level. WORD: the state word on the card. ROLE: the brain's role as shown while playing.
 const LEVEL = { READY: "ok", DOWN: "bad", ERROR: "bad", BUSY: "warn" };
 const WORD = { UNKNOWN: "NOT CHECKED", OFF: "OFF", HOMED: "HOMED", READY: "READY", DOWN: "DOWN", ERROR: "ERROR", BUSY: "BUSY", SIM: "SIM" };
 const ROLE = { attack: "ATTACK", defend: "GOALIE", goto: "TO SPOT" };
@@ -267,6 +280,11 @@ export function piFacts(st) {
 const getUpSteps = (n, sim, paused) => [sim ? `Stand ${n} up on the field` : "Set it on its belly or feet (not its side)",
   sim ? "Press Get up" : "Press Get up (~20 s, no homing)", paused ? "Then Resume (right)" : "Then it is READY again"];
 
+// robotCard(s, r, ops) -> the card for robot r, built anew on every render. Reads /state play.robots[id] (setup: the
+// server's card state; health, role, action, playing), ops[id] (the running fcctl op: elapsed time, progress bar),
+// estop[id] (the latch), link[id] (round trip, tilt), world.robots[id].age (seen by the camera: under 0.5 s), battery,
+// robot_status and avail. A sim robot has no fcctl (state SIM): its card offers It fell and, once latched, Get up,
+// both through the e-stop latch (estop / estop.clear). A real robot never checked gets one status (autoCheck).
 export function robotCard(s, r, ops) {
   const pr = s.play.robots[r.id] || {}, hl = pr.health || { level: "off", text: "" }, f = s.play.flow, n = NAME(r.id);
   const su = pr.setup || { state: "SIM", more: [] }, op = s.ops[r.id], real = su.state !== "SIM", mine = busy.has(r.id);
@@ -330,10 +348,10 @@ export function robotCard(s, r, ops) {
     h("div", { class: "acts" }, acts));
 }
 
-// It fell: the match holds at once (pause), then the robot is marked down (estop fell=true: legs off, latched; the
-// card becomes the Get-up steps). For a fall the robot did not report (its walker's own fall stop keeps fcctl "ready").
-// The pause is awaited: sent side by side the estop could land first and pause the match itself, and the pause's
-// refusal ("nothing to pause", red) then replaced the toast that says what to do.
+// It fell: the robot is marked down at once, with no question (estop fell=true: legs off, latched; the card becomes
+// the Get-up steps). For a fall the robot did not report (its walker's own fall stop keeps fcctl "ready").
+// No pause is sent: the app's latch pauses a running match by itself, and a pause sent first held the legs-off behind
+// its HTTP answer (Dec 3 review; tests/js/ask_test.mjs checks that the estop goes out alone).
 function itFell(s, r, ops) {   // the E-STOP alone, at once: the app's latch pauses the match (a pause sent first held the legs-off behind it)
   return ops.run("estop", { robot: r.id, fell: true }, { confirmed: true, done: `${NAME(r.id)} marked fallen: follow the steps on its card`, level: "bad" });
 }
@@ -345,6 +363,9 @@ function itFell(s, r, ops) {   // the E-STOP alone, at once: the app's latch pau
 // the Camera card: camera found / fps, field calibrated, ball seen; Fit field; field size, goals, ball colour and size
 // (setup, once per site: compact, all visible)
 let fit = null;                  // this page's last Fit field: {busy} or the op's reply
+// Reads /state eye (null in sim: "No camera"), avail, field_json / fit_size / field_source (is a saved size waiting
+// for a Fit field?), world.ball.age (seen: under 1 s), goals and ball. Left column: status and Fit field; right: the
+// setup rows (field size, goals, ball), only with a camera.
 export function cameraCard(s, ops) {
   const e = s.eye, ok = e && e.calibrated, field = ok && /field [\d.]+ x [\d.]+ m/.exec(e.message || "");
   const av = ops && s.avail ? s.avail["eye.recalibrate"] || {} : null;
@@ -411,9 +432,10 @@ function fieldSizeRow(s, ops) {
       `Tags say ${sc.tags_say[0].toFixed(2)} × ${sc.tags_say[1].toFixed(2)} m (${(+sc.off_pct).toFixed(1)} % off)${sc.ok ? "" : ": measure again, or Fit field"}`) : null);
 }
 
-// Goals line under Fit field: what the goals are now (fitted / edited, saved or not); while editing (Home camera card,
-// the Play pitch panel): which goal, arrow and width buttons (the keys are shortcuts), Save, Reset, Done (goals.* ops,
-// idle only). The goal edit moves where brains, keeper and referee put each goal (app.goals_state, goals.py).
+// Goals line on the Camera card: what the goals are now (fitted / edited, saved or not). While editing, play.html
+// shows it over the picture instead (#gedit): which goal, step, arrow and width buttons (the keys are shortcuts),
+// Save, Reset, Done (goals.* ops, idle only). The goal edit moves where brains, keeper and referee put each goal
+// (app.goals_state, goals.py).
 const MOVES = [["goals.left", "←", "ArrowLeft"], ["goals.up", "↑", "ArrowUp"], ["goals.down", "↓", "ArrowDown"], ["goals.right", "→", "ArrowRight"],
   ["goals.narrower", "− width", "-"], ["goals.wider", "+ width", "+"]];
 export function goalsRow(s, ops) {

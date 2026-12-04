@@ -4,16 +4,31 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Pupper FC</title>
+<!-- Pupper FC operator screen: the one screen the show needs. fc/app.py serves it at / (also /play and /home). -->
+<!-- Layout: top bar (source, scoreboard, STOP ALL / E-STOP ALL), the pitch with its overlays, the game column, the -->
+<!-- strip of robot cards and the Camera card. No page scroll. Looks: /kit/tokens.css and /kit/ui.css; the style -->
+<!-- block below adds this screen's layout and its own components (scoreboard, game buttons, centre overlays). -->
+<!-- Two scripts. 1) Inline, first in body, no dependencies: Space / Esc and the two big buttons POST /action (stop -->
+<!--    or estop, every robot). It has to work when the second script, a kit file or /api/ops fails. -->
+<!-- 2) The module script: kit.js (DOM helpers, the /state poller, the operations), pitch.js (the canvas), robots.js -->
+<!--    (the cards). It polls GET /state?lite=1 about 10 times a second (a poll is given up after 2 s), loads GET -->
+<!--    /api/ops once and sends every button as POST /api/op {op, args}; pitch.js fetches GET /view.jpg (the picture). -->
+<!-- State kept here: hideCard (the final-score card was closed), lastGoal (the last goal that got its ripple), -->
+<!--    switching (an app restart was asked for). The rest is read from /state on every poll and patched in. -->
+<!-- App not reachable (two polls in a row unanswered): the #offline overlay covers the page; the stop pair stays -->
+<!--    above it and still sends. The page shows again with the first answer. -->
 <link rel="stylesheet" href="/kit/tokens.css">
 <link rel="stylesheet" href="/kit/ui.css">
 <style>
   /* The operator screen (owner Dec 2): one screen, everything visible, buttons not keys. Top bar: score and the two
      stops; centre: the pitch and the game controls; bottom: one card per robot and the Camera card. No page scroll:
      the pitch takes what the bar and the strip leave. Layout only: every look comes from the kit. */
+  /* a slightly larger root size than the kit's (tokens.css --root): every rem on this screen follows it */
   :root { --root:clamp(12px, 0.95vw, 20px); }
   html, body { height:100%; overflow:hidden; }
   body { background:radial-gradient(110% 80% at 50% -15%, #16324f 0%, var(--c-bg) 60%) fixed; }
   #app { display:grid; grid-template-rows:auto minmax(0, 1fr) auto; height:100vh; gap:var(--s-3); padding:var(--s-3) var(--s-4); }
+  /* top bar: brand and source (left), the scoreboard .bug (centre), REC and the stop pair (right) */
   header { display:grid; grid-template-columns:1fr auto 1fr; align-items:center; gap:var(--s-4); }
   .brand { display:flex; align-items:center; gap:var(--s-3); min-width:0; }
   .brand .word { font-size:var(--t-5); white-space:nowrap; }
@@ -24,29 +39,36 @@
   .bug .plate:last-child { border-radius:0 var(--r-panel) var(--r-panel) 0; }
   .bug .team { font-size:var(--t-5); letter-spacing:.08em; }
   .bug .score { font-size:var(--t-7); min-width:1ch; text-align:center; color:#fff; }
+  /* a score that changes pops once (renderHeader: kit pulse on data-pop) */
   .bug .score[data-pop] { animation:pop var(--d-slow) var(--ease-in); }
   @keyframes pop { 30% { transform:skewX(12deg) scale(1.5); color:var(--c-volt); } }
   .bug .mid { flex-direction:column; justify-content:center; gap:0; min-width:10rem; background:#050d16; }
   .bug .clock { font-size:var(--t-6); }
   .bug .phase { display:flex; align-items:center; gap:var(--s-1); font-size:var(--t-2); font-weight:700; color:var(--c-ink-2); white-space:nowrap; }
+  /* the phase line under the clock: a blinking red dot while play is live; its colour by level */
   .bug .phase[data-live]::before { content:""; width:.5em; height:.5em; border-radius:50%; background:var(--c-stop); animation:blink 1.2s infinite; }
   .bug .phase[data-level="bad"] { color:var(--c-red-soft); } .bug .phase[data-level="warn"] { color:var(--c-volt); }
   .hr { justify-self:end; display:flex; align-items:center; gap:var(--s-4); }
   .rec { display:flex; align-items:center; gap:var(--s-2); font-weight:700; color:var(--c-red-soft); }
   .bigstop { padding:var(--s-4) var(--s-5); font-size:var(--t-5); }
 
+  /* centre: the pitch takes the width the 17.5rem game column leaves; min-height:0 lets the row shrink to fit */
   main { display:grid; grid-template-columns:minmax(0, 1fr) 17.5rem; gap:var(--s-3); min-height:0; }
   .pitch { position:relative; min-height:0; border-radius:var(--r-panel); overflow:hidden; }
+  /* the canvas fills the panel (pitch.js sizes its buffer from the CSS size). Banners, the centre overlay and the
+   * ticker lie over it and take no clicks, so a Pick colour click reaches the canvas; only Hide (.final .x) takes one. */
   .pitch > canvas { position:absolute; inset:0; width:100%; height:100%; display:block; }
   .banners { position:absolute; top:var(--s-3); left:50%; transform:translateX(-50%); display:flex; flex-direction:column; align-items:center;
     gap:var(--s-2); z-index:var(--z-banner); pointer-events:none; width:max-content; max-width:92%; }
   .pitch .ticker { position:absolute; left:var(--s-3); bottom:var(--s-3); z-index:var(--z-hud); max-width:60%; }
   .center { position:absolute; inset:0; display:grid; place-items:center; z-index:var(--z-hud); pointer-events:none; text-align:center; }
+  /* data-low: the overlay sits near the bottom edge, off the middle of the field */
   .center[data-low] { align-items:end; padding-bottom:8%; }
   .center .title { font-size:var(--t-7); padding:.1em .5em 0; }
   .center .sub { display:inline-block; margin-top:var(--s-3); padding:var(--s-2) var(--s-4); border-radius:var(--r-panel); background:var(--c-glass);
     font-size:var(--t-3); font-weight:600; color:var(--c-ink-2); }
   .center .sub b { color:var(--c-ink); } .center .sub b[data-level="ok"] { color:var(--c-ok); }
+  /* the countdown number, the GOAL slam, the final-score card */
   .center .count { font-size:calc(var(--t-8) * 1.6); text-shadow:0 .05em .3em #000a; animation:tick 1s ease-out both; }
   @keyframes tick { from { transform:scale(1.35); opacity:.2; } 25% { transform:none; opacity:1; } }
   .goal { font-size:calc(var(--t-8) * 1.6); color:#fff; padding:.08em .4em 0; animation:slam .7s var(--ease-in) both; }
@@ -79,10 +101,12 @@
   .gbtn b { font:700 var(--t-5)/1 var(--f-display); letter-spacing:.06em; padding-top:.12em; display:flex; align-items:center; gap:var(--s-2); width:100%; }
   .gbtn b em { margin-left:auto; font:700 var(--t-1)/1 var(--f-text); font-style:normal; letter-spacing:.02em; padding:.3em .5em; border-radius:var(--r-key); background:rgb(0 0 0 / .35); }
   .gbtn b em[data-level="ok"] { color:var(--c-ok); } .gbtn b em[data-level="bad"] { color:#fff; background:var(--c-stop); }
+  /* the state line: two lines at most (clamped) */
   .gbtn small { font-size:var(--t-1); font-weight:600; color:var(--c-ink-2); line-height:1.25; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
   .gbtn[data-tone="go"] { background:var(--c-ok); color:#04140b; box-shadow:none; } .gbtn[data-tone="go"] small { color:#0b3a20; }
   .gbtn[data-tone="hold"] { background:var(--c-volt); color:var(--c-bg); box-shadow:none; } .gbtn[data-tone="hold"] small { color:#4a3a00; }
   .gbtn[data-tone="stop"] { color:var(--c-red-soft); box-shadow:inset 0 0 0 1px var(--c-red-deep); background:transparent; }
+  /* a disabled game button still takes the click: gbtn() answers it with the reason in a toast */
   .gbtn[aria-disabled="true"] { opacity:.42; cursor:default; transform:none; }
   .gbtn[aria-disabled="true"] small { color:var(--c-ink-2); }
   .opt { flex:none; display:grid; gap:var(--s-1); padding:var(--s-1) 0 0; }
@@ -95,13 +119,17 @@
   .stepper .v { flex:1; text-align:center; font:700 var(--t-5)/1 var(--f-display); padding-top:.12em; }
   .ctrl .setup { display:flex; gap:var(--s-2); }
   .ctrl .setup .btn { flex:1; }
+  /* the two small buttons beside the source: Switch to Sim / Live, Test bench */
   .brand .mini { padding:var(--s-1) var(--s-2); font-size:var(--t-1); color:var(--c-ink-2); }
 
   /* robot strip: a card per robot + the Camera card, side by side */
+  /* --n: the number of robot cards (renderStrip sets it); the Camera card is 1.7 cards wide */
   .strip { display:grid; grid-template-columns:repeat(var(--n, 2), minmax(0, 1fr)) minmax(0, 1.7fr); gap:var(--s-3); align-items:stretch; }
+  /* full-screen STARTING SIMULATION / LIVE while the app restarts (switchSource); the stop pair stays above it */
   .switching { position:fixed; inset:0; z-index:var(--z-dialog); display:none; place-items:center; background:rgb(5 9 14 / .9); }
   .switching[data-on] { display:grid; }
   .switching .plate { font-size:var(--t-7); padding:.15em .6em 0; }
+  /* the toast clears the strip: --strip-h is the strip's height, kept by the ResizeObserver at the end of the module */
   .toast { bottom:calc(var(--strip-h, 14rem) + var(--s-6)); font-size:var(--t-3); }
 </style>
 </head>
@@ -112,6 +140,7 @@
 // = all); kit.js bindKeys only adds the feedback toast (FC_SAFETY_KEYS.done).
 "use strict";
 (function () {
+  // the mark kit.js bindKeys looks for: it then leaves Space / Esc to this block and only hooks done(key, reply)
   const keys = (window.FC_SAFETY_KEYS = { done: null });
   // the big button says SENDING the moment it (or its key) is pressed, then SENT / NOT SENT from the app's reply; the
   // robot card and banner then show the robot's own confirmation (STOPPED) when its ack arrives
@@ -125,6 +154,8 @@
         if (keys.done) keys.done(k, r);
       });
   };
+  // Capture phase and stopPropagation: the two keys act before any focused control or open question sees them, and
+  // nothing else handles them. No check for a typing field: Space in a number field stops too.
   document.addEventListener("keydown", (e) => {
     if (e.code === "Space") {
       e.preventDefault(); e.stopPropagation();
@@ -135,7 +166,10 @@
       for (const d of document.querySelectorAll("dialog[open]")) d.close("no");   // Esc also cancels a question
     }
   }, true);
+  // a browser clicks the focused button when Space is released: never here
   document.addEventListener("keyup", (e) => { if (e.code === "Space") e.preventDefault(); }, true);
+  // The two buttons, by delegation on document: they work wherever the pair sits (kit ask moves it into an open
+  // question) and need no handler of their own.
   document.addEventListener("click", (e) => {
     const b = e.target.closest && e.target.closest("[data-safety]");
     if (!b) return;
@@ -146,6 +180,7 @@
   }, true);
 })();
 </script>
+<!-- The static shell. The module script fills the empty elements by id (kit patch); the stop pair is plain HTML. -->
 <div id="app">
   <header>
     <div class="brand"><span class="word display">PUPPER FC</span><span class="src" id="src"></span></div>
@@ -165,6 +200,7 @@
   </main>
   <section class="strip" id="strip" aria-label="Robots"></section>
 </div>
+<!-- Full-screen overlays: the app is restarting (switchSource), and no answer from the app (the store subscriber). -->
 <div class="switching" id="switching"><div class="plate display"><span id="switchingT"></span></div></div>
 <div class="offline" id="offline"><b>App not reachable</b><span>No answer from the app. If it quit, the robots zero their speed within 0.25 s (legs stay on).</span><span>If they still move: STOP ALL / E-STOP ALL, top right. If the app quit: start fc/run.sh again.</span></div>
 <script type="module">
@@ -172,14 +208,18 @@ import { h, patch, pulse, keyOf, NAME, cap, clock, createStore, createOps, creat
 import { createPitch, fieldKeys, fieldUi, FIELD_SHIFT } from "/kit/pitch.js";
 import { robotCard, cameraCard, setupAllBar, goalsRow, downNext } from "/kit/robots.js";
 const $ = (id) => document.getElementById(id);
+// The poller starts here. createOps needs /api/ops: if that does not answer, the module stops at the await and nothing
+// below renders (the inline stops above still work).
 const store = createStore(), toast = createToast();
 const ops = await createOps(store, toast);
 const teamOf = (s, rid) => (s.robots.find((r) => r.id === rid) || {}).team;
+// RESULT: last_match.result in words. PHASE: flow.phase in words. Both for the line under the clock.
 const RESULT = { full_time: "full time", ended: "ended", stopped: "stopped", estop: "e-stopped", estopped: "e-stopped" };
 const PHASE = { kickoff: "kickoff", countdown: "get ready", play: "LIVE", goal: "GOAL", celebrate: "GOAL!", restart: "place the ball", paused: "PAUSED", full_time: "full time", free_kick: "free kick" };
 
 // ---- view state (this screen only) ----
 let hideCard = false, lastGoal = 0, switching = null;
+// view "camera": the camera picture when the source is the camera and frames arrive, else the drawn pitch (sim)
 const pitch = createPitch($("cv"), { state: store.get, view: () => "camera" });
 ops.local({ name: "card.hide", label: "Hide", run: () => { hideCard = true; render(); } });
 fieldKeys(ops);   // the field lines and Edit goals (their buttons: Camera card; while editing, on the picture)
@@ -187,7 +227,10 @@ fieldKeys(ops);   // the field lines and Edit goals (their buttons: Camera card;
 ops.bindKeys({ shift: FIELD_SHIFT, skipGroups: ["match"], opts: { stop: { done: "Stopped" }, estop: { done: "E-stop sent", level: "bad" } } });
 
 // ---- top bar: score, clock, the phase in words ----
+// seconds until a paused match ends by itself: counted down here between polls from the time the poll arrived
+// (store.at()); as sent while a Get up holds the countdown (pause_held)
 const pauseLeft = (f) => f.pause_held ? f.pause_end_left : f.pause_end_left - (performance.now() - store.at()) / 1000;
+// the line under the clock, {text, live, level}: the match phase, else a running test, else FINAL, else ready to start
 function phaseWords(s) {
   const f = s.play.flow, lm = !f ? s.play.last_match : null;
   if (f) {
@@ -198,6 +241,9 @@ function phaseWords(s) {
   if (lm && !hideCard) return { text: `FINAL · ${RESULT[lm.result] || lm.result.replace("_", " ")}` };
   return { text: "ready to start" };
 }
+// Scoreboard, source line and REC. m: the match whose score and clock show: the running one, else the last one until
+// its card is hidden. The scoreboard nodes are built once (a constant patch key) and their texts set in place, so a
+// changed score can pop. A team's plate is dimmed when none of its robots plays.
 function renderHeader(s) {
   const f = s.play.flow, lm = !f ? s.play.last_match : null, m = f || (!hideCard && lm), sc = m ? m.score : { blue: 0, red: 0 };
   patch($("bug"), "bug", () => [
@@ -220,6 +266,7 @@ function tickClock() {   // every frame, so the clock and the phase run smoothly
   requestAnimationFrame(tickClock);
   paintClock();
 }
+// clock_left is as of the poll: while play runs, the time since the poll is taken off. No match: the match length.
 function paintClock() {
   const s = store.get(), c = $("clock"), ph = $("phase"); if (!s || !c) return;
   const f = s.play.flow, m = f || (!hideCard && s.play.last_match);
@@ -234,6 +281,11 @@ function paintClock() {
 requestAnimationFrame(tickClock);
 
 // ---- centre: one overlay for the match moment ----
+// What shows, by /state play.flow.phase: goal / celebrate GOAL in the scorer's colours; countdown the number; kickoff
+// who is waited for (and, before the first one, the free kick's result); free_kick its stage (fkCenter); play the
+// first-ball note; restart PLACE THE BALL; paused the pause panel. No match: a running test, else the last match's
+// final card until Hide. low: near the bottom edge, so the middle of the field stays visible. Then the banners (the
+// app's, plus camera not calibrated) and the ticker's newest three lines.
 function renderCenter(s) {
   const f = s.play.flow, c = $("center"); let node = null, low = false;
   // the goal ripple: once per goal; a new match starts the count again (its first goal is n 1 again)
@@ -280,6 +332,9 @@ function fkResult(s, fk) {   // {title, rest, line, team} for the result, or nul
   if (fk.result === "saved") return { title: "SAVED!", rest, line: `Free kick: SAVED! ${rest}`, team };
   return { title: "NO GOAL", rest, line: `Free kick: NO GOAL. ${rest}`, team };
 }
+// Stages (flow.free_kick.stage): walk = who shoots, who is in goal, who is waited for; place = how far the ball is
+// from the paw target (green within free_kick_place_tol_m), whether the kicker is armed, and why not; kick = KICK!;
+// after that "Judging the kick" until a result is in, then the result and how to go on.
 function fkCenter(s, f) {
   const fk = f.free_kick, K = TEAM(s, fk.kicker), G = TEAM(s, fk.goalie), paw = `at ${K}'s ${fk.foot || "right"} paw`;
   const title = (t, team) => h("div", { class: "plate title display", "data-team": team || null, "data-fill": team ? "team" : null }, h("span", null, t));
@@ -322,6 +377,8 @@ const avail = (name) => ops.get(name) ? ops.avail(name) : { enabled: false, reas
 // the next action and undid the first), and a click within 0.5 s of the button changing by itself (a fall paused the
 // match, the countdown began). A stable button is never delayed. The stops and the robot cards are not held back.
 const slots = createSlots();
+// k: the action's data-k. line: the state line, also the toast of a disabled press. slot: the place it shares
+// (default: its own).
 function gbtn(k, title, line, { tone, enabled, run, slot = k }) {
   slots.show(slot, k);
   const p = pressOf(slot);
@@ -333,6 +390,9 @@ function gbtn(k, title, line, { tone, enabled, run, slot = k }) {
     h("b", null, title, p ? h("em", { "data-level": p.level }, p.text) : null), h("small", null, line));
 }
 const opRun = (name, args = {}, opts = {}) => () => ops.run(name, args, opts);
+// The game column, top to bottom, as a list of nodes: START, the toggle slot (RESUME | KICK | GO NOW | PAUSE by phase),
+// END FREE KICK (free kick only), RESTART, END, then the between-match settings (who plays, free kick, kicking paw,
+// match length) and Home all / Ready all. Enabled states and reasons come from /state avail (ops.py).
 function controls(s) {
   const f = s.play.flow, ph = f && f.phase, out = [], fkStage = ph === "free_kick" && f.free_kick ? f.free_kick.stage : null;
   // Start: a new match from where everything is (the operator places the ball; no kickoff walk): countdown, play
@@ -397,6 +457,8 @@ function controls(s) {
   if (bar && [...bar.childNodes].some((b) => b.getAttribute("aria-disabled") === "false")) out.push(h("div", { class: "opt" }, h("span", null, "All robots"), h("div", { class: "setup" }, [...bar.childNodes])));
   return out;
 }
+// Switch to Sim / Live: op app.source with a question built here (what the restart loses). On ok the STARTING overlay
+// shows, and the subscriber at the end reloads the page once /state reports the new source.
 async function switchSource(source) {
   const s = store.get(); if (!s) return;
   const p = s.preset || {}, lost = (p.modified || []).length, name = source === "sim" ? "SIMULATION" : "LIVE";
@@ -422,6 +484,7 @@ function renderGoalEdit(s) {
 // the toast sits above the strip, whatever its height
 new ResizeObserver(([e]) => document.documentElement.style.setProperty("--strip-h", `${e.target.offsetHeight}px`)).observe($("strip"));
 
+// Everything from the last /state. Also kit.press's repaint (setRepaint): Sending / Sent shows without waiting a poll.
 function render() {
   const s = store.get(); if (!s) return;
   renderHeader(s); renderCenter(s);
@@ -429,6 +492,8 @@ function render() {
   renderStrip(s); renderGoalEdit(s);
 }
 setRepaint(render);
+// After every poll, answered or not. Offline: the overlay goes on and the page behind keeps the last state. Anything
+// running (mode not idle) brings the final card back for the next match's end.
 store.subscribe((s, online) => {
   if (switching) {                                   // restarting: wait for the other source, then reload
     if (online && s && s.source === switching) location.reload();

@@ -2,6 +2,10 @@
 
 Writes go through a queue to one writer thread, so the control loop never waits on disk.
 Stdlib only.
+
+Entry points (all used by app.py): RunLog (one per test / match run, made when the run starts), Metrics (ticked from
+the control loop, summarised into summary.json's "metrics") and list_runs (GET /runs, read by `fc.ctl last`).
+Run folders live in fc/runs/ (gitignored). Times are time.monotonic() seconds; poses are field frame, SI units.
 """
 from __future__ import annotations
 
@@ -28,7 +32,16 @@ def _r(v, nd=3):
 
 
 class RunLog:
+    """One run folder `<root>/<UTC stamp>-<test>` and its writer thread.
+
+    Threads: event() (the control loop every tick, plus the app's event messages) only puts on a bounded queue; a
+    full queue drops the record and counts it in `dropped`. The daemon thread `runlog-<test>` is the only one that
+    touches events.jsonl. The file is block-buffered (64 KiB), so the newest records are on disk only after finish().
+    The app calls finish() from a side thread when the run ends; it stops the writer and writes summary.json."""
+
     def __init__(self, test: str, params: dict, meta: dict | None = None, root: Path = RUNS):
+        """Create the folder (a second run in the same second gets `-2`, `-3`, ...), write params.json =
+        {"params": params, **meta} and start the writer thread."""
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         self.dir = root / f"{stamp}-{test}"
         n = 1
@@ -38,7 +51,7 @@ class RunLog:
         self.dir.mkdir(parents=True)
         self.test, self.t0 = test, time.monotonic()
         self.n_events = 0
-        self._q: queue.Queue = queue.Queue(maxsize=20000)
+        self._q: queue.Queue = queue.Queue(maxsize=20000)   # ~11 min of 30 Hz records if the disk stalls
         self.dropped = 0
         (self.dir / "params.json").write_text(json.dumps({"params": params, **(meta or {})}, indent=1))
         self._f = open(self.dir / "events.jsonl", "a", buffering=1 << 16)
@@ -58,6 +71,8 @@ class RunLog:
             self.dropped += 1
 
     def _writer(self) -> None:
+        """Writer thread body: one compact JSON line per queued record until the None that finish() queues, then
+        flush and close. A record json cannot encode becomes a {"log_error": ...} line; the thread keeps going."""
         while True:
             rec = self._q.get()
             if rec is None:
@@ -73,16 +88,18 @@ class RunLog:
         """Flush events and write summary.json. Called off the control loop."""
         if self.closed:
             return summary
-        self.closed = True
+        self.closed = True   # event() ignores everything from here on
         summary = {"test": self.test, "duration_s": round(time.monotonic() - self.t0, 2),
                    "events": self.n_events, "dropped": self.dropped, **summary}
-        self._q.put(None)
-        self._thread.join(timeout=5)
+        self._q.put(None)               # after every record already queued: the writer drains them first
+        self._thread.join(timeout=5)    # a stuck disk does not hold summary.json back for more than 5 s
         (self.dir / "summary.json").write_text(json.dumps(_r(summary), indent=1))
         return summary
 
 
 def list_runs(root: Path = RUNS, limit: int = 30) -> list[dict]:
+    """The newest `limit` run folders, newest first (names start with the UTC stamp, so name order is time order):
+    [{"name", "summary"}], summary None while the run has no summary.json yet or it does not parse."""
     if not root.exists():
         return []
     out = []
@@ -109,6 +126,7 @@ TILT_DEG, TILT_ACK_AGE_S = 20.0, 0.5   # tilt from the bridge ack (imu.tilt_deg)
 
 
 def _num(v) -> bool:
+    """A finite real number (bool excluded): ack fields can be missing, null or NaN."""
     return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
 
 
@@ -122,6 +140,9 @@ class Metrics:
     and the share the robot never followed (see VX_MIN); share of it with ack tilt > TILT_DEG; max tilt."""
 
     def __init__(self, robots: list[str], t0: float, overruns0: int = 0, link0: dict | None = None):
+        """`t0` = run start (time.monotonic()). `overruns0` and `link0` (link.status() at the start) are baselines:
+        the loop-overrun and per-robot sent / acks counters keep counting across runs, summary() reports the
+        difference."""
         self.t0, self.overruns0 = t0, overruns0
         link0 = link0 or {}
         self.r = {rid: {"ticks": 0, "seen": 0, "path": 0.0, "last": None, "stale": 0, "was_stale": False,
@@ -133,6 +154,9 @@ class Metrics:
         self.t_prev = None
 
     def tick(self, now: float, world, cmds: dict, stale_s: float, link: dict | None = None, acks=None) -> None:
+        """One control-loop tick (called by the app's loop, under its lock). `world`: core.World or None; `cmds`:
+        this tick's {robot: (vx, vy, wz, tag)}, body frame; `stale_s`: observation age that still counts as seen
+        (param stale_stop_s); `link`: link.status(); `acks`: acks drained this tick ({"r": robot, "rtt": ms})."""
         dt = 0.0 if self.t_prev is None else min(max(now - self.t_prev, 0.0), 0.2)   # a stalled loop is not motion
         self.t_prev = now
         for rid, m in self.r.items():
@@ -144,7 +168,7 @@ class Metrics:
             if obs is not None:
                 p = (obs.t, obs.pose.x, obs.pose.y, obs.pose.yaw)
                 last = m["last"]
-                if last is None or p[0] > last[0]:
+                if last is None or p[0] > last[0]:   # a new camera observation (the same one repeats between frames)
                     if last is not None:
                         d = ((p[1] - last[1]) ** 2 + (p[2] - last[2]) ** 2) ** 0.5
                         if d < 0.5:   # bigger jumps are tag swaps / sim resets, not travel
@@ -199,6 +223,10 @@ class Metrics:
 
     @staticmethod
     def _vx_reversal(m: dict, now: float, vx: float, fwd: float | None) -> None:
+        """Count vx sign flips (see VX_MIN above) for one robot and score the previous one. m["pend"] is the last
+        counted reversal: [new sign, a camera sample came since, forward speed reached FWD_MIN the new way]. It is
+        scored only when the next reversal arrives, so the last reversal of a run is never judged.
+        `fwd`: camera forward speed this tick (m/s), None without a new sample."""
         pend = m["pend"]
         if pend is not None and fwd is not None:   # a camera sample since the last reversal: it can be judged
             pend[1] = True
@@ -217,6 +245,9 @@ class Metrics:
         m["vsign"], m["vt"] = s, now
 
     def summary(self, now: float, overruns: int = 0, link: dict | None = None) -> dict:
+        """The "metrics" block of summary.json. `overruns` and `link` are the same counters as in __init__, read now.
+        Without a link (sim) sent / acked / loss are None. fast_rev_per_min is per minute of run time,
+        vx_rev_per_min per minute of moving time. final = last pose seen [x, y, yaw]."""
         el = max(now - self.t0, 1e-6)
         out = {"time_s": round(el, 2), "loop_overruns": overruns - self.overruns0, "robots": {}}
         for rid, m in self.r.items():

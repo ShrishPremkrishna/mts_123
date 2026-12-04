@@ -4,8 +4,14 @@
 // A robot with no camera gets no feed (nothing to show, nothing drawn).
 //   const f = createRobotFeed(robot, { key: "1", onclick });  f.el;  f.update(state, { field: canvasOrNull })
 // With `field` set the feed shows that canvas instead (the field moved here while this robot's camera is big).
+// No page imports this module now (the operator screen shows no robot camera); the app still serves it under /kit/.
+// Needs kit.js (h) and the .feedbox / .chips / .chip styles in ui.css. Talks to the app: GET /cam/<id>.jpg, one
+// request at a time, at most every 120 ms, only while /state play.robots[id].cam.ok. A failed frame request leaves
+// the last frame up; NO SIGNAL comes from the state (cam.ok false), so with the app unreachable the last frame stays.
+// Exports: hasFeed(state, robot), createRobotFeed(robot, opt).
 import { h } from "/kit/kit.js";
 
+// something to show? Every robot in sim (the rendered view); on the camera source only one with a cam_url.
 export const hasFeed = (s, r) => s.source === "sim" || !!r.cam_url;
 
 export function createRobotFeed(r, opt = {}) {
@@ -13,6 +19,8 @@ export function createRobotFeed(r, opt = {}) {
   const el = h("div", { class: "feedbox", "data-team": r.team, "data-click": opt.onclick ? true : null, onclick: opt.onclick }, cv, img, chips);
   let busy = false, last = 0, chipKey = "";
   const setChips = (items) => { const k = items.map((i) => i.outerHTML).join(""); if (k !== chipKey) { chipKey = k; chips.replaceChildren(...items); } };
+  // update(state, view). view.field: a canvas to show instead, scaled to cover the box; view.big: adds the "<ID> CAM"
+  // name plate. The chips are replaced only when their HTML changes (setChips).
   function update(s, view = {}) {
     const key = opt.key ? h("span", { class: "key" }, opt.key) : null;
     const name = view.big ? h("span", { class: "plate", "data-team": r.team, "data-fill": "team" }, h("span", { class: "display", style: { padding: ".15em .4em 0" } }, `${r.id.toUpperCase()} CAM`)) : null;
@@ -39,6 +47,7 @@ export function createRobotFeed(r, opt = {}) {
   return { el, update };
 }
 
+// match the canvas buffer to its CSS size in device pixels; falsy while it has no size
 function fit(cv) {
   const W = Math.round(cv.clientWidth * devicePixelRatio), H = Math.round(cv.clientHeight * devicePixelRatio);
   if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; }
@@ -47,6 +56,9 @@ function fit(cv) {
 
 // ---- sim robot's-eye view: pinhole camera at the robot's pose (height CAM_H, pitched down) over the world model ----
 const CAM_H = 0.12, PITCH = 14 * Math.PI / 180, HFOV = 62 * Math.PI / 180, NEAR = 0.04;
+// Painted back to front from robot rid's pose in /state world (what the brain sees, not the sim's truth): sky and
+// floor, apron, field, lines, fence (far side first), goals, then the ball and the other robots far to near, a
+// vignette. Returns false (NO SIGNAL) when the robot is not in the world or the canvas has no size.
 function drawPOV(cv, rid, S) {
   const w = S.world || { robots: {} }, me = w.robots[rid];
   if (!fit(cv) || !me) return false;

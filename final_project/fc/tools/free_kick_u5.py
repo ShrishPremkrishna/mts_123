@@ -27,6 +27,11 @@ import time
 import urllib.error
 import urllib.request
 
+# Layout (the module docstring above is the --help text, so the map is here): http() is the one JSON-over-HTTP
+# helper; Kicker talks to the u5 tool server through the ssh tunnel; Field only reads the FC app's /state (this
+# script sends the app and the goalie nothing); one_kick is one countdown / kick / judge cycle; main repeats it per
+# Enter. Child processes: `ssh -N -L` (the tunnel, terminated on exit) and macOS `say`. Each Enter starts robot
+# motion (kick_in_place on the kicker). Times in seconds.
 TOOL_PORT = 18090        # the u5 tool server on the Pi (localhost only there)
 JUDGE_S = 10.0           # after the kick request: no shot record by then = no shot on target
 SETTLE_S = 1.6           # after a shot record: a "saved" can still turn into "conceded" (ShotCounter GRACE_S 1.5)
@@ -35,10 +40,13 @@ PAW = {"right": "4.6 cm right of the midline", "left": "4.0 cm left of the midli
 
 
 class Abort(Exception):
+    """A reason to end the session: main prints it, sends stop to the kicker and exits 1."""
     pass
 
 
 def http(method: str, url: str, body: dict | None = None, headers: dict | None = None, timeout: float = 5.0) -> dict:
+    """One JSON request; the reply as a dict. An HTTP error status gives the error body's JSON, or {"success": False,
+    "message": "HTTP <code>"} when that is not JSON. No connection / timeout: raises (an OSError)."""
     data = None if body is None else json.dumps(body).encode()
     req = urllib.request.Request(url, data=data, method=method,
                                  headers={"Content-Type": "application/json", **(headers or {})})
@@ -59,12 +67,16 @@ class Kicker:
         self.url = url.rstrip("/")
 
     def health(self) -> dict:
+        """GET /health (the reply carries command_epoch, which start() sends back)."""
         return http("GET", self.url + "/health")
 
     def status(self) -> dict:
+        """robot_status's details ({} if none): current_action, queued, last_outcome."""
         return (http("POST", self.url + "/tools/robot_status", {}) or {}).get("details") or {}
 
     def start(self, tool: str, args: dict) -> str | None:
+        """Submit a tool call with the server's current command epoch in the X-Pupper-Command-Epoch header. Returns
+        the job id (None if the reply names none); raises Abort when the server refuses."""
         epoch = self.health().get("command_epoch") or ""
         res = http("POST", self.url + "/tools/" + tool, args, {"X-Pupper-Command-Epoch": epoch}, timeout=30.0)
         if not res.get("success"):
@@ -80,6 +92,7 @@ class Kicker:
         return last if (not job or last.get("job_id") == job) else None
 
     def stop(self) -> None:
+        """POST /tools/stop to the kicker; every error is swallowed (it runs on the way out)."""
         try:
             http("POST", self.url + "/tools/stop", {}, timeout=3.0)
         except Exception:  # noqa: BLE001 - stop must not raise
@@ -93,10 +106,12 @@ class Field:
         self.url = url.rstrip("/")
 
     def state(self) -> dict:
+        """GET /state of the FC app."""
         return http("GET", self.url + "/state")
 
     @staticmethod
     def counts(st: dict) -> dict:
+        """The running test's shot counters from a /state reply (a missing one counts as 0)."""
         t = st.get("test") or {}
         return {k: int(t.get(k) or 0) for k in ("conceded", "saved", "missed", "unclear", "shots")}
 
@@ -111,6 +126,7 @@ def verdict(c0: dict, c1: dict) -> str | None:
 
 
 def result_line(word: str | None, kicker: str, goalie: str) -> str:
+    """The announced result for a verdict() word; anything but a goal gives the goalie the first ball."""
     K, G = kicker.upper(), goalie.upper()
     return {"goal": f"GOAL! {K} gets the first ball",
             "saved": f"SAVED by {G}! {G} gets the first ball",
@@ -120,6 +136,7 @@ def result_line(word: str | None, kicker: str, goalie: str) -> str:
 
 
 def say(text: str, quiet: bool) -> None:
+    """Speak text with the `say` command without waiting for it; nothing when quiet or where `say` is missing."""
     if not quiet and shutil.which("say"):
         subprocess.Popen(["say", text], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
@@ -148,6 +165,8 @@ def open_tunnel(host: str, port: int) -> subprocess.Popen | None:
 
 
 def preflight(kicker: Kicker, field: Field, goalie: str) -> None:
+    """Abort when the kicker is busy or no FC app answers; otherwise wait, re-checking on each Enter, until the app
+    is running the goalie test for `goalie`."""
     st = kicker.status()
     if st.get("current_action") is not None or st.get("queued"):
         raise Abort(f"the kicker is busy: {st.get('current_action')}")
@@ -167,6 +186,10 @@ def preflight(kicker: Kicker, field: Field, goalie: str) -> None:
 
 
 def one_kick(kicker: Kicker, field: Field, side: str, names: tuple[str, str], quiet: bool) -> str | None:
+    """Count down, start kick_in_place, then watch both sides. Returns goal / saved / missed / unclear, None (no new
+    shot record within JUDGE_S of the request) or "failed" (the kick job ended unsuccessfully before any shot
+    record). The verdict is read SETTLE_S after the first new shot record; the loop also waits for the job's outcome,
+    at most JOB_S."""
     kname, gname = names
     c0 = Field.counts(field.state())
     for n in ("3", "2", "1"):
@@ -199,6 +222,8 @@ def one_kick(kicker: Kicker, field: Field, side: str, names: tuple[str, str], qu
 
 
 def main() -> int:
+    """Tunnel, preflight, then one kick per Enter until q. Returns 0 (q), 1 (Abort) or 130 (Ctrl-C); the last two
+    send stop to the kicker first. A tunnel this run opened is closed on the way out."""
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--side", choices=("right", "left"), default="right", help="kicking paw (default right)")
     ap.add_argument("--host", default="mts", help="kicker ssh host (default mts = blue)")

@@ -6,7 +6,8 @@
     fc/run.sh net add eduroam --eap SUNETID@stanford.edu --domain stanford.edu [--ca-cert FILE] [--anon ID]
                                           WPA-Enterprise (802.1X); --domain makes the robot check the server's
                                           certificate (a fake hotspot cannot collect the login); FILE = CA PEM here
-    fc/run.sh net prefer VENUE            autoconnect order from config/venues.json (coda: TP-Link_03CC > its 5 GHz name > Visitor)
+    fc/run.sh net prefer VENUE            autoconnect order from config/venues.json
+                                          (coda: TP-Link_03CC_5G > Stanford Visitor > TP-Link_03CC)
     fc/run.sh net up VENUE                prefer + switch now to the first venue network in range, then report
     fc/run.sh net join "SSID"             switch now (Stanford Visitor: presses the sign-in ACCEPT)
     fc/run.sh net forget "SSID"           delete the profile net add saved (a personal eduroam login after use)
@@ -19,6 +20,14 @@ address is the robot's Wi-Fi address when the laptop is on the same subnet (venu
 Tailscale address; a robot ssh cannot reach gets none (the app's link then tries robots.json udp_host, mDNS, the ssh
 host and Tailscale, in that order, and keeps the one that answers). join/up run detached on the Pi (changing networks
 drops ssh for a few seconds) and are polled.
+
+Where it sits: a laptop-side command line tool. fc/run.sh runs it as `python -m fc.tools.fcnet` for `net ...`, and
+calls `resolve` before starting the app with --venue (stdout: the --udp-host arguments one per line; notes go to
+stderr). Entry points: main() and, for the tests, resolve / control_addr / net / detached.
+Reads config/robots.json and config/venues.json. Child processes: one ssh per robot and attempt, the robots in
+parallel (one thread each, see each()); the robot side is robot/net.sh, which answers with one JSON line.
+The Wi-Fi password is read with getpass, sent on ssh's stdin only (never in a command line or a log), and is not
+stored on the laptop. Only the first paragraph of this docstring is printed as --help.
 """
 from __future__ import annotations
 
@@ -36,17 +45,24 @@ import time
 from pathlib import Path
 
 CONFIG = Path(__file__).resolve().parents[1] / "config"
+# on the Pi: the staged robot folder, and the file a detached net.sh writes its result to
 REMOTE = "~/fc-v1/robot"
 RESULT = "~/fc-v1/net-last.json"
 # accept-new: a robot seen at a new address (a venue router) is trusted on first contact, a changed key still fails;
 # without it every new address needed a hand `ssh pi@<addr> true` first (BatchMode refuses the prompt).
 SSH_OPTS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=6", "-o", "ControlPath=none",
             "-o", "StrictHostKeyChecking=accept-new"]
+# characters refused in an SSID (it is put into a shell command on the robot): backslash, double quote, backtick, $,
+# control characters
 SSID_BAD = re.compile(r'[\\"`$\x00-\x1f\x7f]')
+# the bridge's command port; used only to ask the OS for a route (local_source), nothing is sent from here
 UDP_PORT = 9870
 
 
 def ssh_run(host: str, remote: str, stdin: str | None = None, timeout: float = 25) -> tuple[int, str, str]:
+    """(exit code, stdout, stderr) of the shell command `remote` run on host over ssh; `stdin` text is fed to it.
+    No password prompt (BatchMode) and no shared connection (ControlPath=none). A timeout comes back as exit 255.
+    The tests pass their own `run` with this signature instead."""
     try:
         p = subprocess.run(["ssh", *SSH_OPTS, "--", host, remote], input=stdin, capture_output=True, text=True,
                            timeout=timeout)
@@ -64,17 +80,20 @@ def drop_master(host: str) -> None:
 
 
 def valid_ssid(s: str) -> str:
+    """s when it is a usable SSID (1-32 bytes, no edge spaces, none of SSID_BAD); otherwise exit with the reason."""
     if not s or s != s.strip() or SSID_BAD.search(s) or len(s.encode()) > 32:
         raise SystemExit(f"bad SSID {s!r}: 1-32 bytes, no quotes, backslash, backtick, $ or edge spaces")
     return s
 
 
 def load(config: Path = CONFIG) -> tuple[list[dict], dict]:
+    """(the robots.json entries that have an ssh host, the whole venues.json)."""
     robots = [r for r in json.loads((config / "robots.json").read_text()) if r.get("host")]
     return robots, json.loads((config / "venues.json").read_text())
 
 
 def venue_of(venues: dict, name: str) -> dict:
+    """The venue's entry ({"ssids": [...], "control": "lan" | "tailscale"}); exit listing the known names if none."""
     v = venues["venues"].get(name)
     if v is None:
         raise SystemExit(f"unknown venue {name!r}; config/venues.json has {sorted(venues['venues'])}")
@@ -82,11 +101,13 @@ def venue_of(venues: dict, name: str) -> dict:
 
 
 def hosts_for(robot: dict, venues: dict) -> list[str]:
+    """ssh targets to try for a robot, in order: its robots.json host, then pi@<mDNS name> from venues.json."""
     mdns = venues.get("robots", {}).get(robot["id"], {}).get("mdns")
     return [robot["host"]] + ([f"pi@{mdns}"] if mdns else [])
 
 
 def last_json(out: str) -> dict | None:
+    """The last line of `out` that parses as a JSON object (net.sh's result line), or None."""
     for line in reversed(out.strip().splitlines()):
         try:
             j = json.loads(line)
@@ -126,6 +147,7 @@ def detached(robot: dict, venues: dict, args: str, run=ssh_run, wait: float = 90
         errs.append(f"{h}: {(err.strip().splitlines() or [f'exit {rc}'])[-1]}")
     else:
         return {"ok": False, "via": None, "msg": "; ".join(errs)}
+    # the robot may come back on a different address: ask every host each round until one has the result file
     deadline = time.monotonic() + wait
     while time.monotonic() < deadline:
         sleep(poll)
@@ -163,6 +185,7 @@ def control_addr(rid: str, st: dict, venue: dict, venues: dict, src=local_source
         iface = ipaddress.ip_interface(st.get("addr") or "")
     except ValueError:
         return ts, "tailscale", f"{rid} has no Wi-Fi address; control via Tailscale {ts}"
+    # same subnet = the laptop address the OS would send from lies inside the robot's network (addr is ip/prefix)
     me = src(str(iface.ip))
     if me and ipaddress.ip_address(me) in iface.network:
         return str(iface.ip), "lan", None
@@ -171,6 +194,9 @@ def control_addr(rid: str, st: dict, venue: dict, venues: dict, src=local_source
 
 
 def venue_notes(rid: str, st: dict, name: str, venue: dict) -> list[str]:
+    """Hints for the operator from one robot's status: on no Wi-Fi, on a network that is not the venue's, on a
+    fallback (not the venue's first), behind a sign-in page; each with the command that fixes it. [] if the robot was
+    not reached."""
     notes, ssids, s = [], venue.get("ssids", []), st.get("ssid") or ""
     if not st.get("via"):
         return notes
@@ -186,16 +212,20 @@ def venue_notes(rid: str, st: dict, name: str, venue: dict) -> list[str]:
 
 
 def placeholder_notes(name: str, venue: dict) -> list[str]:
+    """A note per SSID of the venue that contains "TBD" (a placeholder left in venues.json)."""
     return [f"venue {name}: '{s}' is a placeholder SSID; put the real one in config/venues.json"
             for s in venue.get("ssids", []) if "TBD" in s]
 
 
 def each(robots: list[dict], fn) -> list[tuple[dict, dict]]:
+    """fn(robot) for all robots at the same time (one thread each); [(robot, result)] in the order of `robots`."""
     with cf.ThreadPoolExecutor(max_workers=max(1, len(robots))) as ex:
         return list(zip(robots, ex.map(fn, robots)))
 
 
 def line(r: dict, st: dict) -> str:
+    """One printed line for a robot from net.sh's result: reached via which host, ok / FAILED, SSID, address,
+    internet, Tailscale, and net.sh's message if any."""
     if not st.get("via"):
         return f"{r['id']}: UNREACHABLE  {st.get('msg', '')}"
     ts = st.get("tailscale") or {}
@@ -229,6 +259,7 @@ def resolve(robots: list[dict], venues: dict, name: str, run=ssh_run, src=local_
     return out
 
 
+# what an EAP user / domain / anonymous identity may contain: they go unquoted into the remote command line
 EAP_WORD = re.compile(r"[A-Za-z0-9._%+@-]{1,128}")
 
 
@@ -268,6 +299,9 @@ def add_opts(a) -> tuple[list[str], str]:
 
 
 def main(argv=None, run=ssh_run, ask=getpass.getpass, src=local_source, config: Path = CONFIG) -> int:
+    """Parse the command line, run the command on every chosen robot, print one line (or, with --json, one JSON
+    object) per robot. Returns 0 when every robot answered ok, else 1; `resolve` prints its arguments and returns 0.
+    run / ask / src / config let the tests replace ssh, the password prompt, the route lookup and the config folder."""
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--robots", default=None, help="comma list (default: robots.json entries with a host)")
     common.add_argument("--json", action="store_true", help="print each robot's raw JSON")
@@ -329,6 +363,7 @@ def main(argv=None, run=ssh_run, ask=getpass.getpass, src=local_source, config: 
     else:  # add
         valid_ssid(a.ssid)
         opts, pem = add_opts(a)
+        # the password: asked twice, sent as the first line of each ssh's stdin (the CA PEM after it), then dropped
         psk = ""
         if not a.open:
             psk = ask(f"password for {a.eap} on {a.ssid}: " if a.eap else f"Wi-Fi password for {a.ssid}: ")

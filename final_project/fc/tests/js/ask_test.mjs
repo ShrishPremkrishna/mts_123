@@ -1,10 +1,16 @@
 // The UI kit's one-question dialog and a card press racing another question, under a tiny DOM stand-in (node, no
 // browser). Run by tests/test_ui_kit.py: `node tests/js/ask_test.mjs` prints "ok" or throws.
+// It imports ui/kit/kit.js, robots.js and pitch.js as they are on disk; the DOM stand-in below is installed as
+// globalThis.document / window BEFORE the kit is imported (kit.js builds its dialog on import). The asserts run top
+// to bottom in one process and share that one dialog, so their order matters. The Dec 3 blocks at the end also read
+// play.html, ui.css and pitch.js as text. No app and no network: fetch is replaced where the store is tested.
+// Needs a node that has module.registerHooks.
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const KIT = fileURLToPath(new URL("../../ui/kit/", import.meta.url));
+// the kit files import each other by URL path ("/kit/kit.js"): resolve those to the files in ui/kit
 registerHooks({ resolve: (spec, ctx, next) => spec.startsWith("/kit/")
   ? { url: pathToFileURL(KIT + spec.slice(5)).href, shortCircuit: true } : next(spec, ctx) });
 
@@ -17,6 +23,9 @@ class Node_ { constructor(t) { this.nodeType = t; this.childNodes = []; this.par
   get textContent() { return this.nodeType === 3 ? this.nodeValue : this.childNodes.map((n) => n.textContent).join(""); }
   set textContent(v) { this.childNodes = [new Text_(v)]; } }
 class Text_ extends Node_ { constructor(v) { super(3); this.nodeValue = String(v); } }
+// querySelector knows one form only (.class); find(k): the first element with data-k = k (the tests' handle on a
+// button); click() calls the kit's handler directly (el.__on.click); close() fires onclose and the close listeners
+// in a later task, as a browser does.
 class El extends Node_ {
   constructor(tag) { super(1); this.nodeName = tag.toUpperCase(); this.attrs = new Map(); this.dataset = {}; this.style = {}; this.open = false; }
   setAttribute(k, v) { this.attrs.set(k, String(v)); if (k.startsWith("data-")) this.dataset[k.slice(5)] = String(v); }
@@ -47,6 +56,7 @@ const notes = [];
 const toast0 = kit.createToast();   // the page's toast (kit uses it for "not asked")
 void toast0;
 const dlg = doc.body.childNodes.find((n) => n.nodeName === "DIALOG");
+// enter(target, repeat): an Enter keydown on the dialog with the focus on target. toastText(): what the toast says now.
 const enter = (target, repeat = false) => dlg.onkeydown({ key: "Enter", repeat, target, preventDefault() {}, stopPropagation() {} });
 const toastText = () => doc.body.childNodes.find((n) => n.getAttribute && n.getAttribute("class") === "toast").textContent;
 
@@ -114,6 +124,8 @@ const homed = (age) => ({ phase: "homed", phase_age: age, setup: { state: "HOMED
 const down = () => ({ phase: "homed", phase_age: 1, setup: { state: "DOWN", say: "BLUE FELL",
   primary: { k: "getup", op: "robot.getup", label: "Get up", args: {}, ask: "Belly or feet?" }, more: [] } });
 s = { ops: {}, play: { robots: { blue: homed(300) } } };
+// a stand-in for kit createOps: run() records the call; a robot.status lands in the fake state 0.2 s later (blue
+// homed and fresh, or down, by `landed`)
 const ops = {
   store: { get: () => s }, toast: (t) => notes.push(t), get: (n) => ({ params: n.startsWith("robot.") && n !== "robot.status" ? { confirm: {} } : {} }),
   async run(name, args) {
@@ -176,6 +188,8 @@ const sent = [], notes2 = [], land = {};
 let seq2 = 100, reply = () => ({ ok: true });
 const s2 = { t: 100, ops: {}, estop: {}, active: ["blue", "red"], source: "camera",
   robots: [{ id: "blue", team: "blue" }, { id: "red", team: "red" }], play: { robots: { blue: homed(1), red: readyCard() } } };
+// a second stand-in, two robots: a status lands after 0.1 s as land[rid](); any other op answers reply(name, args);
+// sent keeps every call with its args
 const ops2 = {
   store: { get: () => s2 }, toast: (t) => notes2.push(t),
   get: (n) => ({ params: ["robot.ready", "robot.getup"].includes(n) ? { confirm: {}, seen_t: {} } : {} }),

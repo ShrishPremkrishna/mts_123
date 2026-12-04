@@ -4,15 +4,18 @@ Each operation has a dotted name, a label, an optional keyboard key, a safety cl
 and, optionally, an availability rule. `GET /api/ops` publishes the list (manifest); `POST /api/op
 {"op": name, "args": {...}}` validates the arguments against it and runs it; `/state` carries
 `avail[name] = {enabled, reason?, label?, args?}` computed here, so every client shows the same
-enabled/disabled state and the same next arguments (e.g. what V = "who plays" will set).
+enabled/disabled state and the same next arguments (e.g. the robots match.players will set next).
 
 Replies: {"ok": true, "op": name, ...} or {"ok": false, "op": name, "code": <code>, "error": <text>}.
 Codes: unknown_op, bad_args, refused (the app said no, e.g. "no match running"), unavailable.
 
-Operations that share a key are mutually exclusive by their availability rules (P is play-here /
-resume / start-now / pause; at most one is enabled at any time). Handlers only translate arguments into
+Operations that share a key are mutually exclusive by their availability rules (P is pause / resume /
+start-now; at most one is enabled at any time). Handlers only translate arguments into
 the App's existing methods; no robot logic lives here. Availability rules run under the app lock and
 must stay cheap (they are evaluated on every /state).
+
+Entry points, all called by app.py: manifest(app), call(app, name, args), availability(app). The registry is filled
+when this module is imported, by the @op decorators below; nothing here keeps state, opens files or starts threads.
 """
 from __future__ import annotations
 
@@ -39,6 +42,8 @@ class P:
 
 @dataclass(frozen=True)
 class Op:
+    """One registered operation. `doc` is the help text clients show (manifest); `run(app, args)` is the handler,
+    called with validated args; `group` is the manifest's grouping label."""
     name: str
     label: str
     doc: str
@@ -58,6 +63,9 @@ REGISTRY: dict[str, Op] = {}
 
 
 def op(name, label, doc, group, /, *, key=None, safety="info", extra=False, when=None, ask=None, **params):
+    """Decorator: register the handler `fn(app, args) -> dict | None` as operation `name` (None = {"ok": True}).
+    The help text is the `doc` argument here, not the handler's docstring; **params are the P specs by argument
+    name. A duplicate name or unknown safety class fails at import."""
     def deco(fn):
         assert name not in REGISTRY and safety in SAFETY, name
         REGISTRY[name] = Op(name, label, doc, group, fn, params, key, safety, extra, when, ask)
@@ -67,11 +75,14 @@ def op(name, label, doc, group, /, *, key=None, safety="info", extra=False, when
 
 # ---- manifest, validation, dispatch --------------------------------------------------------------
 def _choices(p: P, app) -> list | None:
+    """The allowed values of p now (a callable is asked each time, e.g. the robot ids); None = any value."""
     c = p.choices(app) if callable(p.choices) else p.choices
     return list(c) if c is not None else None
 
 
 def manifest(app) -> dict:
+    """The GET /api/ops body: {version, ops: [{name, label, doc, group, key, safety, params, extra, ask}]}, with
+    callable choices resolved now. Availability is not in it: that changes each tick and rides in /state."""
     out = []
     for o in REGISTRY.values():
         ps = {}
@@ -90,6 +101,7 @@ def manifest(app) -> dict:
 
 
 def _check(name: str, p: P, v, app) -> str | None:
+    """The error text if v is not a valid value for parameter p, else None. A bool never passes as a number."""
     t = p.type
     if t == "num" and (isinstance(v, bool) or not isinstance(v, (int, float))):
         return f"{name} must be a number"
@@ -114,6 +126,8 @@ def _check(name: str, p: P, v, app) -> str | None:
 
 
 def validate(o: Op, args: dict, app) -> tuple[dict, list[str]]:
+    """(clean args, errors). A missing optional parameter takes its default (a None default leaves it out); an
+    unknown key is an error unless the op has extra=True, which passes it through unchecked."""
     errors, out = [], {}
     for k, p in o.params.items():
         if k not in args:
@@ -139,6 +153,9 @@ FAIL_SAFE = ("stop", "estop")    # never refused for their arguments: bad or mis
 
 
 def call(app, name: str, args: dict | None = None) -> dict:
+    """Run one operation: validate the arguments, check its availability rule (under app.lock), run the handler
+    (outside the lock: handlers take it themselves where they need it) and shape the reply as the module
+    docstring says. stop and estop are never refused for their arguments."""
     args = {} if args is None else args
     o = REGISTRY.get(name)
     if o is None:
@@ -180,7 +197,10 @@ def availability(app) -> dict:
 
 
 # ---- availability rules ---------------------------------------------------------------------------
+# A rule is fn(app) -> {} (enabled) or {"reason": text} (disabled). Optional "label" (the button's words now),
+# "args" (what a press would send) and "state" keys ride along into /state avail[name] whether enabled or not.
 def _flow_phase(app):
+    """The running match's phase (play.MatchFlow), None with no match."""
     return app.flow.phase if app.flow else None
 
 
@@ -199,10 +219,12 @@ def _sim_only(app):
 
 
 def _active(app):
+    """Ids of the robots this app controls."""
     return [r.id for r in app.active]
 
 
 def _robots(app):
+    """Every robot id in robots.json, controlled or not."""
     return list(app.cfg)
 
 
@@ -212,6 +234,8 @@ def _tests():
 
 
 def _players_next(app):
+    """match.players: the label says who plays now, the args are the next variant in the cycle (app.variants);
+    disabled with one robot."""
     from .app import variants        # local: app imports this module
     opts = variants(_active(app))
     i = next((k for k, v in enumerate(opts) if v == app.playing), -1)
@@ -222,6 +246,8 @@ def _players_next(app):
 
 
 def _when_kickoff(app):
+    """Kickoff: no match running, nothing else running but a warm-up, every playing robot unhalted and READY, and,
+    with a free kick set on real robots, a kick controller on each robot that may kick (App.free_kick_refusal)."""
     if app.flow:                       # one match at a time: K used to say "Restart" and wipe a live match unasked
         return {"reason": "a match is running: Restart asks first"}
     if app.test and app.test.get("name") != "warmup":   # K ends a warm-up (the show: W, W, K), never
@@ -238,11 +264,13 @@ def _when_kickoff(app):
 
 
 def _when_play_here(app):
+    """Start: Kickoff's rule, without its label."""
     k = _when_kickoff(app)
     return {"reason": k["reason"]} if "reason" in k else {}
 
 
 def _when_restart(app):
+    """Restart: a match is running and every playing robot is unhalted and READY."""
     if not app.flow:
         return {"reason": "no match running"}
     halted = [r for r in app.playing if app.halted(r)]
@@ -288,6 +316,10 @@ def _when_estop_clear(app):
     return _sim_only(app) or ({} if app.estops else {"reason": "no robot is e-stopped"})
 
 
+# ---- handlers --------------------------------------------------------------------------------------
+# Each handler below is fn(app, a) with `a` already validated, and returns the App method's reply dict. They carry
+# no docstring on purpose: the text users see is the doc argument of @op, published in the manifest.
+
 # ---- safety ---------------------------------------------------------------------------------------
 @op("stop", "Stop", "Zero speed to every robot now; they stand still with legs on. Ends a running test; a match "
     "pauses instead (score kept: Resume, or End match).",
@@ -318,6 +350,7 @@ def _estop_clear(app, a):
 
 # ---- match ----------------------------------------------------------------------------------------
 def _play(app, action, **body):
+    """A match action through App._play_action, under the app lock."""
     with app.lock:
         return app._play_action(action, body)
 
@@ -415,6 +448,8 @@ def _job(app, a):
 
 # ---- show ------------------------------------------------------------------------------------------
 def _when_warmup(app):
+    """W toggles: while the warm-up runs it is "End warm-up"; otherwise refused during a match, another run, or
+    with a halted playing robot."""
     t = app.test or {}
     if t.get("name") == "warmup":
         return {"label": "End warm-up", "state": "on"}
@@ -457,6 +492,8 @@ SEEN_T_DOC = "state t (server clock) the operator confirmed on; a latch set afte
 
 
 def _robot(app, op_name, a, **extra):
+    """A robot op through App.robot_op: fcctl over ssh on a worker thread. The reply only says it started; the
+    result arrives in /state ops[robot]."""
     return app.robot_op({"robot": a["robot"], "op": op_name, **extra})
 
 
@@ -554,6 +591,7 @@ def _imu(app, a):
 
 # ---- app ------------------------------------------------------------------------------------------
 def _when_source(app):
+    """The Sim / Play switch: needs the launcher's restart hook and an app with nothing running (App.busy_reason)."""
     if app.restart_hook is None:
         return {"reason": "started without the launcher: restart with the other --source"}
     why = app.busy_reason()
@@ -589,6 +627,7 @@ def _auto_robot(app):
 
 
 def _when_autoplay(app):
+    """Autoplay: refused while any test runs or its robot is halted; else the label and args name the robot."""
     if app.test:
         return {"reason": "autoplay is running: Space stops it" if app.test.get("name") == "autoplay"
                 else f"{app.test.get('name')} is running: Stop first", "state": "on" if app.test.get("name") == "autoplay" else None}

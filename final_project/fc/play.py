@@ -13,16 +13,29 @@ Match flow (one `match` run with flow=True):
                                     ends the match like End match (the floor, Nov 30: a forgotten pause kept the run
                                     and its video open for 12 min)
     play --clock out--> full_time
-    free_kick (free_kick param: blue | red | toss, two robots): walk --kicker at its spot--> place --ball at rest at
-                                    the kicker's paw (or GO NOW)--> countdown --> kick --goal / saved / missed /
-                                    unclear / failed--> result --> kickoff. The winner gets the first ball: the other
-                                    robot holds in the first play until the winner touches the ball, the ball moves or
-                                    FIRST_BALL_HOLD_S. A free-kick goal does not count in the score.
+    free_kick (free_kick param: blue | red | toss, two robots): walk --kicker at its spot--> place --the operator's
+                                    KICK (ball at rest at the kicker's paw is shown, not required)--> kick --goal /
+                                    saved / missed / unclear / failed--> result --END FREE KICK--> kickoff (a robot
+                                    out before there is a result: abandoned). The winner (goal: the kicker; saved /
+                                    missed: the goalie) gets the first ball: that kickoff's ball spot is
+                                    free_kick_ball_m toward its side. A free-kick goal does not count in the score.
 
 The clock runs only in play. Robots hold still in countdown, goal, restart, paused (an ordinary stop: it ramps
 down at decel_vx; only the operator STOP / E-STOP and a halt or lost link zero at once, App._decide).
 
 Warmup (show.warmup): a short move table per robot at its kickoff spot while the owner talks, then back to the spot.
+
+Also here: AutoPlay (the solo attack / bring-the-ball-back loop of the autoplay test), Ticker (the decision feed),
+banners() / safety_banners() / estop_view() (why a robot is stopped), robot_state() (the robot card's one state and
+its one action), health() and link_quality() (traffic lights), op_failure() (why a Home / Ready / Get up failed).
+
+Conventions: pure logic, no threads, sockets or files. App (app.py) calls the stateful classes (MatchFlow, AutoPlay,
+Warmup, Ticker) with its lock held. Every `now` is the caller's time.monotonic(), seconds; positions are metres in
+the play frame (goals.py: origin midway between the goals, +x east, +y north; blue defends west and attacks east),
+angles radians.
+What a robot should do leaves here as a (kind, arg) pair that App._decide turns into a Cmd: "stop" (zero, arg = the
+tag shown as its action), "goto" (the brain walks to a pose), "brain" (the brain plays a role), "app" (a ready-made
+Cmd), "kick" (a leg-kick request for the link; the motion command is zero).
 """
 from __future__ import annotations
 
@@ -33,6 +46,8 @@ from collections import deque
 
 from .core import Cmd, Field, RobotCfg, World
 
+# Flow params. app.py merges FLOW_DEFAULTS into its params (live-editable; FLOW_LIMITS / FLOW_CHOICES are their ranges
+# and choices) and passes the live params to MatchFlow.update() every tick. Not here: match_s and restart_mode (app.py).
 FLOW_DEFAULTS = {
     "countdown_s": 3.0,          # still before play starts / resumes
     "goal_pause_s": 2.0,         # goal flash; robots stop
@@ -80,7 +95,7 @@ WALK_VX = 0.35
 CEL_STEP_IN_S = 3.0       # celebrate: at most this long stepping back inside the fence margin first
 CEL_SLACK_M = 0.08        # ...spin only this far inside it (a scoring robot coasts on; the camera pose lags)
 CEL_WIGGLE_S = 0.35       # wiggle: turn direction flips this often
-JOBS = ["auto", "attack", "defend"]
+JOBS = ["auto", "attack", "defend"]     # MatchFlow.roles values: the operator's job per robot (auto: the brain decides)
 # Free kick (MatchFlow phase "free_kick")
 FK_JUDGE_S = 5.0          # after the ball first moves: no goal by then = no goal
 FK_NO_KICK_S = 28.0       # after the kick request: the ball never moved and no terminal status = the kick failed
@@ -94,12 +109,13 @@ FK_MOVED_V = 0.3
 FK_BACK_M = 0.15          # ball this much farther from the goal line than its closest point = no goal
 FK_UNSEEN_S = 1.0         # ball not seen this long after it moved (no goal) = unclear
 FK_NEAR_M = 0.12          # goalie this close to the ball (beyond the two radii) after the kick = a save
+# FIRST_BALL_*: dormant with MatchFlow.hold (never set: the first ball is now the kickoff ball spot, free_kick_ball_m)
 FIRST_BALL_HOLD_S = 4.0   # the free-kick loser holds at most this long in the first play
 FIRST_BALL_NEAR_M = 0.05  # ...until the winner's body comes this close to the ball (beyond the two radii)
 FIRST_BALL_MOVED_M = 0.20  # ...or the ball moves this far
 # paw target (ball centre) in the kicker's body frame (x ahead, y left), m; notes/kick-integration-study.md
 PAW = {"right": (0.258, -0.046), "left": (0.258, 0.040)}
-KICK_TERMINAL = ("done", "aborted", "failed", "refused")
+KICK_TERMINAL = ("done", "aborted", "failed", "refused")    # bridge kick phases after which that kick id is over (SPEC)
 
 # brain debug phase -> short action label (robot card, field chip)
 ACTION = {
@@ -134,6 +150,7 @@ TICKER = {
 
 
 def name(rid: str) -> str:
+    """Display name of a robot id or team: first letter in capitals ("blue" -> "Blue")."""
     return rid[:1].upper() + rid[1:]
 
 
@@ -176,26 +193,38 @@ def action_label(dbg: dict | None, tag: str = "") -> str:
 
 
 class MatchFlow:
+    """The match as a state machine: score, clock, phase, and what each playing robot does in that phase.
+
+    Phases (self.phase; transitions in the module docstring): free_kick | kickoff | countdown | play | goal |
+    celebrate | restart | paused | full_time. Only _set() changes the phase. The free kick has its own stages in
+    self.fk["stage"]: walk -> place -> kick -> result (fields: _fk_begin).
+
+    Driven by App, once per loop tick: update() advances it from the World (camera or sim), the brains' debug dicts
+    and the referee's goal events, and returns events for App to act on; command(rid) says what each robot does this
+    tick; json() is /state "flow". Operator actions (pause / resume / force_start / end_free_kick / reposition)
+    return False when they do not apply in the current phase.
+    """
+
     def __init__(self, robots: list[RobotCfg], field: Field, now: float, kickoff: bool = True,
                  restart_mode: str = "ball_rest", free_kick: str | None = None, rng: random.Random | None = None,
                  params: dict | None = None):
         """free_kick: the kicker team, "toss" (drawn here with rng) or None. A free kick needs two robots of two
         teams; it starts the match, then the kickoff follows. params: the flow params at the start (the free-kick
         geometry; update() refreshes them every tick)."""
-        self.cfg = {r.id: r for r in robots}
+        self.cfg = {r.id: r for r in robots}        # the playing robots (App swaps it on Who plays)
         self.field = field
-        self.restart_mode = restart_mode
+        self.restart_mode = restart_mode            # fallback when the live params carry no restart_mode
         self.score = {"blue": 0, "red": 0}
-        self.touches = 0
-        self.clock = 0.0
-        self.goals: list[dict] = []
+        self.touches = 0                            # the referee's touch counter (App: match action "touch")
+        self.clock = 0.0                            # seconds of play so far (runs in phase play only)
+        self.goals: list[dict] = []                 # goal log: {team, clock, n}
         solo = len(robots) == 1
-        self.roles = {r.id: "attack" if solo else "auto" for r in robots}
-        self.in_pos: dict[str, bool] = {}
-        self.ball_ok = False
-        self._ball: deque = deque()
+        self.roles = {r.id: "attack" if solo else "auto" for r in robots}   # per robot: one of JOBS (play phase)
+        self.in_pos: dict[str, bool] = {}           # kickoff: robot at its spot (or not waited for, see self.out)
+        self.ball_ok = False                        # the ball gate of the current phase is met (_ball_at_rest)
+        self._ball: deque = deque()                 # ball-at-rest history: (now, x, y), cleared on every phase change
         self.phase = ""
-        self.paused_from = ""
+        self.paused_from = ""                       # the phase Resume goes back to (play / countdown: via a countdown)
         self.pause_why = ""                         # why it paused, for the prompt ("E-STOP: BLUE, RED")
         self.t_pause = now                          # the pause auto-end clock counts from here (hold_pause())
         self.pause_held = False                     # the last tick held that clock (a robot op was running)
@@ -209,6 +238,8 @@ class MatchFlow:
         self.fk: dict | None = None                 # the free kick (kept after it ends, for the UI)
         self.fb_due: str | None = None              # free-kick winner (its first kickoff: the ball nearer it)
         self.ball_spot = (0.0, 0.0)                 # kickoff ball spot: the centre, or nearer the free-kick winner
+        # first-ball hold: never set any more (see _set), so always None. Its branches in command(), update() and
+        # json(), _first_ball() and the FIRST_BALL_* constants are dormant; the ball spot above replaced it
         self.hold: dict | None = None               # first-ball hold while it runs (play only)
         kicker = self._fk_kicker(free_kick)
         if kicker:
@@ -231,6 +262,8 @@ class MatchFlow:
 
     # ---- phase control ----------------------------------------------------------------
     def _set(self, phase: str, now: float) -> None:
+        """Enter `phase` (also re-enter the same one): its timer starts at now, the ball-at-rest history and the
+        per-phase state are cleared. Entering free_kick (re)starts the free kick at its walk."""
         self.phase, self.t_phase = phase, now
         self._ball.clear()
         self.ball_ok = False
@@ -245,6 +278,9 @@ class MatchFlow:
             self.ball_spot, self.fb_due = (0.0, 0.0), None
 
     def pause(self, now: float, why: str = "") -> bool:
+        """Pause from any phase (robots hold zero, the clock stops): the operator's Pause, and App._pause_match for
+        STOP, E-STOP, a robot down, a lost link or camera. False (nothing changes) when already paused or at full
+        time. Starts the pause_end_s auto-end clock."""
         if self.phase in ("paused", "full_time"):
             return False
         self.paused_from = self.phase
@@ -258,9 +294,13 @@ class MatchFlow:
             self.t_pause, self.pause_held = now, True
 
     def pause_end_left(self, now: float, p: dict) -> float | None:
+        """Seconds until a paused match ends by itself (0.0 = due); None when not paused."""
         return max(0.0, p["pause_end_s"] - (now - self.t_pause)) if self.phase == "paused" else None
 
     def resume(self, now: float) -> bool:
+        """Leave the pause; False when not paused. Never straight into play: a pause from play or countdown resumes
+        with a full countdown. Any other phase is entered again from its start (its timer and ball gate restart),
+        except a free kick that has its result or lost one of its two robots: that one goes to the kickoff."""
         if self.phase != "paused":
             return False
         fk = self.fk
@@ -300,12 +340,15 @@ class MatchFlow:
         return True
 
     def spot(self, rid: str) -> tuple[float, float, float]:
+        """Kickoff spot (x, y, yaw) of a playing robot, from the live kickoff_x_frac."""
         return kickoff_spot(self.cfg[rid].team, self.field, self.frac)
 
-    frac = FLOW_DEFAULTS["kickoff_x_frac"]
+    frac = FLOW_DEFAULTS["kickoff_x_frac"]      # class default until the first update() copies the live param
 
     def command(self, rid: str) -> tuple[str, object]:
-        """("stop", tag) | ("goto", (x, y, yaw[, vmax])) | ("brain", role_mode) | ("app", Cmd) for a playing robot."""
+        """("stop", tag) | ("goto", (x, y, yaw[, vmax])) | ("brain", role_mode) | ("app", Cmd) for a playing robot.
+        In the free kick also ("kick", {id, side, fire}) for the kicker (_fk_command). A robot that is not playing
+        gets ("stop", "benched"). Reads state only: App may call it more than once a tick."""
         if rid not in self.cfg:
             return "stop", "benched"
         ph = self.phase
@@ -326,6 +369,9 @@ class MatchFlow:
 
     # ---- per tick -------------------------------------------------------------------------
     def _ball_at_rest(self, world: World | None, now: float, p: dict, centre: bool) -> bool:
+        """True once the ball has stayed within ball_rest_m of where it is now for ball_settle_s. It must be seen
+        (at most 0.4 s old) and a ball radius inside the field; centre=True: also within ball_centre_tol_m of
+        self.ball_spot. Any miss empties the history, so the wait starts again. Call it once per tick (it appends)."""
         b = world.ball if world else None
         f = self.field
         if (b is None or now - b.t > 0.4 or abs(b.x) > f.length / 2 - f.ball_radius
@@ -342,7 +388,10 @@ class MatchFlow:
                params: dict, out: dict | None = None, kicks: dict | None = None) -> list[str]:
         """Advance the flow. Returns event names: "goal:<team>", "play", "full_time", "free_kick:<result>".
         `out` {robot: reason}: playing robots that cannot reach their spot (halted, link-dead, not seen): the
-        kickoff does not wait, and a free kick is abandoned. `kicks` {robot: latest kick status dict or None}."""
+        kickoff does not wait, and a free kick is abandoned. `kicks` {robot: latest kick status dict or None}.
+        dt = seconds since the last tick (added to the clock in play). debug = {robot: brain debug dict}; its "done"
+        is the goto-arrived flag. goals = teams the referee credited a goal to this tick. params = the live params:
+        must carry match_s (not in FLOW_DEFAULTS). Also "pause_timeout", every tick once a pause is overdue."""
         self.out = dict(out or {})
         p = self.p = {**FLOW_DEFAULTS, **params}
         self.frac = p["kickoff_x_frac"]
@@ -396,12 +445,14 @@ class MatchFlow:
         return out
 
     def _count(self, goals: list[str]) -> list[str]:
+        """Add the goals to the score and the goal log; returns their "goal:<team>" events."""
         for team in goals:
             self.score[team] += 1
             self.goals.append({"team": team, "clock": round(self.clock, 1), "n": len(self.goals) + 1})
         return [f"goal:{team}" for team in goals]
 
     def _after_goal(self, p: dict) -> str:
+        """The phase that follows a goal, by restart_mode: "kickoff" (walk to the spots) or "restart" (ball at rest)."""
         return "kickoff" if p.get("restart_mode", self.restart_mode) == "kickoff" else "restart"
 
     def _celebrate(self, now: float, world: World | None, p: dict) -> bool:
@@ -459,6 +510,24 @@ class MatchFlow:
         # the goalie's start: on the goal line, away from the aim side, its back to the aim (it must turn or back up)
         gy = (-1.0 if ay > 0 else 1.0) * p["free_kick_keeper_y_m"]
         keeper = (xg - s * p["free_kick_keeper_dist_m"], gy, math.pi / 2 if gy >= 0 else -math.pi / 2)
+        # self.fk fields. kicker / goalie: teams; krid / grid: their robot ids; toss: drawn by coin (all from __init__).
+        #   stage, t   walk | place | kick | result, and when it began
+        #   id         kick id sent to the bridge (8 hex digits); a new one per (re)start and per re-arm
+        #   foot, aim_y, spot, ball, keeper   kicking paw; aim y on the goal line; the kicker's standing pose (its paw
+        #              over the ball spot, facing the aim); the nominal ball spot; the goalie's start pose
+        #   target, ball_off_m   paw target from the kicker's live pose (place stage); ball centre to it, m or None
+        #   kick       latest bridge status of this id {phase, why}, None before the first
+        #   arm, arm_after, rearms   place: ask for the kick pose (fire False); when to start asking (None: not in
+        #              place yet, or no more arming); arm attempts that ended so far
+        #   keeper_set the goalie reached its start pose (it holds still from then on)
+        #   t_sent, b0, t_move, t_seen, t_done, min_depth, near   kick stage, for _fk_judge: KICK pressed; the ball
+        #              where first seen after it; ball first moved; ball last seen; kick status first "done"; the ball's
+        #              smallest distance from the goalie's goal line since it moved; the goalie came close to the ball
+        #   result, winner, why   goal | saved | missed | unclear | failed | abandoned (None: not yet); the team that
+        #              gets the first ball (None: nobody); the reason in words
+        #   asking     result stage: keep sending the kick request (the kick is still running; dropping it = abort)
+        #   ball_m     free_kick_ball_m when the free kick began (_fk_end)
+        #   b_rest     where the ball lay when the place gate was last met (written only)
         fk.update(stage="walk", t=now, id=f"{self.rng.getrandbits(32):08x}", foot=foot, aim_y=ay,
                   spot=(bx - (c * px - sn * py), by - (sn * px + c * py), psi), ball=(bx, by), target=(bx, by),
                   ball_off_m=None, kick=None, result=None, winner=None, why=None, asking=False, b0=None, b_rest=None,
@@ -466,11 +535,18 @@ class MatchFlow:
                   ball_m=p["free_kick_ball_m"], keeper=keeper, keeper_set=False, arm=False, arm_after=None, rearms=0)
 
     def _fk_stage(self, stage: str, now: float) -> None:
+        """Enter a free-kick stage: its timer starts at now, the ball-at-rest history is cleared."""
         self.fk.update(stage=stage, t=now)
         self._ball.clear()
         self.ball_ok = False
 
     def _fk_command(self, rid: str) -> tuple[str, object]:
+        """command() for the two robots of the free kick.
+        Kicker: walk = goto its spot; place = still, then (armed) the kick request with fire False: the robot goes
+        into the kick pose and holds it; kick = the request with fire True; result = the same request while the kick
+        still runs, then still. A kick request means zero motion from the laptop: the robot's kick controller moves it.
+        Goalie: goto its start pose, then zero from when it gets there (or from the KICK) until the ball has moved;
+        then the brain defends; zero again in the result stage."""
         fk, st = self.fk, self.fk["stage"]
         if rid != fk["krid"]:
             if st == "result":
@@ -500,6 +576,13 @@ class MatchFlow:
 
     def _free_kick(self, now: float, world: World | None, debug: dict, goals: list[str], p: dict,
                    kicks: dict) -> list[str]:
+        """One tick of the free-kick phase. Returns ["free_kick:<result>"] when a result is decided or changed, else [].
+        walk: until the kicker's goto says done. place: FK_ARM_DELAY_S later the kick pose is asked for (arm); the
+        ball gate (at rest within free_kick_place_tol_m of the paw target) only sets ball_ok for the screen, the
+        stage ends with force_start() (KICK). kick: a referee goal for the kicker's team is the goal, anything else
+        is _fk_judge's. result: stays until end_free_kick() (or Resume / reposition). Before the result, a robot in
+        self.out for any reason but "rejoining" ends it as abandoned. A kick status counts only when it carries the
+        current kick id."""
         fk, st = self.fk, self.fk["stage"]
         k = kicks.get(fk["krid"])
         if isinstance(k, dict) and k.get("id") == fk["id"]:
@@ -547,6 +630,7 @@ class MatchFlow:
         return []
 
     def _kick_over(self) -> bool:
+        """True when the current kick id is not running on the robot: no status for it yet, or a terminal phase."""
         k = self.fk["kick"]
         return k is None or k.get("phase") in KICK_TERMINAL
 
@@ -575,7 +659,7 @@ class MatchFlow:
             fk["t_done"] = now
         unseen = now - (fk["t_seen"] if fk["t_seen"] is not None else fk["t_sent"]) > FK_UNSEEN_S
         no_goal = "saved" if fk["near"] else "missed"
-        if fk["t_move"] is not None:
+        if fk["t_move"] is not None:     # the ball moved: from here the ball alone decides, not the kick status
             if unseen:
                 return self._fk_result(now, "unclear", None, "ball not seen after the kick")
             if b is None:
@@ -587,7 +671,7 @@ class MatchFlow:
             if now - fk["t_move"] >= FK_JUDGE_S:
                 return self._fk_result(now, no_goal, fk["goalie"], f"no goal in {FK_JUDGE_S:g} s")
             return []
-        el = now - fk["t_sent"]
+        el = now - fk["t_sent"]          # the ball has not moved yet: the kick status and the time-outs decide
         if ph in ("refused", "failed", "aborted"):
             return self._fk_result(now, "failed", None, str((fk["kick"] or {}).get("why") or f"kick {ph}"))
         if fk["kick"] is None and el > FK_ACK_S:
@@ -602,6 +686,8 @@ class MatchFlow:
         return []
 
     def _fk_result(self, now: float, result: str, winner: str | None, why: str) -> list[str]:
+        """Record the result and enter the result stage (a result changed in that stage keeps its timer). winner =
+        the team that gets the first ball, None = nobody. Returns the event for update()."""
         fk = self.fk
         fk.update(result=result, winner=winner, why=why)
         # a kick that happened keeps running to its end; a failed / abandoned one is aborted (the app's abort)
@@ -611,6 +697,9 @@ class MatchFlow:
         return [f"free_kick:{result}"]
 
     def _fk_end(self, now: float) -> None:
+        """Leave the free kick for the kickoff walk. The winner so far (None: nobody, the centre spot) gets the ball
+        spot ball_m toward its own side for this one kickoff. The kick request stops with the phase, so App aborts a
+        kick that still runs."""
         self.fb_due = self.fk["winner"]
         if self.fb_due:     # the first kickoff: the ball nearer the winner (blue's side is west, x < 0)
             m = float(self.fk.get("ball_m", FLOW_DEFAULTS["free_kick_ball_m"]))
@@ -652,6 +741,7 @@ class MatchFlow:
         return []
 
     def _fk_json(self) -> dict | None:
+        """The free kick for /state (None: this match has none). Kept after the free kick ended."""
         fk = self.fk
         if fk is None:
             return None
@@ -662,6 +752,8 @@ class MatchFlow:
                 "result": fk["result"], "winner": fk["winner"], "why": fk["why"], "arm": fk["arm"]}
 
     def json(self, now: float, params: dict) -> dict:
+        """The flow for /state "flow" (Play screen, fc.ctl) and, at the end of the run, App.last_match. Times in
+        seconds; the *_left values count down. params = the live params (must carry match_s)."""
         p = {**FLOW_DEFAULTS, **params}
         el = now - self.t_phase
         pl = self.pause_end_left(now, p)
@@ -685,6 +777,7 @@ class MatchFlow:
                 if self.hold else None}
 
 
+# AutoPlay knobs (m, m/s, s). AutoPlay(**opts) overrides any of them by name (the app passes reset_vx).
 AUTO_DEFAULTS = {
     "reset_vx": 0.15,        # walking speed while bringing the ball back (slow, controlled push)
     "stage_gap_m": 0.12,     # stand this surface gap behind the ball before pushing it
@@ -713,11 +806,13 @@ AUTO_WORDS = {"countdown": "get ready", "attack": "attacking", "goal": "goal!", 
 
 
 def _unit(x: float, y: float) -> tuple[float, float]:
+    """Unit vector along (x, y); (1, 0) for a zero vector."""
     d = math.hypot(x, y)
     return (x / d, y / d) if d > 1e-9 else (1.0, 0.0)
 
 
 def _median(v: list[float]) -> float | None:
+    """Median of v, None when it is empty."""
     s = sorted(v)
     n = len(s)
     return None if not n else s[n // 2] if n % 2 else 0.5 * (s[n // 2 - 1] + s[n // 2])
@@ -741,15 +836,18 @@ class AutoPlay:
 
     def __init__(self, cfg: RobotCfg, field: Field, now: float, minutes: float = 10.0, alternate: bool = True,
                  reset: str = "centre", after_roll: str = "centre", **opts):
+        """minutes: the run is over ("done") after this long, 0 = no limit. alternate: see the class notes; off = every
+        attack at the robot's own attack goal. reset: one of AUTO_RESETS. after_roll: one of AUTO_AFTER_ROLL.
+        opts: AUTO_DEFAULTS overrides by name; other keys are ignored."""
         self.rid, self.home = cfg.id, cfg.team
         self.f = field
         self.p = {**AUTO_DEFAULTS, **{k: v for k, v in opts.items() if k in AUTO_DEFAULTS}}
         self.minutes, self.alternate, self.reset, self.after_roll = minutes, alternate, reset, after_roll
         self.t0 = now
         self.team = cfg.team          # whose attack goal this cycle targets (blue attacks east, +x)
-        self.next_team = cfg.team
-        self.cycles: list[dict] = []
-        self.cur: dict = {"wait_s": 0.0, "interventions": 0, "how": "start"}
+        self.next_team = cfg.team     # ...and the next cycle's (set at each goal)
+        self.cycles: list[dict] = []  # finished cycles (_cycle): one attack and the reset after it
+        self.cur: dict = {"wait_s": 0.0, "interventions": 0, "how": "start"}     # the cycle being built
         self.interventions = self.attack_timeouts = 0
         self.unreachable = 0          # stagings in a row that found no reachable point behind the ball
         self.banner: dict | None = None
@@ -760,20 +858,24 @@ class AutoPlay:
         self.out_long = False                         # the "please roll it out" banner has been shown
         self.reset_t: float | None = None             # start of the current dribble (reset_max_s)
         self.stuck_at: tuple[float, float] = (0.0, 0.0)   # where the ball was when the robot gave up on it
-        self._rest: deque = deque()
+        self._rest: deque = deque()                   # ball-at-rest history: (now, x, y), cleared on every phase change
         self.want: tuple[str, object] = ("stop", "countdown")
+        # phase: countdown | attack | goal | settle | stage | push | backoff | wait_ball (class notes; AUTO_WORDS)
         self.phase, self.t_phase = "", now
         self._set("countdown", now)
 
     # ---- helpers ----------------------------------------------------------------------------
     def _set(self, phase: str, now: float) -> None:
+        """Enter a phase: its timer starts at now, the ball-at-rest history is cleared."""
         self.phase, self.t_phase = phase, now
         self._rest.clear()
 
     def att_sign(self, team: str | None = None) -> float:
+        """+1.0 when `team` (default: this cycle's) attacks the east goal (+x), else -1.0."""
         return 1.0 if (team or self.team) == "blue" else -1.0
 
     def _ball(self, world: World | None, now: float):
+        """The ball when it was seen within lost_s, else None."""
         b = world.ball if world else None
         return b if b is not None and now - b.t <= self.p["lost_s"] else None
 
@@ -789,6 +891,8 @@ class AutoPlay:
         return "field"
 
     def _at_rest(self, b, now: float) -> bool:
+        """True once the ball has stayed within rest_m of where it is now for settle_s. No ball empties the history.
+        Call it once per tick (it appends)."""
         if b is None:
             self._rest.clear()
             return False
@@ -798,13 +902,16 @@ class AutoPlay:
         return now - self._rest[0][0] >= self.p["settle_s"]
 
     def _contact(self) -> float:
+        """Centre-to-centre distance at which the robot's footprint circle touches the ball, m."""
         return self.f.ball_radius + self.f.robot_radius
 
     def _inside(self, x: float, y: float) -> bool:
+        """(x, y) is at least edge_m inside the field."""
         m = self.p["edge_m"]
         return abs(x) <= self.f.length / 2 - m and abs(y) <= self.f.width / 2 - m
 
     def _clamp(self, x: float, y: float) -> tuple[float, float]:
+        """(x, y) pulled into the field shrunk by edge_m."""
         hx, hy = self.f.length / 2 - self.p["edge_m"], self.f.width / 2 - self.p["edge_m"]
         return max(-hx, min(hx, x)), max(-hy, min(hy, y))
 
@@ -823,13 +930,17 @@ class AutoPlay:
         return None
 
     def centred(self, b, slack: float = 0.0) -> bool:
+        """The ball is seen and within centre_tol_m (+ slack) of the centre spot."""
         return b is not None and math.hypot(b.x, b.y) <= self.p["centre_tol_m"] + slack
 
     def _start_attack_soon(self, now: float, how: str) -> None:
+        """Go to the countdown before the next attack. how = how this reset ended, for the cycle log ("reset")."""
         self.cur["how"] = how
         self._set("countdown", now)
 
     def _wait(self, now: float, why: str) -> None:
+        """Enter wait_ball (already there: the waiting-since time is kept) and note why: where the ball is
+        (goal_east | goal_west | off | unseen)."""
         if self.phase != "wait_ball":
             self.wait_t, self.out_long = now, False
             self._set("wait_ball", now)
@@ -848,6 +959,8 @@ class AutoPlay:
         self.banner = None
         if self.minutes and now - self.t0 >= self.minutes * 60:
             return ["done"]
+        # Branch order matters: attack, goal and countdown run wherever the ball is; in every reset phase a ball out
+        # of the field or unseen means wait_ball first; settle needs no robot pose; stage, push and backoff do.
         if self.phase == "attack":
             if goals:
                 side = "east" if goals[0] == "blue" else "west"   # the referee names the team the goal counts for
@@ -912,6 +1025,8 @@ class AutoPlay:
         return out
 
     def _begin_attack(self, now: float) -> None:
+        """Start an attack. The cycle that just ended (if any) goes to the log. The target is next_team's goal, or
+        for this one attack force_team's (set when the ball could not be reached for a reset)."""
         c = self.cur
         team = c.pop("force_team", None) or self.next_team
         if "attack_s" in c:          # the previous attack ended (goal or time-out): its cycle is complete
@@ -936,6 +1051,10 @@ class AutoPlay:
                 "reset": c.get("how") or None}
 
     def _after_settle(self, now: float, b, pose) -> None:
+        """The ball is at rest (or settle_max_s passed): choose the next reset step. reset "none": attack from here.
+        Ball at the centre: back off, then attack. reset_max_s used up: attack from here. No reachable point behind
+        the ball: attack the nearer goal from where it is; the second time in a row, ask for help (wait_ball,
+        "stuck"). Otherwise: stage."""
         if b is None:
             return
         if self.reset == "none":
@@ -962,6 +1081,10 @@ class AutoPlay:
         self._set("stage", now)
 
     def _stage(self, now: float, b, pose) -> None:
+        """Walk to the staging pose: stage_gap_m (surface gap) behind the ball on the push line, facing along it. Not
+        behind the ball yet: round it on one side first (self.side, kept unless the robot is clearly on the other
+        side). Within 8 cm and 12 deg of the pose: push. Ball centred: backoff. No push line any more, or
+        reset_max_s over: back to settle, which decides."""
         u = self.push_dir(b.x, b.y)
         if self.centred(b):
             return self._go_backoff(now, "centre")
@@ -989,6 +1112,9 @@ class AutoPlay:
             self._set("push", now)
 
     def _push(self, now: float, b, pose) -> None:
+        """Walk the ball along the push line, at reset_vx, to the point of the line nearest the centre spot. Ball
+        centred, that point reached or passed: settle (which decides what is next). Ball off the line or no longer
+        just ahead of the robot: stage again."""
         # follow the ball -> centre line as the ball drifts; a staging rotated off it (wall) keeps its own line
         u = _unit(-b.x, -b.y)
         if self.u and u[0] * self.u[0] + u[1] * self.u[1] < math.cos(math.radians(20)):
@@ -1010,11 +1136,15 @@ class AutoPlay:
             self._set("settle", now)
 
     def _go_backoff(self, now: float, how: str) -> None:
+        """The reset is done (how: for the cycle log): back off from the ball before the next attack."""
         self.cur["how"] = how
         self.reset_t = None
         self._set("backoff", now)
 
     def _backoff(self, now: float, b, pose, el: float) -> None:
+        """Step straight away from the ball along the robot's own heading (backward when the ball is in front) at
+        backoff_vx. Over when the surface gap is backoff_m, after 6 s, or when 0.2 m further would leave the field
+        (edge_m): then the countdown."""
         if b is None:
             return
         gap = math.hypot(pose.x - b.x, pose.y - b.y) - self._contact()
@@ -1027,6 +1157,8 @@ class AutoPlay:
         self.want = ("app", Cmd(sign * self.p["backoff_vx"], 0.0, 0.0, "ap_backoff"))
 
     def _wait_banner(self, now: float) -> None:
+        """Banner for wait_ball: "Waiting for the ball" at first; after out_s the request to the person, by cause.
+        out_long latches then: the ball coming back counts as an intervention (update())."""
         long = now - (self.wait_t or now) >= self.p["out_s"]
         self.out_long = self.out_long or long
         why = self.wait_why
@@ -1043,6 +1175,8 @@ class AutoPlay:
 
     # ---- reporting ----------------------------------------------------------------------------------
     def summary(self, now: float) -> dict:
+        """Totals for the run summary: goals, own goals, cycles, interventions, attack time-outs, the median attack
+        time of the scoring cycles and the median reset time (s; None without data), and the last 50 cycles."""
         log = self.cycles + ([self._cycle(self.cur, None)] if "attack_s" in self.cur else [])
         goals = [c for c in log if c.get("goal")]
         att = [c["attack_s"] for c in goals if isinstance(c.get("attack_s"), (int, float))]
@@ -1056,6 +1190,8 @@ class AutoPlay:
                 "minutes": self.minutes}
 
     def json(self, now: float) -> dict:
+        """/state "auto": summary() without the cycle log, plus the phase, its words, the goal attacked, the banner,
+        the last cycle and the time left (s; None with no time limit)."""
         s = self.summary(now)
         last = s.pop("cycle_log")[-1:]
         return {**s, "phase": self.phase, "words": AUTO_WORDS.get(self.phase, self.phase),
@@ -1065,9 +1201,11 @@ class AutoPlay:
 
 
 def _wrap(a: float) -> float:
+    """Angle wrapped to [-pi, pi)."""
     return (a + math.pi) % (2 * math.pi) - math.pi
 
 
+# Warm-up move table and containment limits (m, m/s, rad/s, s)
 WARM = {
     "trot_v": 0.10, "trot_half_s": 0.6, "trot_s": 3.6,   # trot in place: tiny steps forward and back
     "circle_r": 0.20, "circle_v": 0.16,                   # one small circle (left)
@@ -1098,9 +1236,14 @@ class Warmup:
     """
 
     def __init__(self, robots: list[RobotCfg], field: Field, now: float, loops: int = 0):
+        """loops: loops of the move table per robot before it ends by itself; 0 = until finish(). Every robot starts
+        with the walk to its kickoff spot (step "home")."""
         self.cfg = {r.id: r for r in robots}
         self.f, self.loops, self.t0 = field, int(loops), now
         self.finishing = False
+        # per robot: step = home | trot | circle | shuffle | spin | done (home -> the WARM_MOVES in order -> home ...;
+        # done after the last home); t = when the step began; loop = loops started; recentres = moves ended early
+        # by containment; near_t (added by _go) = since when it has been on its spot in the home step, None = not there
         self.st = {rid: {"step": "home", "t": now, "loop": 0, "recentres": 0} for rid in self.cfg}
         self.want: dict[str, tuple] = {rid: ("stop", "warmup") for rid in self.cfg}
 
@@ -1110,12 +1253,15 @@ class Warmup:
 
     @staticmethod
     def move_s(step: str) -> float:
+        """How long a move lasts, s: trot and shuffle from the table; the circle and the spin = one full turn."""
         w = WARM
         return {"trot": w["trot_s"], "circle": 2 * math.pi * w["circle_r"] / w["circle_v"], "shuffle": w["shuffle_s"],
                 "spin": 2 * math.pi / w["spin_wz"]}[step]
 
     @staticmethod
     def move_cmd(step: str, t: float) -> Cmd:
+        """The body-frame command of move `step`, t seconds into it (trot and shuffle change direction every half
+        period). Tag "warmup"."""
         w = WARM
         if step == "trot":
             return Cmd(w["trot_v"] if int(t / w["trot_half_s"]) % 2 == 0 else -w["trot_v"], 0.0, 0.0, "warmup")
@@ -1136,6 +1282,8 @@ class Warmup:
         return all(math.hypot(x - ox, y - oy) >= WARM["gap_m"] for ox, oy in others)
 
     def _go(self, rid: str, step: str, now: float, out: list[str]) -> None:
+        """Enter a step for rid: its timer starts at now, the on-the-spot hold starts over; adds "step:<rid>:<step>"
+        to the events `out`."""
         st = self.st[rid]
         st["step"], st["t"], st["near_t"] = step, now, None
         out.append(f"step:{rid}:{step}")
@@ -1178,7 +1326,7 @@ class Warmup:
                 else:
                     self.want[rid] = ("goto", (spot[0], spot[1], spot[2], WALK_VX))
                     continue
-            step, t = st["step"], now - st["t"]
+            step, t = st["step"], now - st["t"]     # read again: the home step may just have ended
             if step == "done":
                 self.want[rid] = ("stop", "warmup")
                 continue
@@ -1203,11 +1351,13 @@ class Warmup:
         return out
 
     def json(self, now: float) -> dict:
+        """/state "warmup": per robot its step, the step in words, loops started and early returns (recentres)."""
         return {"loops": self.loops, "finishing": self.finishing, "time_s": round(now - self.t0, 1),
                 "robots": {rid: {"step": st["step"], "words": WARM_WORDS.get(st["step"], st["step"]), "loop": st["loop"],
                                  "recentres": st["recentres"]} for rid, st in self.st.items()}}
 
     def summary(self, now: float) -> dict:
+        """Run summary: the time, and per robot its loops and recentres."""
         j = self.json(now)
         return {"time_s": j["time_s"], "loops": {r: v["loop"] for r, v in j["robots"].items()},
                 "recentres": {r: v["recentres"] for r, v in j["robots"].items()}}
@@ -1218,25 +1368,33 @@ class Ticker:
     debounced phase changes."""
 
     def __init__(self, debounce_s: float = 0.4, gap_s: float = 1.2, maxlen: int = 24):
+        """debounce_s: a brain phase must hold this long before it is said. gap_s: at least this long between two
+        phase lines of one robot. maxlen: lines kept (the oldest drop out)."""
         self.items: deque = deque(maxlen=maxlen)
         self.debounce_s, self.gap_s = debounce_s, gap_s
-        self.role: dict[str, str] = {}
-        self.cand: dict[str, tuple[str, float]] = {}
-        self.said: dict[str, tuple[str, float]] = {}
-        self.n = 0
+        self.role: dict[str, str] = {}                    # per robot: the last role announced
+        self.cand: dict[str, tuple[str, float]] = {}      # per robot: (phase key seen now, since when)
+        self.said: dict[str, tuple[str, float]] = {}      # per robot: (last phase key announced, when)
+        self.n = 0                                        # running line number
 
     def clear(self) -> None:
+        """Forget what was last said per robot (the lines stay): the next role and phase are announced afresh."""
         self.role.clear()
         self.cand.clear()
         self.said.clear()
 
     def add(self, rid: str | None, team: str | None, text: str, kind: str = "info") -> dict:
+        """Append one line and return it. rid / team None = about the match, not one robot. t = wall clock
+        HH:MM:SS. Kinds in use: info | role | phase | goal."""
         self.n += 1
         item = {"n": self.n, "t": time.strftime("%H:%M:%S"), "robot": rid, "team": team, "text": text, "kind": kind}
         self.items.append(item)
         return item
 
     def update(self, now: float, debug: dict, cfg: dict[str, RobotCfg], playing) -> list[dict]:
+        """Per tick: the brains' debug dicts -> new lines (appended, and returned). A role line at once when a
+        robot's role is first seen as, or changes between, attack and defend. A phase line when a phase with a TICKER
+        sentence has held for debounce_s, is not the last one said for that robot, and gap_s has passed since."""
         new = []
         for rid in playing:
             d = debug.get(rid) or {}
@@ -1261,6 +1419,8 @@ class Ticker:
 
     @staticmethod
     def _role_text(rid: str, role: str, d: dict) -> str:
+        """The sentence for a role change. With numbers my_cost / opp_cost in the debug dict (this robot's and the
+        other's seconds to the ball) it names the gap; brain.py sets neither today, so live lines are the plain ones."""
         my, opp = d.get("my_cost"), d.get("opp_cost")
         n = name(rid)
         if isinstance(my, (int, float)) and isinstance(opp, (int, float)):
@@ -1273,6 +1433,7 @@ class Ticker:
         return f"{n} attacks" if role == "attack" else f"{n} guards the goal"
 
 
+# bridge ack "hold" reason (its part before "=") -> words for the banner
 HOLD_WORDS = {"imu_stale": "balance sensor data stopped", "imu_tilt": "balance sensor reports a tilt",
               "imu_frozen": "balance sensor values frozen",
               "imu_stall": "balance sensor paused (standing, resumes by itself)",
@@ -1291,6 +1452,7 @@ def banners(cfg: dict[str, RobotCfg], playing, moving: bool, cmds: dict, imu_bad
         L = (lstat or {}).get(rid) or {}
         tag = (getattr(cmds.get(rid), "tag", "") or "").split(":")[0]
         hold = L.get("hold")
+        # one banner per robot: the first cause in this order
         if rid in imu_bad:
             text, lvl = f"{n} stopped: its balance sensor (IMU) reports bad data", "bad"
         elif rid in mux_lost:
@@ -1398,6 +1560,7 @@ BUSY_LABEL = {"getup": "Getting up…", "down": "Lying down…", "status": "Chec
 
 
 def phase_fresh(phase: str | None, age: float | None) -> bool:
+    """The fcctl phase is known and at most PHASE_FRESH_S old (age in s; an unknown or negative age is not fresh)."""
     return phase is not None and age is not None and 0 <= age <= PHASE_FRESH_S
 
 
@@ -1418,10 +1581,12 @@ def ready_refusal(phase: str | None, age: float | None, home: bool) -> str | Non
 
 
 def _act(op: str, label: str, args: dict | None = None, ask: str | None = None, k: str | None = None) -> dict:
+    """One robot-card action for the UI (robot_state primary / more): op + args = the operation it runs, label = the
+    button text, ask = the question to confirm first (None: none), k = its key (default: the op's last name part)."""
     return {"k": k or op.split(".")[-1], "op": op, "label": label, "args": args or {}, "ask": ask}
 
 
-REARM = ("ready", "getup")
+REARM = ("ready", "getup")     # the ops after which bridge acks are expected (robot_state: LINK_GRACE_S)
 CHECK = _act("robot.status", "Check", k="check")
 BATTERY = _act("robot.battery", "Battery")
 STACK_OFF = _act("robot.down", "Stack off", ask=STACK_OFF_ASK, k="stack-off")

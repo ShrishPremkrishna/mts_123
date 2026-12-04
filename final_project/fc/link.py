@@ -10,6 +10,19 @@ may belong to more than one robot's candidates (a stale robots.json udp_host the
 the signed ack names its robot. FC_LINK_PROBE=0: the first candidate only.
 Packets and acks are HMAC-signed with the shared key in config/link.key
 (`python -m fc.robot.keygen`); without a key nothing is sent.
+
+Where it sits: the app loop calls Link.send(cmds) once per tick (30 Hz) with the commands to send and reads
+Link.status() for the UI, its health stops and the run log; Link.gyro is the eye's measured yaw between tags.
+Entry points: Link (send, estop, stop_all, status, gyro, drain_acks, close); packet / clamp_cmd / packet_ttl /
+kick_field (what one datagram holds); candidate_hosts / resolve_host (where it goes).
+Threads: "link-acks" (_listen -> handle_ack) and a short-lived "link-resolve-<robot>-<n>" per address lookup;
+shared state is under Link._lock. One UDP socket on a free local port (acks come back to it); resolve_host runs
+`ssh -G`. Reads the key file (drive_bridge.load_key) and env FC_LINK_PROBE; writes no file.
+Security, laptop side (the bridge enforces the rest: SPEC "Wire protocol"): every packet carries an HMAC-SHA256
+over all its other fields. `sid` is random per Link (per app process) and `seq` counts up per robot inside it, so
+the bridge can drop repeated packets and old sessions; `t` (wall clock) feeds its replay window. An ack counts
+only with a valid MAC, this robot's id, this sid and a seq above the last ack accepted.
+Units: vx, vy m/s and wz rad/s in the robot body frame; ttl s; status ages s, RTT ms; ack times time.monotonic().
 """
 from __future__ import annotations
 
@@ -51,6 +64,7 @@ KICK_SIDES = ("left", "right")
 
 
 def is_tailscale(addr: str | None) -> bool:
+    """True when addr is an IP address in Tailscale's range (status()["tailscale"])."""
     try:
         return addr is not None and ipaddress.ip_address(addr) in TAILSCALE_NET
     except ValueError:
@@ -95,6 +109,7 @@ def candidate_hosts(robot: RobotCfg, cli: str = "", udp_host: str = "",
 
 
 def _num(v) -> float:
+    """v as a finite float; anything else (None, text, NaN, inf) is 0."""
     try:
         v = float(v)
     except (TypeError, ValueError):
@@ -151,6 +166,7 @@ def packet(key: bytes, robot: str, sid: str, seq: int, cmd: Cmd, params: dict, t
 
 
 def load_link_key(path=KEY_FILE) -> tuple[bytes | None, str | None]:
+    """(key, None), or (None, why) when the key file cannot be used; Link then sends nothing (auth missing_key)."""
     try:
         return load_key(str(path)), None
     except KeyFileError as e:
@@ -158,6 +174,17 @@ def load_link_key(path=KEY_FILE) -> tuple[bytes | None, str | None]:
 
 
 class Link:
+    """The sender and the ack bookkeeping for every robot. send() / estop() run on the caller's thread, acks
+    arrive on the listener thread, status() / gyro() / drain_acks() are safe from any thread.
+
+    Per robot (self._st[id], under _lock): cands = candidate addresses, best first, each with its resolved ip, the
+    time of its last ack and its last error; t0 = time of the first send; seq (last sequence number used), sent,
+    acks; last_ack_seq (an ack at or below it is ignored); rtts (the last 200 round trips, ms); bad_acks; what
+    the last good ack reported (imu, profile, bridge, estopped, extra); gz = measured yaw samples.
+    Which address gets a packet (_pick, every send): the best candidate that acked within NOACK_S and every
+    better-ranked one; before any ack the first resolved candidate alone, for NOACK_S; after that all of them
+    ("probing") until one acks."""
+
     def __init__(self, robots: list[RobotCfg], params: dict, port: int = PORT, resolve=resolve_host,
                  key_file=KEY_FILE, udp_hosts: dict[str, str] | None = None,
                  hosts: dict[str, list[tuple[str, str]]] | None = None, probe: bool | None = None):
@@ -186,7 +213,7 @@ class Link:
         self._sent_t: dict[str, dict[int, list]] = {r.id: {} for r in robots}   # seq -> [t_sent, acked]
         self._by_addr: dict[str, set[str]] = {}   # address -> the robots with a candidate there
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self.sock.bind(("0.0.0.0", 0))
+        self.sock.bind(("0.0.0.0", 0))   # any free local port: the bridge replies to the sender's address
         self.sock.settimeout(0.2)
         self._stop = False
         self.ack_log: list[dict] = []  # drained by the app into the run log
@@ -278,6 +305,8 @@ class Link:
                 if to:
                     if st["t0"] is None:
                         st["t0"] = now
+                    # one seq = one datagram, the same bytes to every target: the bridge takes the first copy it
+                    # hears and drops the others as replays. The send time is kept (128-256 newest) for RTT / loss.
                     st["seq"] += 1
                     seq = st["seq"]
                     sent = self._sent_t[rid]
@@ -316,6 +345,7 @@ class Link:
                 self._retry_resolve(rid, now, every=bool(failed or probing))
 
     def stop_all(self, burst: int = 3) -> None:
+        """Zero-speed packets to every robot, `burst` in a row (a datagram may be lost). Not the E-STOP: legs stay on."""
         zero = {rid: Cmd.stop() for rid in self.robots}
         for _ in range(burst):
             self.send(zero)
@@ -332,6 +362,8 @@ class Link:
 
     # ---- acks --------------------------------------------------------------
     def _listen(self) -> None:
+        """Listener thread: every datagram on the socket goes to handle_ack with its sender's address and arrival
+        time. The socket's 0.2 s timeout lets it notice close()."""
         while not self._stop:
             try:
                 data, (ip, _port) = self.sock.recvfrom(4096)
@@ -355,11 +387,14 @@ class Link:
         except (ValueError, KeyError, TypeError):
             return None
         with self._lock:
+            # whose ack: the robot the reply names, if it has a candidate at this address; a reply naming anyone
+            # else is tried against the address's only robot, fails the check below and counts as its bad ack
             rids = self._by_addr.get(ip) or set()
             rid = msg.get("robot") if msg.get("robot") in rids else (next(iter(rids)) if len(rids) == 1 else None)
             if rid is None:
                 return None
             st = self._st[rid]
+            # authentic = a valid MAC over every field, this robot's id, and this process's session id
             if not (verify(self.key, msg) and msg.get("robot") == rid and msg.get("sid") == self.sid):
                 st["bad_acks"] += 1
                 st["bad_ack_t"] = now
@@ -423,11 +458,18 @@ class Link:
             return list(st["gz"]) if st else []
 
     def drain_acks(self) -> list[dict]:
+        """The accepted acks since the last call ({r, ack, rtt}), for the run log; empties the list."""
         with self._lock:
             out, self.ack_log = self.ack_log, []
         return out
 
     def status(self) -> dict[str, dict]:
+        """Per robot, for the UI, the app's health stops and the run log: the address in use and every candidate;
+        auth (ok | missing_key | bad_ack = a bad ack newer than the last good one); connected (a good ack within
+        CONNECTED_AGE_S); zeroed (no ack within ttl + ZERO_MARGIN_S, or the bridge reports a hold: the walker gets
+        zero); ack_age s; rtt_ms and its p95 over the last 200 acks; loss (share of the kept packets older than
+        LOSS_AFTER_S that were never acked; None under 10); and what the bridge last reported (imu, profile, hold,
+        imu_hold, mux_ok, estopped, bridge, extra)."""
         now = time.monotonic()
         out = {}
         zero_age = packet_ttl(self.params) + ZERO_MARGIN_S
@@ -469,6 +511,7 @@ class Link:
         return out
 
     def close(self) -> None:
+        """Stop the listener thread and close the socket."""
         self._stop = True
         try:
             self.sock.close()

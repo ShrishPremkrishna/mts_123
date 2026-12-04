@@ -8,7 +8,8 @@ preset: `base` is params.json, any other name is params.json + fc/config/presets
 column (to try a value before committing it). `--field` overrides field.json geometry the same way
 (e.g. `--field goal_width=0.8` to try a wider marked goal). `--lag L ...` repeats every column at
 a total lag L (camera latency L/2 + walker lag L/2; the brain's act_lag_s set to L/2, as if measured).
-`--scen` picks row groups (default all): core (rows below), human, return, moving; solo = the solo push
+`--scen` picks row groups (default: core human return moving; vshuman and wall only when named): core (rows
+below), human, return, moving; solo = the solo push
 rows only (fast); goalie = the goalie and 1v1 rows of core. `--floor25` = FLOOR updated with the Nov 25 measurements (FLOOR25 below, cap 0.8, or the preset's `_stack.speed_cap`). `--floor` adds the
 Nov 24 floor errors on top of the sim's (FLOOR below: 0.1 s camera latency, tag dropouts of 0.3-1.5 s,
 fast gait at ~0.83 of the command and walking 8 deg right of its heading, slower walker onset, a ball
@@ -51,6 +52,14 @@ Rows:
   median s for fence and corner balls; robot fence contacts / would-tip events (sim_body_half_w / _l, sim_tip_v) / referee traps.
 - moving: ball rolled across the field (0.5-1.1 m/s), robot role attack from its own half: first
   touch within 6 s, that touch sends the ball toward the attack goal, goal within 15 s (median s).
+
+Where it sits: an offline tool; the app's `sim_eval` test runs it as a child process (`python -m fc.sim_eval
+<args>`) and shows the table. Each scenario function (solo, wall_solo, goalie, match, human_solo, vs_human,
+return_test, moving_attack) builds its own Sim and Brain(s) for one seed and steps them at DT (30 Hz), most through
+_loop; evaluate() runs them over the seeds and formats the rows; main() prints one table per error setting.
+Seeds: solo s, goalie 1000 + s, match 2000 + s, return 3000 + s, moving 4000 + s, human 5000 + s, vshuman 6000 + s,
+wall 7000 + s. Reads fc/config (field.json, robots.json, params.json, presets/NAME.json); writes only to stdout.
+Units: metres, seconds, radians (degrees where a row says deg); field frame as in sim.py.
 """
 from __future__ import annotations
 
@@ -87,6 +96,7 @@ class Jitter:
         self.sg, self.last, self.rev, self.fast, self.sq, self.n = {}, {}, 0, 0, 0.0, 0
 
     def add(self, k, c, t: float) -> None:
+        """One tick: robot k's command c (None: no command this tick) at sim time t."""
         if c is None:
             return
         self.n += 1
@@ -101,6 +111,7 @@ class Jitter:
 
 
 def load_preset(name: str) -> dict:
+    """A preset's parameter overrides (its keys starting with "_" left out); "base" = none."""
     if name == "base":
         return {}
     data = json.loads((PRESETS / f"{name}.json").read_text())
@@ -116,6 +127,9 @@ def preset_cap(name: str) -> dict:
 
 
 def _loop(sim: Sim, brains: dict, params: dict, seconds: float, on_tick=None) -> None:
+    """Run the brains against the sim for `seconds` at DT: observe -> Coach (with more than one brain) -> each
+    brain's decide -> step. on_tick(cmds, dbgs) runs after every step; a true return ends the run. `params` is the
+    live dict, read every tick (return_test changes role_mode in it mid-run)."""
     coach = Coach(brains, sim.f) if len(brains) > 1 else None  # 1v1: the Coach assigns both robots' tasks
     for _ in range(int(seconds / DT)):
         w = sim.observe()
@@ -130,6 +144,7 @@ def _loop(sim: Sim, brains: dict, params: dict, seconds: float, on_tick=None) ->
 
 
 def _goals(sim):
+    """The sim's goal events so far."""
     return [e for e in sim.events if e["type"] == "goal"]
 
 
@@ -242,6 +257,8 @@ def goalie(field, robots, params, seed, empty=False, detail=False):
 
 
 def match(field, robots, params, seed, minutes=3.0):
+    """A 1v1 match from the kickoff for `minutes`, the Coach assigning both tasks. Returns the score and the raw
+    numbers behind the 1v1 / smoothness / contact / pace rows (rates are per robot-minute where the row says so)."""
     p = {**params, "role_mode": "auto"}
     sim = Sim(field, robots, p, seed)
     sim.reset("kickoff")
@@ -334,6 +351,7 @@ def _fastwz(c, k, st, t):
 
 
 def _guard_line(field, team, params):
+    """(s, x of the team's guard line): s = -1 when its own goal is at -x (blue), +1 for red."""
     s = -1.0 if team == "blue" else 1.0  # own goal side
     return s, s * (field.length / 2 - params.get("goalie_dist", 0.25))
 
@@ -388,6 +406,9 @@ def human_solo(field, robots, params, seed, minutes=3.0):
                 tx = s * (hl - third - r.uniform(0.2, 1.0))
                 tx = max(-hl + 0.2, min(hl - 0.2, tx))
                 sim.shoot(tx, r.uniform(-hw + 0.2, hw - 0.2), 0.05, x, y)
+            # one record per human action: n = sim events before it (goals after it are found from there), role0 /
+            # online0 = the robot's role and whether it stood on its guard line then, defend / move = s until it
+            # took the defend role / moved back toward its goal (filled in by later ticks)
             st["ev"].append({"t": t, "n": len(sim.events), "shot": shot, "role0": role,
                              "online0": abs(bot.x - xl) < 0.15, "defend": None if role != "defend" else 0.0,
                              "move": None, "conceded": False})
@@ -605,10 +626,12 @@ def lag_over(total: float) -> dict:
 
 
 def _med(xs):
+    """Median; NaN for an empty list."""
     return statistics.median(xs) if xs else float("nan")
 
 
 def _pct(xs, q):
+    """The q quantile (q in 0..1, nearest rank); 0 for an empty list."""
     xs = sorted(xs)
     return xs[min(len(xs) - 1, int(q * len(xs)))] if xs else 0.0
 
@@ -665,6 +688,7 @@ def evaluate(seeds: int, errors: bool, minutes: float, matches: int, overrides: 
 
 
 def _human(out, raw, field, robots, params, matches, minutes):
+    """The human rows: human_solo for `matches` seeds (5000 + s), added to out (text) and raw (numbers)."""
     ms = [human_solo(field, robots, params, 5000 + s, minutes) for s in range(matches)]
     k = 3 / minutes / matches
     ev = [e for m in ms for e in m["ev"]]
@@ -691,6 +715,7 @@ def _human(out, raw, field, robots, params, matches, minutes):
 
 
 def _vshuman(out, raw, field, robots, params, matches, minutes):
+    """The vshuman rows: vs_human for `matches` seeds (6000 + s) per profile in HUMANS."""
     for hn, hv in HUMANS.items():
         ms = [vs_human(field, robots, params, 6000 + s, minutes, human=hv) for s in range(matches)]
 
@@ -716,6 +741,7 @@ def _vshuman(out, raw, field, robots, params, matches, minutes):
 
 
 def _core(out, raw, field, robots, params, seeds, minutes, matches, solo_only=False):
+    """The solo push rows (solo for seeds 0 .. seeds - 1), then the goalie and 1v1 rows (_team) unless solo_only."""
     contacts = []
     res = [solo(field, robots, params, s, contacts=contacts) for s in range(seeds)]
     times = [t for t, _, _ in res if t is not None]
@@ -807,6 +833,7 @@ def run(seeds: int, errors: bool, minutes: float, matches: int, overrides: dict 
 
 
 def table(cols: dict[str, dict]) -> list[str]:
+    """Text table from {column name: evaluate() result}: one line per row label, one right-aligned column each."""
     names = list(cols)
     rows = [k for k in next(iter(cols.values())) if not k.startswith("_")]
     w = max(18, *(len(n) + 2 for n in names))
@@ -817,6 +844,7 @@ def table(cols: dict[str, dict]) -> list[str]:
 
 
 def main() -> None:
+    """Command line: one parameter column per preset (times each --lag), one printed table per error setting."""
     ap = argparse.ArgumentParser()
     ap.add_argument("--seeds", type=int, default=30)
     ap.add_argument("--matches", type=int, default=4)

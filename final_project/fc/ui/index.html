@@ -4,30 +4,46 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Pupper FC v1</title>
+<!-- Pupper FC test bench, served at /ops (and /index.html) by fc/app.py: tests, params, presets, per-robot fcctl -->
+<!-- operations, events and the runs list. Not the show screen (that is play.html at /). One file: its own styles -->
+<!-- and one plain script below; it uses neither the kit (ui/kit) nor the operations list (/api/ops, /state avail). -->
+<!-- Talks to the app: GET /state (the full one: params, limits, choices, presets, profiles, events) again 100 ms -->
+<!-- after each answer; GET /runs every 2 s; GET /frame.jpg (the annotated camera frame) about 5 times a second -->
+<!-- while the source is the camera. POST /action (stop, estop, go, test, teleop, reset, score_reset, estop_clear), -->
+<!-- /robot (one fcctl operation on one robot; skips the checks the operator screen's ops make: README Screens), -->
+<!-- /params, /preset, /ballcal. Stops: Space = stop all, Esc = E-STOP all, on every key press, also in a field. -->
+<!-- State: S (the last /state), view (field to canvas), gotoArmed, keys (held drive keys). App not reachable: the -->
+<!-- mode pill says DISCONNECTED and the page keeps the last state; a POST says "server not reachable". -->
 <style>
+  /* this page's own colours (not the kit's tokens) */
   :root { --bg:#f4f5f7; --card:#fff; --ink:#1d2330; --mute:#6b7383; --line:#dde1e8;
           --blue:#2563eb; --red:#dc2626; --ok:#16a34a; --warn:#d97706; --bad:#dc2626; --pink:#ec4899; }
   * { box-sizing:border-box; }
   body { margin:0; font:14px/1.35 -apple-system, system-ui, sans-serif; background:var(--bg); color:var(--ink); }
+  /* top bar: sticky, so Go / STOP / E-STOP stay on screen while the page scrolls */
   header { display:flex; gap:12px; align-items:center; padding:8px 14px; background:#111827; color:#fff; position:sticky; top:0; z-index:5; flex-wrap:wrap; }
   header h1 { font-size:16px; margin:0 8px 0 0; }
   header .pill { background:#374151; padding:3px 9px; border-radius:99px; font-size:12px; }
   header .pill.live { background:var(--ok); }
   header .spacer { flex:1; }
   #stop { background:var(--red); color:#fff; border:0; font-weight:700; font-size:16px; padding:10px 26px; border-radius:8px; cursor:pointer; }
+  /* E-STOP: a hazard-striped frame around a red key; darker while any robot is latched (.latched, set in render) */
   #estop { background:repeating-linear-gradient(-45deg, #facc15 0 7px, #111 7px 14px); border:0; padding:4px; border-radius:9px; cursor:pointer; }
   #estop > span { display:block; background:#b91c1c; color:#fff; font-weight:900; font-size:16px; letter-spacing:.1em; padding:7px 18px; border-radius:6px; }
   #estop.latched > span { background:#7f1d1d; }
   .btnsub { display:block; font-size:10px; font-weight:600; letter-spacing:0; opacity:.9; }
+  /* in a robot card: the E-STOPPED box and the DOWN REFUSED line (renderRobots shows them) */
   .estopbox { background:#fef2f2; border:2px solid var(--bad); color:#7f1d1d; border-radius:8px; padding:6px 8px; margin:6px 0; font-weight:600; }
   .estopbox b { font-size:15px; color:var(--bad); }
   .downfail { background:var(--bad); color:#fff; border-radius:8px; padding:6px 8px; margin:6px 0; font-weight:700; }
   button.estop1 { background:var(--bad); color:#fff; border-color:var(--bad); font-weight:700; }
   #go { background:var(--ok); color:#fff; border:0; font-weight:600; padding:10px 18px; border-radius:8px; cursor:pointer; }
+  /* two columns (field, tests, robots | params, events, runs); one column under 900 px */
   main { display:grid; grid-template-columns:minmax(0,1.5fr) minmax(320px,1fr); gap:12px; padding:12px; }
   @media (max-width:900px) { main { grid-template-columns:1fr; } }
   .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:10px 12px; margin-bottom:12px; }
   .card h2 { font-size:13px; text-transform:uppercase; letter-spacing:.04em; color:var(--mute); margin:0 0 8px; }
+  /* the field canvas keeps its 1000 x 740 buffer and is scaled by CSS; pollFrame shows #frame (the camera picture) */
   canvas { width:100%; display:block; border-radius:6px; background:#2f6b3a; cursor:crosshair; }
   #frame { width:100%; border-radius:6px; display:none; margin-top:8px; }
   button { font:inherit; padding:6px 10px; border:1px solid var(--line); background:#fff; border-radius:6px; cursor:pointer; }
@@ -43,6 +59,7 @@
   .kv { display:grid; grid-template-columns:auto 1fr; gap:1px 10px; font-size:12px; }
   .kv span:nth-child(odd) { color:var(--mute); }
   pre { background:#0f172a; color:#e2e8f0; padding:6px 8px; border-radius:6px; font-size:11px; max-height:180px; overflow:auto; white-space:pre-wrap; margin:6px 0 0; }
+  /* params: a label and an input per param, scrolling inside the card; .bad marks a value the app refused */
   #params { display:grid; grid-template-columns:1fr 110px; gap:3px 8px; font-size:12px; max-height:360px; overflow:auto; }
   #params label { color:var(--mute); align-self:center; overflow:hidden; text-overflow:ellipsis; }
   #params input, #params select { font:inherit; padding:2px 4px; width:100%; }
@@ -81,6 +98,7 @@
   <button id="stop" title="Space: zero speed to every robot; they stand still, legs stay on">STOP<span class="btnsub">space · stand still</span></button>
   <button id="estop" title="Esc: legs off on every robot: a damped drop, latched until Ready re-arms it"><span>E-STOP<span class="btnsub">Esc · legs off, robot drops</span></span></button>
 </header>
+<!-- Left: field, tests, robots. Right: params, events, runs. The script below finds every element by its id. -->
 <main>
   <section>
     <div class="card">
@@ -146,6 +164,8 @@
 </main>
 <script>
 "use strict";
+// One plain script, no modules. poll() fetches /state into S and calls render(), which refreshes every panel and
+// redraws the field; the handlers below POST to the app and the next poll shows the effect.
 const $ = (id) => document.getElementById(id);
 let S = null, gotoArmed = false, keys = new Set(), lastTeleop = "", paramsBuilt = "", presetsSeen = "";
 const TEAM = { blue: "#2563eb", red: "#dc2626" };
@@ -155,6 +175,8 @@ const kvHtml = (rows) => rows.map(([k, v]) => `<span>${esc(k)}</span><span>${esc
 const options = (list) => list.map((v) => `<option>${esc(v)}</option>`).join("");
 const f2 = (v, n = 2) => (v === null || v === undefined || Number.isNaN(v)) ? "-" : Number(v).toFixed(n);
 
+// POST JSON and return the reply. A refusal ({ok: false}) shows its error in #msg; no answer shows "server not
+// reachable" and returns {ok: false}. No timeout.
 async function post(path, body) {
   try {
     const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
@@ -175,6 +197,8 @@ function estop(rid) {   // no confirmation: an e-stop must be instant
 $("stop").onclick = stopAll;
 $("estop").onclick = () => estop();
 $("go").onclick = () => post("/action", { action: "go" });
+// Capture phase: Space and Esc reach here before any focused button, select or field, and always act (also while
+// typing). W A S D / Q E drive only during the drive test and not while typing.
 document.addEventListener("keydown", (e) => {
   if (e.code === "Space") { e.preventDefault(); stopAll(); return; }
   if (e.key === "Escape") { e.preventDefault(); estop(); return; }
@@ -184,6 +208,8 @@ document.addEventListener("keydown", (e) => {
 document.addEventListener("keyup", (e) => { const k = e.key.toLowerCase(); if (keys.delete(k)) sendTeleop(true); });
 window.addEventListener("blur", () => { keys.clear(); sendTeleop(true); });
 function isTyping(e) { const t = e.target.tagName; return t === "INPUT" || t === "SELECT" || t === "TEXTAREA"; }
+// Drive test: the held keys as fractions (-1, 0, 1) of the max_* params, for the test's robot, to /action teleop: on
+// every change, and every 100 ms while a key is held. The app zeroes a drive that gets no update (teleop_timeout_s).
 function sendTeleop(force) {
   if (!S || S.mode !== "drive") return;
   const h = (k) => keys.has(k) ? 1 : 0;
@@ -193,9 +219,12 @@ function sendTeleop(force) {
 }
 setInterval(() => sendTeleop(false), 100);
 
+// a stack's options in words (speed cap, heading hold): a preset's, or those in the robot's last fcctl status
 const stackTxt = (s) => !s ? "" : [s.speed_cap != null ? `speed cap ${Number(s.speed_cap).toFixed(2)}` : "", s.heading_hold ? `heading hold ${s.heading_hold}` : ""].filter(Boolean).join(" · ");
 
 // ---------- tests ----------
+// A test button: POST /action {action: "test", test, robot, scenario} for the robot picked in the Tests row. Goto
+// sends nothing yet: it arms the next click on the field.
 document.querySelectorAll("[data-test]").forEach((b) => b.onclick = () => {
   const test = b.dataset.test, robot = $("robotSel").value, scenario = $("scenario").value.trim() || undefined;
   if (test === "goto") { gotoArmed = true; say("Click a point on the field for " + robot); return; }
@@ -204,6 +233,7 @@ document.querySelectorAll("[data-test]").forEach((b) => b.onclick = () => {
   if (test === "deadman" && $("dmVx").value !== "") body.vx = Number($("dmVx").value);
   post("/action", body).then((j) => j.ok && say("started " + test));
 });
+// Step: an open-loop command (vx, vy in m/s, wz in rad/s) for some seconds, from the fields or a quick button
 document.querySelectorAll("[data-step]").forEach((b) => b.onclick = () => {
   const robot = $("robotSel").value, scenario = $("scenario").value.trim() || undefined;
   let [vx, vy, wz] = b.dataset.step === "custom" ? [$("stVx").value, $("stVy").value, $("stWz").value].map(Number)
@@ -212,18 +242,22 @@ document.querySelectorAll("[data-step]").forEach((b) => b.onclick = () => {
   post("/action", { action: "test", test: "step", robot, scenario, vx, vy, wz, seconds })
     .then((j) => j.ok && say(`step vx ${vx} vy ${vy} wz ${wz} for ${seconds || "step_s"} s`));
 });
+// Reset sim / Reset score: POST /action {action: reset | score_reset}
 document.querySelectorAll("[data-a]").forEach((b) => b.onclick = () =>
   post("/action", { action: b.dataset.a, scenario: $("scenario").value.trim() || "kickoff" }));
 
 // ---------- field drawing ----------
 const cv = $("field"), cx = cv.getContext("2d");
 let view = null;
+// Field metres -> canvas pixels: one scale, origin at the canvas centre, y up, 0.45 m of margin. Worked out once, from
+// the first /state (a field size that changes later needs a reload). P(x, y) applies it.
 function setupView() {
   const F = S.field, m = 0.45, W = cv.width, H = cv.height;
   const s = Math.min(W / (F.length + 2 * m), H / (F.width + 2 * m));
   view = { s, ox: W / 2, oy: H / 2 };
 }
 const P = (x, y) => [view.ox + x * view.s, view.oy - y * view.s];
+// An armed Goto: the click (CSS px) is scaled to the canvas buffer, mapped back to field metres and sent as the target.
 cv.addEventListener("click", (e) => {
   if (!gotoArmed || !view) return;
   const r = cv.getBoundingClientRect(), k = cv.width / r.width;
@@ -234,6 +268,8 @@ cv.addEventListener("click", (e) => {
                     scenario: $("scenario").value.trim() || undefined })
     .then((j) => j.ok && say(`goto (${x.toFixed(2)}, ${y.toFixed(2)})`));
 });
+// Solid = the sim's truth, or the seen pose when there is no truth (camera source). ghost = a dashed outline: the
+// pose the brain has, drawn over the truth. The short line is the heading.
 function drawRobot(id, p, ghost, label) {
   const [x, y] = P(p.x, p.y), r = S.field.robot_radius * view.s, col = TEAM[(S.robots.find(q => q.id === id) || {}).team] || "#555";
   cx.save();
@@ -248,6 +284,7 @@ function drawRobot(id, p, ghost, label) {
   if (label) { cx.fillStyle = "#fff"; cx.font = "bold 14px system-ui"; cx.fillText(label, x + r + 4, y - r); }
   cx.restore();
 }
+// the same solid / ghost rule; a solid ball faster than 0.03 m/s gets a line half a second along its velocity
 function drawBall(b, ghost) {
   const [x, y] = P(b.x, b.y), r = Math.max(4, S.field.ball_radius * view.s);
   cx.save(); cx.beginPath(); cx.arc(x, y, r, 0, 7);
@@ -273,6 +310,7 @@ function drawPrediction(b) {
   }
   cx.restore();
 }
+// the brain's planned path for a robot (/state debug[id].plan: [[x, y], ...]): dotted, from the robot through each point
 function drawPlan(p, plan) {
   const pts = plan.filter((q) => Array.isArray(q) && isFinite(q[0]) && isFinite(q[1]));
   if (!pts.length) return;
@@ -281,6 +319,8 @@ function drawPlan(p, plan) {
   cx.setLineDash([]); for (const q of pts) { const [x, y] = P(q[0], q[1]); cx.beginPath(); cx.arc(x, y, 3, 0, 7); cx.fill(); }
   cx.restore();
 }
+// The whole field, redrawn on every poll (no interpolation between polls): lines and goals, the sim's truth, then
+// what the brain has (ball prediction, plans, roles, targets), the goto target ring and the notices.
 function draw() {
   if (!S) return; if (!view) setupView();
   const F = S.field, L = F.length / 2, W = F.width / 2, G = F.goal_width / 2, D = F.goal_depth;
@@ -329,6 +369,10 @@ function draw() {
 
 // ---------- panels ----------
 function levelClass(l) { return l === "ok" ? "ok" : l === "warn" ? "warn" : l === "bad" ? "bad" : ""; }
+// One card per robot. The cards are built once per robot list (the template below; every state value goes through
+// esc()); after that only their texts change on each poll, so a select or field in a card keeps its focus and value.
+// An op button POSTs /robot {robot, op}: start and ready ask first (window.confirm) and send confirm and the picked
+// profile; imu test adds seconds, mode and condition.
 function renderRobots() {
   const box = $("robots");
   const ids = S.robots.map(r => r.id);
@@ -380,6 +424,7 @@ function renderRobots() {
       post("/robot", body);
     });
   }
+  // every poll: the facts table, warnings, the E-STOPPED box, a refused down, the status dot and the last op's output
   for (const r of S.robots) {
     const L = (S.link || {})[r.id], c = S.cmds[r.id], w = S.world && S.world.robots[r.id], d = S.debug[r.id] || {};
     const imu = (L && L.imu) || (S.robot_status[r.id] || {}).imu || null;
@@ -430,6 +475,7 @@ function renderRobots() {
       + (op.progress && Object.keys(op.progress).length ? `  progress ${JSON.stringify(op.progress)}` : "") + `\n$ ${op.cmd}\n${op.out}`; }
   }
 }
+// the running test (name, robot, elapsed, phase), the last run's result and metrics, and a test's text output
 function renderTest() {
   const t = S.test, ls = S.last_summary;
   document.querySelectorAll("[data-test]").forEach(b => b.classList.toggle("on", !!t && t.name === b.dataset.test));
@@ -449,6 +495,8 @@ function renderTest() {
   const out = (t && t.output) || (!t && ls && ls.output_tail) || "";
   $("testOut").style.display = out ? "block" : "none"; $("testOut").textContent = out;
 }
+// One input per param (a select where the app lists choices, a checkbox for a boolean), rebuilt only when the set of
+// keys changes. A change POSTs /params {key: value}; a refused value gets a red outline (.bad).
 function buildParams() {
   const keys = Object.keys(S.params).sort();
   paramsBuilt = keys.join();
@@ -473,6 +521,7 @@ function buildParams() {
   });
   $("params").querySelectorAll("input,select").forEach(el => el.oninput = () => el.dataset.dirty = "1");
 }
+// server values into the inputs, except the focused one and any being edited (data-dirty); and the preset list
 function renderParams() {
   if (Object.keys(S.params).sort().join() !== paramsBuilt) buildParams();
   $("params").querySelectorAll("[data-k]").forEach(el => {
@@ -488,6 +537,7 @@ $("presetLoad").onclick = () => post("/preset", { op: "load", name: $("presetSel
   .then(j => j.ok && say(`preset ${$("presetSel").value} loaded (${j.applied} keys)` + (j.errors.length ? " - rejected: " + j.errors.join("; ") : ""), j.errors.length > 0));
 $("presetBase").onclick = () => post("/preset", { op: "base" }).then(j => j.ok && say("params back to base"));
 
+// everything from S: the header pills, score and loop rate, then the panels and the field
 function render() {
   $("src").textContent = S.source + (S.dry_run_ops ? " · ops dry-run" : "");
   $("mode").textContent = S.mode + (S.test && S.test.robot ? " · " + S.test.robot : "");
@@ -512,11 +562,14 @@ function render() {
   renderRobots(); renderTest(); renderParams(); draw();
 }
 
+// GET /state, render, again 100 ms after the answer. No answer: DISCONNECTED in the mode pill, the last state stays.
+// A render() that throws lands in the same catch and also shows DISCONNECTED. No timeout: a hung app stops the updates.
 async function poll() {
   try { S = await (await fetch("/state")).json(); render(); }
   catch (e) { $("mode").textContent = "DISCONNECTED"; $("mode").className = "pill"; }
   setTimeout(poll, 100);
 }
+// the Runs list: GET /runs every 2 s, each run a link to its summary.json; a failed fetch is ignored
 async function pollRuns() {
   try {
     const runs = await (await fetch("/runs")).json();
@@ -533,6 +586,7 @@ async function pollRuns() {
   } catch (e) {}
   setTimeout(pollRuns, 2000);
 }
+// Camera source only: the app's annotated frame (/frame.jpg) under the field, the next one 200 ms after each load
 let frameTimer = null;
 function pollFrame() {
   if (S && S.source === "camera") {

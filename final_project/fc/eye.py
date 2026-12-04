@@ -45,6 +45,33 @@ Sources: a live camera name/index ("phone"), a video file, a folder of images, o
 
     python -m fc.eye --source synthetic --seconds 5       # offline self-check
     python -m fc.eye --source RUN/overhead.mp4 --fast     # replay a recording frame by frame (calibration events)
+
+Map of this file (top to bottom):
+  * constants; size_check / lift_camera / FieldCal / load_cal / save_cal (the saved field calibration);
+  * robot board colours and blob finding (load_robot_colors, board_ring_pixels, find_board);
+  * heading between decoded tags (integrate_cmds, gyro_yaw_at, RobotTrack);
+  * frame sources (LiveSource + its capture child, InprocSource, FakeCamera, VideoSource, FolderSource,
+    SyntheticSource): each has width, height, `latency` (True = a live camera, capture time = receipt -
+    eye_latency_s), read() -> (BGR frame, monotonic receipt time) or (None, None), close();
+  * Eye: the adapter the app uses (SPEC: start(), latest() -> World | None, jpeg()); main() / replay() offline.
+
+Where it sits: source -> Eye.process (fieldcam Perception + the tracking here) -> World (core.py) -> the app loop
+polls Eye.latest() every tick and hands the World to the brain. The app feeds back Eye.note_cmds (commands sent)
+and Eye.gyro_source (Link.gyro) for the heading between tags.
+
+Threads and processes: "fc-eye" (Eye._run, the hot thread: one frame -> one World), "fc-eye-scan" (Eye._scan_loop,
+full-frame tag scan), and for a live camera "fc-eye-camwatch" (LiveSource._watch) plus one capture child process
+(_capture_child, frames through shared memory, a pipe byte per frame) and two reader threads on its output.
+App threads call the public methods (status, jpeg, view_jpeg, ball / robot colour calibration, recalibrate).
+
+Files: reads config/eye_cal.json, ball_color.json, robot_colors.json, robots/<id>.json and fieldcam's own config;
+writes only eye_cal.json (accepted fits, pose re-solves, re-measured tags; a live camera only, unless a path is
+passed).
+
+Units and frames: field frame in metres (origin at the field centre, +x toward the east goal, +y north), yaw in
+radians, wrapped; a robot pose is its body centre and heading. Pixels are (u, v) in the full picture, u right, v
+down; pixel constants are for a 1920 px wide picture and scale with the width. Times are time.monotonic() seconds;
+each observation carries its capture time, World.t is when the frame was processed. Params in degrees end in _deg.
 """
 from __future__ import annotations
 
@@ -214,6 +241,7 @@ def lift_camera(cam, dz: float):
 
 
 def _uneven(heights) -> bool:
+    """True when the heights (m) are not all equal (more than 1e-6 m apart). Empty: False."""
     hs = list(heights)
     return bool(hs) and max(hs) - min(hs) > 1e-6
 
@@ -226,6 +254,7 @@ def _tag_xyz(poses: dict, ids, size: float, heights: dict):
 
 
 def _rms_px(cam, xyz, px) -> float:
+    """RMS distance (px) between the 3D points `xyz` (field frame, m) projected by `cam` and the pixels `px` seen."""
     _, np = _fieldcam()
     return float(np.sqrt(np.mean(np.sum((cam.project(xyz) - np.asarray(px, float).reshape(-1, 2)) ** 2, axis=1))))
 
@@ -254,9 +283,12 @@ class FieldCal:
     lens: str | None = None          # "ultra" / "main": the phone lens the fit was made on (None: unknown / no phone)
 
     def tag_height(self, i: int) -> float:
+        """Height (m) of floor tag i above the floor at this calibration (0 if not recorded)."""
         return float(self.tag_heights.get(i, 0.0))
 
     def camera(self):
+        """This calibration as a fieldcam CameraModel (project: field xyz -> pixel; pixel_to_plane: pixel -> field xy
+        at a height), with the fit error attached."""
         _, np = _fieldcam()
         from fieldcam.camera_model import CameraModel
         cam = CameraModel(np.asarray(self.K, float), np.asarray(self.dist, float),
@@ -265,6 +297,8 @@ class FieldCal:
         return cam
 
     def scaled(self, w: int, h: int) -> "FieldCal":
+        """The same calibration for a w x h picture: K's focal lengths and principal point and the reference pixels
+        scale; the camera pose and the field do not. load_cal only asks for the same aspect ratio."""
         _, np = _fieldcam()
         sw, sh = w / self.size[0], h / self.size[1]
         K = np.array(self.K, float)
@@ -274,6 +308,7 @@ class FieldCal:
                                    size=(int(w), int(h)))
 
     def to_json(self) -> dict:
+        """The eye_cal.json form (version 1); from_json reads it back."""
         _, np = _fieldcam()
         r = lambda v: [round(float(x), 9) for x in np.asarray(v, float).ravel()]   # noqa: E731
         return {"version": 1, "saved": self.saved, "how": self.how, "width": self.size[0], "height": self.size[1],
@@ -383,6 +418,8 @@ def board_ring_pixels(bgr, corners, inner: float = 1.15, outer: float = 1.6, s_m
 
 
 def color_mask(hsv, colors: list[dict]):
+    """0/255 mask of the pixels of `hsv` inside any of the ranges `colors` ([{lo, hi}], OpenCV HSV). None when
+    `colors` is empty."""
     cv2, np = _fieldcam()
     m = None
     for c in colors:
@@ -413,6 +450,7 @@ def find_board(mask, pred, exp_area: float, gate_px: float, offset=(0, 0)):
         d = math.hypot(u - pred[0], v - pred[1])
         if d > gate_px:
             continue
+        # lower is better: distance from the prediction as a share of the gate + |log of the size ratio|
         score = d / max(gate_px, 1.0) + abs(math.log(a / exp_area))
         if best is None or score < best[3]:
             best = (u, v, a, score)
@@ -449,6 +487,7 @@ def gyro_yaw_at(samples, x: float, fresh: float = GYRO_FRESH_S, gap: float = GYR
     t0, y0, w0 = samples[0]
     if x <= t0:
         return y0 - w0 * (t0 - x) if t0 - x <= fresh else None
+    # binary search for the pair with samples[lo].t <= x < samples[hi].t
     lo, hi = 0, len(samples) - 1
     while hi - lo > 1:
         mid = (lo + hi) // 2
@@ -473,24 +512,31 @@ def gyro_turn(samples, a: float, b: float, p: dict | None = None) -> float | Non
 
 
 class RobotTrack:
-    """One robot between decoded tags (hot thread only): last fix, learned board geometry, heading."""
+    """One robot between decoded tags (hot thread only): last fix, learned board geometry, heading.
+
+    A "fix" is a sighting of the robot: its decoded tag (on_tag) or, without one, its coloured board (Eye._track_blob
+    -> carry_yaw). Headings here are in "tag convention": what Eye.tag_pose reports from a decoded tag (yaw offset
+    included), field frame, rad. Times are capture times (monotonic s); positions are the tag centre in field m."""
 
     def __init__(self):
         self.t_tag: float | None = None      # capture time of the last decoded tag
         self.px: tuple | None = None         # (u, v, t) board / tag centre pixel of the last fix
         self.vpx = (0.0, 0.0)                # pixel velocity (px/s)
         self.off = (0.0, 0.0)                # tag centre - board centre, body frame (m), learned
-        self.n_off = 0
+        self.n_off = 0                       # samples averaged into `off` so far
         self.area_k = 1.0                    # board hull area / expected (learned while the tag is seen)
         self.yaw: float | None = None        # heading in tag convention (what Eye.tag_pose returns)
-        self.t_yaw = 0.0
-        self.conf = 0.0
+        self.t_yaw = 0.0                     # the time `yaw` is valid at (last tag or last carry_yaw)
+        self.conf = 0.0                      # heading confidence 0..1: 1 at a decoded tag, decays while carried
         self.travel_bias: dict[str, float] = {}  # walking dir - tag yaw per speed class, learned
         self.fixes: collections.deque = collections.deque(maxlen=40)   # (t, x, y) tag centre (m)
+        # frames by outcome: tag decoded / board fix / board not found / too long since a tag (no blob tracking)
         self.n = {"tag": 0, "blob": 0, "miss": 0, "old": 0}
         self.last: dict = {}                 # what the last carry_yaw did (debug / replay)
 
     def note_px(self, u: float, v: float, t: float) -> None:
+        """Record the fix pixel (u, v) at time t. The pixel velocity is a 50/50 blend of the old one and the step
+        since the previous fix when that was less than 0.3 s ago; after a longer gap it is zero."""
         if self.px is not None and 0.0 < t - self.px[2] < 0.3:
             dt = t - self.px[2]
             k = 0.5
@@ -500,6 +546,7 @@ class RobotTrack:
         self.px = (u, v, t)
 
     def predict_px(self, t: float) -> tuple[float, float]:
+        """Where the fix should show at time t: the last pixel moved on at the pixel velocity for at most 0.3 s."""
         dt = min(max(0.0, t - self.px[2]), 0.3)
         return self.px[0] + self.vpx[0] * dt, self.px[1] + self.vpx[1] * dt
 
@@ -512,6 +559,7 @@ class RobotTrack:
         n = len(pts)
         tm = sum(f[0] for f in pts) / n
         xm, ym = sum(f[1] for f in pts) / n, sum(f[2] for f in pts) / n
+        # least-squares slope of x and of y against t = the velocity (m/s)
         stt = sum((f[0] - tm) ** 2 for f in pts)
         vx = sum((f[0] - tm) * (f[1] - xm) for f in pts) / stt
         vy = sum((f[0] - tm) * (f[2] - ym) for f in pts) / stt
@@ -587,6 +635,7 @@ class RobotTrack:
             tau = float(p.get("eye_travel_tau_gyro_s", TRAVEL_TAU_GYRO_S))
         else:
             turn = float(p.get("eye_turn_gain", TURN_GAIN)) * c["turn"]
+            # commanded turn only: confidence also drops 0.15 per rad turned (the real turn departs from the command)
             self.conf = max(0.0, self.conf * math.exp(-dt / YAW_CONF_TAU_S) - 0.15 * abs(turn))
             tau = float(p.get("eye_travel_tau_s", TRAVEL_TAU_S))
         self.yaw = wrap(self.yaw + turn)
@@ -596,7 +645,7 @@ class RobotTrack:
             target = wrap(wk[0] - self._bias(wk[1], p))
             self.last["travel"] = target
             self.yaw = wrap(self.yaw + (1 - math.exp(-dt / tau)) * wrap(target - self.yaw))
-            self.conf = max(self.conf, 0.5)
+            self.conf = max(self.conf, 0.5)   # the travel direction vouches for the heading
         self.t_yaw = t
         return self.yaw
 
@@ -615,6 +664,8 @@ def _mount_keys(rid: str, over: dict, where: str) -> dict:
 
 
 def _fieldcam():
+    """(cv2, numpy), imported on first use, with overhead_perception on sys.path so `import fieldcam...` works.
+    Importing fc.eye itself needs neither."""
     if str(OP) not in sys.path:
         sys.path.insert(0, str(OP))
     import cv2
@@ -663,6 +714,10 @@ PERMISSION_MSG = ("macOS refused the camera (no Camera permission for the app th
 
 
 def _cam_views(np, buf, w: int, h: int):
+    """Numpy views on the capture shared memory `buf` for a w x h picture: (int64 header, float64 header, slots).
+    Layout: byte 0: eight int64 (_HI_*); byte 64: 8 + CAM_SLOTS float64 (_HF_*: time of the last frame, of the last
+    changed picture, then one receipt time per slot); byte _HDR_BYTES: CAM_SLOTS frames of h x w x 3 uint8 (BGR).
+    The child writes, the parent (LiveSource.read) reads; nothing is locked (see read())."""
     hi = np.ndarray((8,), np.int64, buf, 0)
     hf = np.ndarray((8 + CAM_SLOTS,), np.float64, buf, 64)
     slots = [np.ndarray((h, w, 3), np.uint8, buf, _HDR_BYTES + i * w * h * 3) for i in range(CAM_SLOTS)]
@@ -670,6 +725,7 @@ def _cam_views(np, buf, w: int, h: int):
 
 
 def _plain(t: str) -> str:
+    """A camera name for comparing: lower case, the curly apostrophe made straight, trimmed."""
     return t.lower().replace("\u2019", "'").strip()
 
 
@@ -678,6 +734,7 @@ WIRELESS_PHONE_WARNING = ("WARNING: the phone camera is WIRELESS (no phone on US
 
 
 def looks_like_phone(name: str | None) -> bool:
+    """True when the camera name contains one of fieldcam's phone words (iphone, android, camo, ...)."""
     _fieldcam()
     from fieldcam.capture import PHONES
     return bool(name) and any(w in _plain(name) for w in PHONES)
@@ -784,6 +841,9 @@ def set_ultra_wide(name: str) -> dict:
 
 
 def _open_device(dev: dict, w: int, h: int, fps: int):
+    """Open `dev` (from find_device) and ask for w x h at `fps` with a one-frame buffer. Returns a cv2.VideoCapture
+    (AVFoundation for a camera index on macOS), a FakeCamera, or None when it cannot be opened. The camera may
+    still deliver another size: _capture_run scales it or gives up."""
     if "fake" in dev:
         if FakeCamera.control(dev["fake"]).get("mode") == "denied":   # what OpenCV prints without camera access
             print("OpenCV: not authorized to capture video (status 0), requesting...", file=sys.stderr, flush=True)
@@ -832,7 +892,10 @@ def _capture_child(spec_json: str) -> None:
 
 
 def _capture_run(spec: dict, shm) -> None:
-    """The child's work: open the camera and write frames into `shm` until retired. Leaves by sys.exit(code)."""
+    """The child's work: open the camera and write frames into `shm` until retired. Leaves by sys.exit(code):
+    2 = camera not found, 3 = could not open it, 4 = it delivers another aspect ratio. The watchdog thread ends the
+    process (code 0) when the parent is gone or the header names another owner generation.
+    Talks to the parent by JSON lines on stdout (state / lens / stats; LiveSource._on_child)."""
     cv2, np = _fieldcam()
     W, H, gen, parent, fd = spec["w"], spec["h"], spec["gen"], spec["parent"], spec["notify_fd"]
     hi, hf, slots = _cam_views(np, shm.buf, W, H)
@@ -862,6 +925,8 @@ def _capture_run(spec: dict, shm) -> None:
     os.set_blocking(fd, False)
     seq, prev, n, t_copy, t_stats, live = int(hi[_HI_SEQ]), None, 0, 0.0, time.monotonic() + 5.0, False
     while True:
+        # Write into the slot after the newest published one: the reader may still be copying that one.
+        # cap.read(dst) decodes straight into the slot when it can; else the picture is scaled / copied in below.
         slot = (seq + 1) % CAM_SLOTS
         dst = slots[slot]
         ok, img = cap.read(dst)
@@ -879,6 +944,7 @@ def _capture_run(spec: dict, shm) -> None:
             cv2.resize(img, (W, H), dst=dst, interpolation=cv2.INTER_LINEAR)
         elif not np.shares_memory(img, dst):
             np.copyto(dst, img)
+        # frozen-feed check: the green channel of every 8th pixel against the previous frame's (FROZEN_DIFF)
         sig = dst[::8, ::8, 1].astype(np.int16)
         moved = prev is not None and float(np.abs(sig - prev).mean()) >= FROZEN_DIFF
         if moved or prev is None:
@@ -886,9 +952,10 @@ def _capture_run(spec: dict, shm) -> None:
         prev = sig
         hf[_HF_SLOT0 + slot] = t
         hf[_HF_FRAME] = t
-        hi[_HI_W], hi[_HI_H] = sw, sh
+        hi[_HI_W], hi[_HI_H] = sw, sh   # the size the camera delivers (before scaling)
         seq += 1
         hi[_HI_SEQ] = seq   # published last: the reader takes the newest seq's slot
+        # one byte wakes LiveSource.read (it selects on the pipe); a full pipe is fine, the reader drains it
         try:
             os.write(fd, b"\0")
         except (BlockingIOError, OSError):
@@ -905,7 +972,18 @@ def _capture_run(spec: dict, shm) -> None:
 
 class LiveSource:
     """A live camera (name like "phone", index, or stream URL) captured by a child process that is respawned when
-    frames stop or freeze. read() -> (newest frame, monotonic receipt time) or (None, None) after 1 s without one."""
+    frames stop or freeze. read() -> (newest frame, monotonic receipt time) or (None, None) after 1 s without one.
+
+    The constructor blocks until the first moving picture (state "ok") and raises RuntimeError after `wait` s or on
+    a camera permission refusal. `state`:
+      starting     -> the first child is opening the camera
+      ok           -> the current child delivers a moving picture (_on_child "streaming", or _resume)
+      waiting      -> never had a picture and the last child failed or ended (_down); respawn after a back-off
+      reconnecting -> had a picture and lost it (t_down set): a quiet session kept for CAM_KILL_S (_pause), or its
+                      child ended / was killed and a new one is tried (_down); back to ok as above
+      refused      -> macOS refused the camera: final, no more children
+    Threads: _watch (state machine), _read_out / _read_err per child; read() runs on the eye's hot thread. State
+    changes are made under _mu."""
     latency = True
 
     def __init__(self, source, width: int, height: int, fps: int = 30, wait: float | None = 20.0, say=None):
@@ -920,9 +998,13 @@ class LiveSource:
         self._rfd, self._wfd = os.pipe()
         os.set_blocking(self._rfd, False)
         self._mu = threading.Lock()
+        # proc: the current child (None between attempts). gen: owner generation, +1 per child, written to the header;
+        # a child whose generation is no longer there exits. lock_name: the device a named source is locked to.
         self.proc, self.gen, self.lock_name, self.device = None, 0, None, None
         self.state, self._message, self.reason = "starting", f"opening camera {self.source!r}", ""
         self._down_why = ""
+        # reconnects: times the picture came back after a loss; respawns: children started; fails: failures in a row
+        # (picks the back-off, reset by a moving picture)
         self.reconnects = self.respawns = self.fails = 0
         self.camera_size: list | None = None
         self.child_stats: dict = {}
@@ -931,8 +1013,9 @@ class LiveSource:
         self.last_down_s: float | None = None
         self._why = ""                      # the current child's own reason (not connected, wrong size, ...)
         self._live = False                  # the current child delivers a moving picture
+        # header frame count when the current child started / of the last frame read() returned
         self._seq_spawn = self._seq_seen = 0
-        self._t_spawn = self._next_spawn = self._told = 0.0
+        self._t_spawn = self._next_spawn = self._told = 0.0   # child started / earliest next spawn / last console line
         self._t_soft: float | None = None   # a live session went quiet at this time (kept until CAM_KILL_S)
         self._closed = False
         self._stderr: collections.deque = collections.deque(maxlen=5)
@@ -951,12 +1034,15 @@ class LiveSource:
 
     @property
     def message(self) -> str:
+        """One line for the UI; while reconnecting it counts the seconds the camera has been down."""
         if self.state == "reconnecting" and self.t_down is not None:
             return f"camera reconnecting ({time.monotonic() - self.t_down:.0f} s): {self._down_why}"
         return self._message
 
     # ---- the watcher ------------------------------------------------------------------
     def _spawn(self) -> None:
+        """Start a new capture child (a fresh Python running _capture_child) under a new owner generation, with two
+        threads reading its stdout (JSON messages) and stderr. It inherits the write end of the notify pipe."""
         self.gen += 1
         self._hi[_HI_OWNER] = self.gen
         self._seq_spawn = int(self._hi[_HI_SEQ])
@@ -974,6 +1060,7 @@ class LiveSource:
         threading.Thread(target=self._read_err, args=(self.proc,), daemon=True).start()
 
     def _read_out(self, proc, gen: int) -> None:
+        """Thread: the child's stdout, one JSON message per line; a replaced child's messages are dropped."""
         for line in proc.stdout:
             try:
                 msg = json.loads(line)
@@ -983,11 +1070,15 @@ class LiveSource:
                 self._on_child(msg)
 
     def _read_err(self, proc) -> None:
+        """Thread: keeps the child's last five stderr lines (OpenCV / AVFoundation errors) for the down reason."""
         for line in proc.stderr:
             if line.strip():
                 self._stderr.append(line.strip()[:300])
 
     def _on_child(self, msg: dict) -> None:
+        """One message from the current child: stats, the lens report, or its state. "streaming" (a moving picture)
+        is the only way a new child makes the source ok; the first one also locks a camera chosen by name to that
+        device. The failure states only store the reason; _watch acts when the child exits."""
         st = msg.get("state")
         with self._mu:
             if "stats" in msg:
@@ -1034,6 +1125,8 @@ class LiveSource:
         return any(w in text for w in PERMISSION_WORDS)
 
     def _stall(self, now: float) -> str:
+        """Why the running child counts as stalled at `now`, or "". A child that has been live: no frame for
+        CAM_STALL_S or the same picture for CAM_FROZEN_S. One that has not: nothing moving CAM_OPEN_S after its start."""
         if self._live:   # this child has delivered a moving picture: watch its frames
             gap, frozen = now - float(self._hf[_HF_FRAME]), now - float(self._hf[_HF_CHANGED])
             if gap > CAM_STALL_S:
@@ -1052,6 +1145,9 @@ class LiveSource:
         return ""
 
     def _down(self, why: str) -> None:
+        """A child ended or was killed (or could not be started): set the earliest next spawn from the back-off
+        table, set state and message, and tell the console (at once on a loss, then at most every 8 s). A permission
+        refusal is final: state "refused", no more spawns."""
         if self._closed:
             return
         with self._mu:
@@ -1085,6 +1181,8 @@ class LiveSource:
             self._say(f"camera lost ({why}): waiting for the same session (restart after {CAM_KILL_S:.0f} s)")
 
     def _resume(self) -> None:
+        """The paused session delivers moving pictures again: back to ok, counted as a reconnect (the eye then marks
+        its calibration unverified, Eye._after_reconnect)."""
         with self._mu:
             if self.t_down is None:
                 return
@@ -1118,6 +1216,10 @@ class LiveSource:
             self._down(why)
 
     def _watch(self) -> None:
+        """Watcher thread, every 50 ms. Child exited -> _end / _down with its reason. Child running and stalled
+        (_stall): a live one is first only reported down (_pause) and kept up to CAM_KILL_S; after that, or when it
+        never went live, it is retired (owner generation -1) and killed. No child, not refused and the back-off
+        over -> spawn the next one."""
         while not self._closed:
             now = time.monotonic()
             p = self.proc
@@ -1152,6 +1254,10 @@ class LiveSource:
 
     # ---- for the eye --------------------------------------------------------------------
     def read(self):
+        """The newest frame not returned before: (a copy, the child's monotonic time right after the camera read),
+        or (None, None) after 1 s without one or once closed. Lock-free: the copy is good when, afterwards, at most
+        one newer frame has been published (the writer is then filling another slot) and the slot's time is
+        unchanged; else it is taken again. Sleeps on the notify pipe (at most 50 ms a time) while there is no frame."""
         t_end = time.monotonic() + 1.0
         hi, hf, slots = self._hi, self._hf, self._slots
         while not self._closed and slots:
@@ -1178,6 +1284,8 @@ class LiveSource:
         return None, None
 
     def health(self) -> dict:
+        """Camera state for Eye.status()["camera"]: state, message, device and lock, pinned and delivered size,
+        reconnects / respawns, last loss reason, seconds down now and last time, child pid and stats, lens."""
         now = time.monotonic()
         p = self.proc
         return {"state": self.state, "capture": "child", "message": self.message, "device": self.device,
@@ -1189,6 +1297,8 @@ class LiveSource:
                 "pid": p.pid if p is not None else None, "child": dict(self.child_stats), "lens": self.lens}
 
     def close(self) -> None:
+        """Retire and kill the child, close the pipe, unlink the shared memory. A second call does nothing (it is
+        also registered with atexit)."""
         if self._closed:
             return
         self._closed = True
@@ -1230,6 +1340,7 @@ class InprocSource:
         frame, receipt, self.n = self.g.read(self.n)
         if frame is None:
             return None, None
+        # FrameGrabber stamps the receipt in wall time (time.time()); the eye works in monotonic time
         return frame, time.monotonic() - (time.time() - receipt)
 
     def health(self) -> dict:
@@ -1251,6 +1362,7 @@ class FakeCamera:
 
     @staticmethod
     def control(ctl: str) -> dict:
+        """The control file as a dict ({} while missing or half written)."""
         try:
             return json.loads(Path(ctl).read_text())
         except (OSError, ValueError):
@@ -1258,6 +1370,7 @@ class FakeCamera:
 
     @staticmethod
     def find(source: str, lock: str | None) -> tuple[dict | None, str]:
+        """find_device for a "fake:" source: the device dict (key "fake" = the control file) or (None, why)."""
         ctl = source[len("fake:"):]
         c = FakeCamera.control(ctl)
         name = c.get("name", "Fake iPhone Camera")
@@ -1277,6 +1390,7 @@ class FakeCamera:
         pass
 
     def _picture(self, c: dict):
+        """(base picture, two noise patterns for every 8th pixel), cached per (image file, size)."""
         np = self.np
         w, h = c.get("size", (1920, 1080))
         key = (c.get("image"), w, h)
@@ -1287,12 +1401,14 @@ class FakeCamera:
                 img = np.repeat(np.tile(np.linspace(30, 220, w, dtype=np.uint8), (h, 1))[:, :, None], 3, axis=2)
             elif img.shape[:2] != (h, w):
                 img = cv2.resize(img, (w, h), interpolation=cv2.INTER_AREA)
-            img = np.clip(img, 0, 250).astype(np.uint8)
+            img = np.clip(img, 0, 250).astype(np.uint8)   # head-room for the 0..3 noise added in read() (no uint8 wrap)
             sub = img[::8, ::8].shape
             self._base = (key, img, [np.random.default_rng(i).integers(0, 4, sub, dtype=np.uint8) for i in range(2)])
         return self._base[1], self._base[2]
 
     def read(self, out=None):
+        """cv2.VideoCapture.read stand-in, paced at the control file's fps: (ok, frame), behaving as `mode` says.
+        The two noise patterns alternate per new frame, so consecutive pictures differ unless the mode is "freeze"."""
         c = self.control(self.ctl)
         mode = c.get("mode", "ok")
         time.sleep(max(0.0, self.next - time.monotonic()))
@@ -1365,7 +1481,7 @@ class SyntheticSource:
     """fieldcam's renderer: corner tags 0-3 on the fc field corners, robots driving known paths.
     `truth` holds the exact poses of the last frame for checking the Eye."""
     latency = False
-    HFOV = 64.0
+    HFOV = 64.0   # the rendered camera's horizontal lens angle, deg
 
     def __init__(self, cfg: dict, field: Field, robots: list[RobotCfg], width=1920, height=1080):
         import copy
@@ -1384,6 +1500,7 @@ class SyntheticSource:
         self.next = time.monotonic()
 
     def poses(self, t: float) -> tuple[dict, tuple]:
+        """The scripted truth t s after the start: ({robot id: (x, y, yaw)}, ball (x, y)), field frame."""
         out = {}
         for i, r in enumerate(self.robots):
             if i == 0:   # circle, facing along the path
@@ -1409,6 +1526,16 @@ class SyntheticSource:
 
 # ---------------------------------------------------------------------------------------
 class Eye:
+    """Camera -> World adapter (SPEC `fc.eye.Eye`); the app makes one.
+
+    start() launches the hot thread (_run): it opens the source (_setup), then turns each new frame into a World
+    (process) and publishes it under _lock for latest(). The scan thread (_scan_loop) runs full-frame tag scans on
+    the newest frame (_scan_cv / _scan_slot) and hands robot-tag seeds and floor tags to the hot thread under
+    _seed_lock. _cmd_lock guards the commands the app notes (note_cmds); _cal_lock the detectors of robot_calibrate.
+    fieldcam's Perception (self.perc) does the per-frame detection and drawing; here its tag and ball detectors are
+    replaced by _detect_tags / _detect_ball (crops around the last sightings) and its camera comes from a FieldCal
+    (_install). latest() is None without a calibration, without frames, or after a perception error."""
+
     def __init__(self, field: Field, robots: list[RobotCfg], params: dict, source="phone",
                  width: int = 1920, height: int = 1080, ball_color_path: Path | None = CONFIG / "ball_color.json",
                  robot_colors_path: Path | None = ROBOT_COLORS_PATH, cal_path: Path | None = EYE_CAL_PATH,
@@ -1509,6 +1636,12 @@ class Eye:
         self.cal_path = None if cal_path is None or (Path(cal_path) == EYE_CAL_PATH and not live) else Path(cal_path)
         self.cal: FieldCal | None = None
         self._refit: dict | None = None     # operator re-fit request (recalibrate -> eye thread)
+        # calmon: the calibration monitor (_cal_check). state / why: none | unverified | ok | suspect and the operator
+        # line; source: where the calibration came from; shift: {tag: px from its pixel at calibration}; resid: {tag:
+        # px from where the camera model puts it}; since: {tag: (first, last time seen shifted)}; ignored: {tag: shift
+        # px} tags taken as moved; cam_since: when the camera first looked moved; hist: {ignored tag: recent centres}
+        # for _readopt; checked: time of the last check; resolves: pose re-solves done; events: the last 20 (wall time,
+        # text). Added later: recent {tag: (t, corners)} and resolve_fail (why the last re-solve failed).
         self.calmon = {"state": "none", "why": "not calibrated yet", "source": None, "shift": {}, "resid": {},
                        "since": {}, "ignored": {}, "cam_since": None, "hist": {}, "checked": None, "resolves": 0,
                        "events": collections.deque(maxlen=20)}
@@ -1573,6 +1706,8 @@ class Eye:
             self._cal_state("none", "eye_floor_size changed: re-fitting from the four corner tags")
 
     def _open_source(self):
+        """The frame source for source_name: "synthetic", an image folder, a video file, else a live camera (child
+        capture, or in-process when capture is "inproc")."""
         s, (w, h) = self.source_name, self.src_size
         if s == "synthetic":
             return SyntheticSource(self.cfg, self.field, self.robots, w, h)
@@ -1584,6 +1719,8 @@ class Eye:
         return InprocSource(s, w, h) if self.capture == "inproc" else LiveSource(s, w, h)
 
     def _setup(self) -> None:
+        """Open the source, build fieldcam's Perception at its picture size, install the crop detectors and load
+        eye_cal.json when there is one (state "unverified"). Raises when the source cannot be opened; _run retries."""
         import fieldcam.pipeline as pipeline
         from fieldcam.pipeline import Perception
         self.src = self._open_source()
@@ -1638,13 +1775,17 @@ class Eye:
         self.perc.ball_det.detect = self._detect_ball
 
     def _tracking(self) -> bool:
+        """True while calibrated and not inside a fit: the crop detectors and the background scan serve. Otherwise
+        the hot thread runs the full-frame detector itself."""
         return bool(self.perc is not None and self.perc.calibration_valid and not self._in_cal)
 
     def _add(self, stage: str, t0: float) -> None:
+        """Add the time since t0 (perf_counter) to this frame's timer for `stage` (hot thread)."""
         self._tm[stage] = self._tm.get(stage, 0.0) + time.perf_counter() - t0
 
     @staticmethod
     def _find(det, img, want: set[int]) -> dict:
+        """{tag id: 4 corners (image pixels)} of the ids in `want` that `det` decodes in `img`."""
         corners, ids, _ = det.detectMarkers(img)
         return {} if ids is None else {int(i): c.reshape(4, 2) for c, i in zip(corners, ids.ravel()) if int(i) in want}
 
@@ -1661,8 +1802,10 @@ class Eye:
         crop = gray[y0:y1, x0:x1]
         for s in scales:
             img = crop if s == 1 else cv2.resize(crop, None, fx=s, fy=s, interpolation=cv2.INTER_CUBIC)
+            # at 1x only the first (standard) detector; enlarged, the relaxed one too
             for det in (dets[:1] if s == 1 else dets):
                 for tid, c in self._find(det, img, want - found.keys()).items():
+                    # enlarged crop -> full frame: scale about pixel centres (the +-0.5), then add the crop origin
                     found[tid] = ((c + 0.5) / s - 0.5 + [x0, y0]).astype(np.float32)
                 if not want - found.keys():
                     return found
@@ -1696,6 +1839,8 @@ class Eye:
             self._add("tags", t0)
 
     def _note_seeds(self, tags: dict, t: float) -> None:
+        """Remember where each robot tag in `tags` showed (centre pixel, receipt time t): the next crops look there.
+        Called by both threads; an older sighting never replaces a newer one."""
         with self._seed_lock:
             for tid in self._robot_tags & tags.keys():
                 old = self._seeds.get(tid)
@@ -1751,6 +1896,7 @@ class Eye:
         return next_deep
 
     def _scan_ms(self, stage: str, t0: float) -> None:
+        """Scan-thread stage time since t0 into stage_ms, smoothed 0.8 old / 0.2 new."""
         ms = (time.perf_counter() - t0) * 1000
         self.stage_ms[stage] = round(ms if stage not in self.stage_ms else 0.8 * self.stage_ms[stage] + 0.2 * ms, 2)
 
@@ -1777,6 +1923,8 @@ class Eye:
             self._add("ball", t0)
 
     def _ball_crop(self, bgr, roi_mask, r, radius_at, centre):
+        """The full-resolution ball detector on a square crop around pixel `centre` (half side 4 ball radii, at least
+        120 px at 1920): (u, v, radius px) in full-frame pixels, or None."""
         half = max(4.0 * r, 120.0 * self._px)
         for _ in range(2):   # re-centre once if the ball sits near the crop edge
             h, w = bgr.shape[:2]
@@ -1795,6 +1943,8 @@ class Eye:
         return det
 
     def _ball_locate(self, bgr, roi_mask, r, radius_at):
+        """Whole-field ball search at half resolution (the field mask is shrunk once per mask): (u, v, radius px)
+        scaled back to full-frame pixels, or None."""
         cv2, k = self.cv2, 0.5
         small = cv2.resize(bgr, None, fx=k, fy=k, interpolation=cv2.INTER_AREA)
         key = id(roi_mask)
@@ -1901,6 +2051,7 @@ class Eye:
         try:
             if not sp.has_calibrated_intrinsics:
                 best = None
+                # lens sweep: 30-120 deg in 3 deg steps, then +-2.5 deg around the best in 0.5 deg steps
                 for angles in ([float(a) for a in range(30, 121, 3)], None):
                     for a in angles or [best[1] + 0.5 * k for k in range(-5, 6)]:
                         sp.K, sp.dist = default_intrinsics(w, h, a)
@@ -1974,6 +2125,7 @@ class Eye:
                         "re-fitting from the four corner tags", log=True)
 
     def _robot_tag_ids(self) -> set[int]:
+        """The configured robots' tag ids; every other tag in view is a floor tag."""
         return {rc["tag_id"] for rc in self.cfg["robots"].values()}
 
     def _install(self, cal: FieldCal) -> None:
@@ -1994,6 +2146,7 @@ class Eye:
         self.calmon["recent"] = {}   # sightings judged against the previous calibration
 
     def _save_cal(self) -> None:
+        """Write the live calibration to cal_path (none: nothing). A write error becomes a monitor event, not a raise."""
         if self.cal_path is None or self.cal is None:
             return
         try:
@@ -2002,6 +2155,7 @@ class Eye:
             self._cal_event(f"could not save {self.cal_path}: {e}")
 
     def _cal_event(self, text: str) -> None:
+        """Append (wall time, text) to the monitor's events (the last 5 go to cal_status) and print it."""
         self.calmon["events"].append((round(time.time(), 1), text))
         print(f"[eye] {text}", flush=True)
 
@@ -2063,6 +2217,7 @@ class Eye:
             return
         from fieldcam.pipeline import _quad_center
         rec = m.setdefault("recent", {})
+        # judge each floor tag by its latest sighting of the last RECENT_S (one scan rarely decodes all four)
         rec.update({i: (t, c) for i, c in floor.items() if i in cal.tags})
         for i in [i for i, (tt, _) in rec.items() if t - tt > RECENT_S]:
             del rec[i]
@@ -2073,6 +2228,8 @@ class Eye:
         k = cal.size[0] / 1920.0
         lim = float(self.params.get("eye_tag_moved_px", TAG_MOVED_PX)) * k
         cam = self.perc.cam
+        # shift: the seen centre against its pixel at calibration (this decides "moved");
+        # resid: against where the camera model puts the tag (reported only, status calib_err_px)
         shift = {i: float(np.hypot(*(obs[i] - cal.ref[i]))) for i in obs}
         proj = cam.project([[cal.tags[i][0], cal.tags[i][1], cal.tag_height(i)] for i in obs])
         m["resid"] = {i: round(float(np.hypot(*(obs[i] - p))), 2) for i, p in zip(obs, proj)}
@@ -2084,6 +2241,7 @@ class Eye:
         live = [i for i in obs if i not in m["ignored"]]
         sh = sorted(i for i in live if shift[i] > lim)
         ok = sorted(i for i in live if shift[i] <= lim)
+        # since[tag] = (first, last) time seen shifted; dropped once seen in place, or not seen shifted for MOVED_S
         since = m["since"]
         for i in sh:
             since[i] = (since.get(i, (t, t))[0], t)
@@ -2218,6 +2376,13 @@ class Eye:
 
     # ---- per frame ---------------------------------------------------------------------
     def process(self, frame, t_recv: float) -> World | None:
+        """One BGR frame received at monotonic t_recv -> World (hot thread; replay() calls it inline). In order:
+        live knob changes (corner-tag size and heights, robot mount files); a pending operator re-fit, else the first
+        fit when there is no calibration; fieldcam's detection (tags through _detect_tags, ball through
+        _detect_ball); the floor-tag monitor; per robot a decoded tag (pose from the tag, heading fused) or else its
+        board blob; the ball (position on the plane at ball-radius height, velocity from BallVelocity).
+        Returns None while there is no valid calibration. A robot / ball not measured in this frame is still
+        reported with its old capture time for KEEP_ROBOT_S / KEEP_BALL_S."""
         perc = self.perc
         now = time.monotonic()
         mount = self.mount()
@@ -2226,6 +2391,7 @@ class Eye:
         if self.robots_dir is not None and now >= self._next_over:
             self._next_over = now + ROBOT_OVER_CHECK_S
             self._reload_robot_over()
+        # capture time: a live camera's picture is taken eye_latency_s before it arrives here
         t_cap = t_recv - (self.params.get("eye_latency_s", 0.12) if self.src.latency else 0.0)
         self._t_frame = t_recv
         req = self._refit
@@ -2279,6 +2445,7 @@ class Eye:
         robots = {k: v for k, v in self._last.items() if t_cap - v.t < KEEP_ROBOT_S}
         ball = None
         px = perc.debug.get("ball_px")
+        # what this very frame measured (for the timing trace / eye_bench)
         self._seen = {"ball": px is not None, **{k: v.t == t_cap for k, v in robots.items()}}
         if px is not None:
             bx, by = (float(v) for v in cam.pixel_to_plane([px[:2]], perc.cfg["ball"]["radius"])[0])
@@ -2300,6 +2467,7 @@ class Eye:
                     q.append((t, *((c.vx, c.vy, c.wz) if hasattr(c, "vx") else tuple(c[:3]))))
 
     def _gyro(self, rid: str) -> list:
+        """Measured yaw samples [(t, yaw, wz)] of a robot from gyro_source; [] without a source or when it fails."""
         src = self.gyro_source
         if src is None:
             return []
@@ -2309,6 +2477,7 @@ class Eye:
             return []
 
     def _cmd_list(self, rid: str) -> list:
+        """A copy of the commands noted for a robot, oldest first: [(t, vx, vy, wz)]."""
         with self._cmd_lock:
             return list(self._cmds.get(rid, ()))
 
@@ -2324,6 +2493,8 @@ class Eye:
         return area, math.sqrt(area)
 
     def _board_in(self, frame, colors, pred, exp_area: float, gate_px: float):
+        """The board blob of `colors` near pixel `pred`: colour mask of a crop reaching gate_px + 0.9 board sides
+        each way, small gaps closed, then find_board. (u, v, hull area, score) in full-frame pixels, or None."""
         cv2 = self.cv2
         side = math.sqrt(exp_area)
         half = gate_px + 0.9 * side
@@ -2375,6 +2546,7 @@ class Eye:
         cam, h = self.perc.cam, mount["tag_height"]
         pred = tr.predict_px(t)
         exp, side = self._board_px(cam, pred, h)
+        # search gate in metres, grown with the time since the last fix; side / board_m turns it into pixels
         gate_m = min(BLOB_GATE_M + BLOB_SPEED * (t - tr.px[2]), BLOB_GATE_MAX_M)
         b = self._board_in(frame, colors, pred, exp * tr.area_k, gate_m * side / float(p.get("eye_board_m", BOARD_M)))
         if b is None:
@@ -2385,6 +2557,8 @@ class Eye:
         def tag_ctr(yaw):
             cs, sn = math.cos(yaw), math.sin(yaw)
             return bx + cs * tr.off[0] - sn * tr.off[1], by + sn * tr.off[0] + cs * tr.off[1]
+        # The fix goes in first with the old heading so carry_yaw's travel fit includes it; then it is rewritten
+        # with the carried heading (the tag centre sits `off` from the board centre along the heading).
         tr.fixes.append((t, *tag_ctr(tr.yaw)))
         yaw = tr.carry_yaw(t, self._cmd_list(rid), p, self._gyro(rid))
         cx, cy = tag_ctr(yaw)
@@ -2407,6 +2581,8 @@ class Eye:
         return float(ctr[0] - math.cos(yaw) * ox), float(ctr[1] - math.sin(yaw) * ox), yaw
 
     def _annotate(self, frame, world: World | None) -> bytes | None:
+        """/frame.jpg: fieldcam's debug drawing of the frame with the eye message, at most 1280 px wide, JPEG
+        quality 70. None when the encode fails."""
         cv2 = self.cv2
         try:
             out = self.perc.draw(frame, self._state) if getattr(self, "_state", None) else frame.copy()
@@ -2420,8 +2596,10 @@ class Eye:
         return buf.tobytes() if ok else None
 
     def _run(self) -> None:
-        """Hot thread: newest frame -> World, as fast as frames come. The source keeps only the
-        newest frame (LiveSource's grabber thread), so a slow frame never leaves a backlog."""
+        """Hot thread: newest frame -> World, as fast as frames come. A live source hands over only the
+        newest frame (LiveSource.read takes the capture child's latest slot), so a slow frame never leaves a
+        backlog. Opening the source is retried every 2 s. No frame -> the World is cleared; a repeated picture ->
+        the last World stays (and ages); otherwise process(), publish, wake the scan thread, record timings."""
         while not self._stop and self.src is None:
             try:
                 self._setup()
@@ -2532,10 +2710,13 @@ class Eye:
 
     # ---- public (SPEC) -------------------------------------------------------------------
     def start(self) -> "Eye":
+        """Start the hot thread (daemon) and return self. The source is opened on that thread."""
         threading.Thread(target=self._run, daemon=True, name="fc-eye").start()
         return self
 
     def latest(self) -> World | None:
+        """The newest World, or None: not calibrated, no frame (camera lost) or a perception error. During a frozen
+        picture the last World is returned unchanged: callers judge each observation by its capture time."""
         with self._lock:
             return self._world
 
@@ -2599,6 +2780,8 @@ class Eye:
         return out
 
     def status(self) -> dict:
+        """What the UI and the run log show about the eye: source, message, fps, calibration (cal_status), mounts,
+        observation ages (s), paused, per-robot source (tag / blob), camera health, per-stage times (ms)."""
         w = self.latest()
         now = time.monotonic()
         return {"source": self.source_name, "message": self.message, "frames": self.frames,
@@ -2648,6 +2831,7 @@ class Eye:
         return float(f["length"]), float(f["width"])
 
     def ball_colors(self) -> list[dict]:
+        """The ball's colour ranges in use: [{lo: [h, s, v], hi: [h, s, v]}] in OpenCV HSV."""
         return [{"lo": [int(x) for x in c["lo"]], "hi": [int(x) for x in c["hi"]]} for c in self.cfg["ball"]["colors"]]
 
     def set_ball_colors(self, colors: list[dict]) -> None:
@@ -2658,6 +2842,8 @@ class Eye:
             self.perc.ball_det.ranges = [(np.array(c["lo"], np.uint8), np.array(c["hi"], np.uint8)) for c in colors]
 
     def _cal_frame(self):
+        """(a copy of the latest frame, the in-field mask or None when not calibrated) for the colour calibrations.
+        ValueError before the first frame."""
         frame, _ = self.frame()
         if frame is None:
             raise ValueError("no camera frame yet")
@@ -2716,6 +2902,8 @@ class Eye:
         return out
 
     def _board_candidates(self, frame, roi, colors, rid: str | None = None) -> int:
+        """How many blobs of `colors` in the field are board-sized: hull area within BLOB_AREA of the board area
+        expected at that spot (robot `rid`'s tag height)."""
         cv2 = self.cv2
         m = color_mask(cv2.cvtColor(frame, cv2.COLOR_BGR2HSV), colors)
         if roi is not None:
@@ -2762,6 +2950,7 @@ class Eye:
         return out
 
     def close(self) -> None:
+        """Ask both threads to stop and close the source (a live source kills its capture child)."""
         self._stop = True
         with self._scan_cv:
             self._scan_cv.notify_all()

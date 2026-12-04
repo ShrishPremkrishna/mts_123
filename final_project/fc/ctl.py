@@ -69,6 +69,17 @@ import time
 import urllib.error
 import urllib.request
 
+# The module docstring above is printed as the --help text (build_parser): notes for readers of the code go here.
+#
+# fc.ctl never talks to a robot or the camera. Every command is one or more HTTP calls to the running app
+# (fc/app.py make_handler): GET /state (the whole picture, App.state), /runs, /runs/<run>/summary.json, /api/ops,
+# /ball_track; POST /action (stop, estop, test, teleop: App.action), /robot (fcctl over ssh, run by the app:
+# App.robot_op), /preset, /params, /api/op (the named operations of fc/ops.py), /ballcal, /robotcal. Replies are
+# JSON; a refused POST comes back as {"ok": false, "error": ...} with a 4xx status.
+# No threads: a command that starts something (a test, a robot op) polls /state until it has ended.
+# On the camera source ready / getup / down / test / drive / show move real robots.
+# Units on the command line: metres, m/s, rad/s, seconds; headings in degrees (the app's JSON has radians).
+
 DEFAULT_URL = "http://127.0.0.1:8800"
 # Test results that end a batch: something stopped the robot, or the operator did.
 HEALTH_RESULTS = {"estop", "estopped", "imu_bad", "mux_lost", "loop_error", "edge", "stopped", "replaced"}
@@ -88,19 +99,26 @@ SEEN_TESTS = {"step", "deadman", "goto", "push_ball", "goalie", "autoplay"}   # 
 SEEN_WAIT_S, SEEN_MAX_AGE_S = 3.0, 0.3
 
 
+# Exceptions carry the process exit code (main() returns .code).
 class Fail(Exception):
+    """A command failed: the app refused or is unreachable, a check failed, a robot op failed. Exit 1."""
     code = 1
 
 
 class HealthStop(Fail):
+    """Something stopped the robot, or the operator did: a run result that is_health_stop, a lie-down cut short by
+    E-STOP, LOST_TAG_STREAK lost_tag runs in a batch. Exit 3. A Fail, so it ends a batch too."""
     code = 3
 
 
 class Paused(Exception):
+    """A batch stopped at a `pause` line (no terminal, --stop-at-pause, or the operator answered q). Exit 4. Not a
+    Fail: run_batch has already printed the line to resume from, nothing went wrong."""
     code = 4
 
 
 class Usage(Exception):
+    """Bad command line or batch line; also what Parser.error raises instead of argparse's own exit. Exit 2."""
     code = 2
 
 
@@ -127,6 +145,7 @@ def pct(v) -> str:
 
 
 def deg(rad) -> str:
+    """Radians -> whole degrees as text, '-' for None."""
     return "-" if rad is None else f"{math.degrees(rad):.0f}"
 
 
@@ -139,6 +158,7 @@ def pose_str(p) -> str:
 
 
 def short(s, n: int = 120) -> str:
+    """One line: every run of whitespace (newlines too) becomes one space; cut to n characters with '...'."""
     s = " ".join(str(s).split())
     return s if len(s) <= n else s[: n - 3] + "..."
 
@@ -152,6 +172,7 @@ def parse_value(s: str):
 
 
 def parse_kv(items: list[str]) -> dict:
+    """['k=v', ...] -> dict, values through parse_value. Raises Usage on an item without '=' or without a key."""
     out = {}
     for it in items:
         k, sep, v = it.partition("=")
@@ -162,6 +183,7 @@ def parse_kv(items: list[str]) -> dict:
 
 
 def test_name(name: str) -> str:
+    """The app's test name for a short one (ALIASES: push, imu)."""
     return ALIASES.get(name, name)
 
 
@@ -204,12 +226,14 @@ def is_health_stop(s: dict | None) -> bool:
 
 
 def fmt_pass(p) -> str:
+    """A summary's "pass" field -> text. It is one bool, or a dict of named checks; None shows as '-'."""
     if isinstance(p, dict):
         return " ".join(f"{k}={'-' if v is None else 'ok' if v else 'FAIL'}" for k, v in p.items())
     return "-" if p is None else ("ok" if p else "FAIL")
 
 
 def run_test_name(s: dict, run: str | None) -> str:
+    """The test's name: from the summary, else from the run folder name (runlog.RunLog names the folders)."""
     if s.get("test"):
         return s["test"]
     if not run or "-" not in run:
@@ -261,6 +285,7 @@ def autoplay_line(t: dict) -> str:
 
 
 def robot_line(rid: str, m: dict) -> str:
+    """One robot's block of the run metrics (runlog.Metrics.summary) -> one line."""
     return (f"{rid}: seen {num(m.get('seen_frac'))} path {num(m.get('path_m'))}m stale {num(m.get('stale_stops'))}"
             f" rev {num(m.get('wz_reversals'))}/{num(m.get('fast_reversals'))}fast spin {num(m.get('spin_frac'))}"
             f" vx_rev {num(m.get('vx_rev_per_min'))}/min useless {pct(m.get('vx_rev_useless'))}"
@@ -306,6 +331,8 @@ def fmt_summary(s: dict | None, run: str | None = None, run_dir: str | None = No
 
 
 def robot_status_line(rid: str, st: dict) -> list[str]:
+    """One robot's part of /state -> its status line (health, link, IMU, latches, stack caps, pose, last robot op),
+    then one `warn:` line per stack warning (app.stack_info)."""
     play = ((st.get("play") or {}).get("robots") or {}).get(rid) or {}
     h = play.get("health") or {}
     L = (st.get("link") or {}).get(rid)
@@ -355,6 +382,8 @@ def calib_word(eye: dict) -> str:
 
 
 def fmt_status(st: dict) -> list[str]:
+    """/state -> the `status` lines: a header (source, mode, test, preset, loop, ball), the camera line when there is
+    an eye, the lines of each active robot, then the estop / down / camera / calibration banners."""
     t = st.get("test")
     tdesc = "-"
     if t:
@@ -430,6 +459,7 @@ def pi_heat_line(st: dict) -> str | None:
 
 
 def progress_line(obj: dict) -> str:
+    """One fcctl JSON progress line (ready, getup and down stream them) -> one indented text line."""
     el = obj.get("elapsed")
     el = f"{el:6.1f}s" if isinstance(el, (int, float)) else "      -"
     bad = " FAIL" if obj.get("ok") is False else ""
@@ -439,6 +469,8 @@ def progress_line(obj: dict) -> str:
 
 
 def json_lines(text: str) -> list[tuple[str, dict]]:
+    """The lines of `text` that are JSON objects, as (raw line, object). A robot op's output mixes fcctl's JSON lines
+    with plain text: everything else is skipped."""
     out = []
     for raw in (text or "").splitlines():
         try:
@@ -467,6 +499,8 @@ def _is_num(s: str) -> bool:
 
 
 def parse_batch(text: str) -> list[tuple[int, list[str]]]:
+    """Batch file text -> [(1-based line number, argv)]. Blank lines and `#` comments (a whole line or the end of
+    one) are dropped; quoting as in a shell (shlex). Raises Usage with the line number on a bad quote."""
     out = []
     for i, line in enumerate(text.splitlines(), 1):
         s = line.strip()
@@ -548,10 +582,16 @@ def check_robot(st: dict, rid: str, ball: bool = False, yaw: float | None = None
 # HTTP client
 # ---------------------------------------------------------------------------------------
 class Client:
+    """JSON over HTTP to the running app, one request at a time. Not thread safe (post() swaps self.timeout for the
+    length of a call); ctl has one thread."""
+
     def __init__(self, url: str = DEFAULT_URL, timeout: float = 8.0):
         self.url, self.timeout = url.rstrip("/"), timeout
 
     def _open(self, req):
+        """Send, return the decoded JSON reply. An HTTP error with a JSON body is returned like a normal reply (the
+        app answers a refused POST with {"ok": false, ...} and a 4xx status). Any other HTTP error, and an app that
+        does not answer, raise Fail."""
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as r:
                 return json.loads(r.read() or b"null")
@@ -567,6 +607,8 @@ class Client:
         return self._open(urllib.request.Request(self.url + path))
 
     def post(self, path: str, body: dict, timeout: float | None = None) -> dict:
+        """POST a JSON object (the app refuses every other content type). `timeout` (s) replaces the default for this
+        call only. Always a dict: a reply that is not a JSON object becomes {"ok": False, "error": ...}."""
         req = urllib.request.Request(self.url + path, json.dumps(body).encode(), {"Content-Type": "application/json"})
         old, self.timeout = self.timeout, timeout or self.timeout
         try:
@@ -576,18 +618,24 @@ class Client:
         return res if isinstance(res, dict) else {"ok": False, "error": f"bad reply {res!r}"}
 
     def state(self) -> dict:
+        """GET /state: the app's whole state (App.state), where nearly everything ctl prints comes from."""
         return self.get("/state")
 
 
 # ---------------------------------------------------------------------------------------
 # commands
 # ---------------------------------------------------------------------------------------
+# Every cmd_* takes (client, parsed arguments) and prints its result with say(). Failure is an exception (Fail,
+# HealthStop, Usage) that main() turns into the exit code. Only cmd_test returns a value: the run summary, which
+# run_batch reads.
 def say(*lines: str) -> None:
+    """Print lines, each flushed at once, so piped or captured output shows progress as it happens."""
     for x in lines:
         print(x, flush=True)
 
 
 def need_ok(res: dict, what: str) -> dict:
+    """`res` if the app said ok, else Fail with the app's error text."""
     if not res.get("ok"):
         raise Fail(f"{what}: {res.get('error') or res.get('errors') or res}")
     return res
@@ -598,6 +646,7 @@ def cmd_status(c: Client, a) -> None:
 
 
 def cmd_check(c: Client, a) -> None:
+    """`check`: the RUNBOOK gates for one robot from a single /state read (check_robot). Fail if any gate is bad."""
     ok, notes = check_robot(c.state(), a.robot, ball=a.ball, yaw=a.yaw, fps=a.fps, calib=a.calib, rtt=a.rtt,
                             loss=a.loss, rtt_warn=a.rtt_warn)
     say(f"CHECK {a.robot} {'PASS' if ok else 'FAIL'}: " + " | ".join(notes))
@@ -610,6 +659,8 @@ def cmd_preset(c: Client, a) -> None:
 
 
 def load_preset(c: Client, name: str) -> None:
+    """Load a preset in the app (`base` = back to params.json + defaults). Fail if the app refused, and also if it
+    loaded the preset but rejected some of its keys (the accepted ones are applied)."""
     res = c.post("/preset", {"op": "base"} if name == "base" else {"op": "load", "name": name})
     need_ok(res, f"preset {name}")
     if name == "base":
@@ -622,6 +673,8 @@ def load_preset(c: Client, name: str) -> None:
 
 
 def cmd_set(c: Client, a) -> None:
+    """`set`: change live params. The app applies the valid keys even when it rejects others; any rejection is a
+    Fail."""
     kv = parse_kv(a.pairs)
     if not kv:
         raise Usage("set key=val ...")
@@ -633,6 +686,8 @@ def cmd_set(c: Client, a) -> None:
 
 
 def cmd_ops(c: Client, a) -> None:
+    """`ops`: the app's operation list (GET /api/ops) with what is enabled right now (`avail` of the lite /state).
+    One line per op: name, key, on / off, parameters ([optional]), and why it is off."""
     m, avail = c.get("/api/ops"), (c.get("/state?lite=1") or {}).get("avail", {})
     if a.json:
         print(json.dumps({"version": m.get("version"), "ops": m.get("ops"), "avail": avail}, indent=1))
@@ -649,6 +704,7 @@ SLOW_OPS = {"eye.recalibrate": 20.0}   # ops that block longer than the client's
 
 
 def cmd_op(c: Client, a) -> None:
+    """`op`: run one named operation (POST /api/op) and print the reply as one JSON line. Fail if it was refused."""
     res = c.post("/api/op", {"op": a.name, "args": parse_kv(a.pairs)}, timeout=SLOW_OPS.get(a.name))
     print(json.dumps(res, separators=(",", ":")))
     if not res.get("ok"):
@@ -656,10 +712,13 @@ def cmd_op(c: Client, a) -> None:
 
 
 def cmd_stop(c: Client, a) -> None:
+    """`stop`: the app sends zero speed to every robot at once (App.stop). A running test ends as "stopped"; a
+    running match pauses instead (score kept). Not the E-STOP: legs stay on."""
     need_ok(c.post("/action", {"action": "stop"}), "stop")
     say("STOP sent: zero speed to every robot")
 
 
+# ---- the match: show warmup / kickoff / go / watch ------------------------------------
 SHOW_PHASE = {"kickoff": "KICKOFF: robots walk to their spots", "restart": "PLACE THE BALL", "play": "GO!",
               "paused": "PAUSED", "celebrate": "celebration", "goal": "goal pause", "free_kick": "FREE KICK"}
 FK_RESULT_WORDS = {"goal": "GOAL", "saved": "SAVED", "missed": "no goal", "unclear": "not clear (ball lost)",
@@ -737,6 +796,7 @@ def show_lines(prev: dict, flow: dict | None, last: dict | None) -> list[str]:
 
 
 def clock_str(sec) -> str:
+    """Seconds -> 'm:ss' ('-' if not a number)."""
     if not isinstance(sec, (int, float)):
         return "-"
     s = max(0, int(round(sec)))
@@ -744,6 +804,9 @@ def clock_str(sec) -> str:
 
 
 def watch_match(c: Client, timeout: float = 3600.0) -> dict | None:
+    """Follow the running match: poll the lite /state about 5 times a second, print what changed (show_lines). Returns
+    the app's last_match once it has ended, None after `timeout` s. Fail if no match is running at the start.
+    Ctrl-C only stops the watching (re-raised, exit 130): nothing is sent to the app."""
     prev: dict = {}
     end = time.monotonic() + timeout
     try:
@@ -765,6 +828,9 @@ def watch_match(c: Client, timeout: float = 3600.0) -> dict | None:
 
 
 def cmd_show(c: Client, a) -> None:
+    """`show warmup | kickoff | go | watch`: the demo's ops (show.warmup, match.kickoff, match.start_now) by name.
+    warmup --wait follows it step by step and raises HealthStop if it ended by a health stop; kickoff --wait and
+    watch follow the match (watch_match)."""
     kv = parse_kv(a.pairs)
     if a.what == "warmup":
         res = c.post("/api/op", {"op": "show.warmup", "args": kv})
@@ -803,10 +869,15 @@ def cmd_show(c: Client, a) -> None:
     watch_match(c)
 
 
+# ---- robot stops and robot ops: all through the app, never straight to a robot ---------
 def cmd_estop(c: Client, a) -> None:
+    """`estop`: ask the app for an E-STOP (App.estop: signed e-stop packets first, legs off, latched until Ready /
+    Get up) and report whether each robot confirmed it. `all` = every active robot; the app also stops everyone
+    for an id that is not an active robot. Fail if a robot has not confirmed in time: the operator must act."""
     target = None if a.robot == "all" else a.robot
     res = need_ok(c.post("/action", {"action": "estop", "robot": target}), "estop")
     robots = res.get("robots") or []
+    # 3.5 s: just past the 3 s the app keeps resending the e-stop packet until an ack confirms it (app.ESTOP_RESEND_S)
     end, st = time.monotonic() + 3.5, {}
     while True:
         st = c.state()
@@ -826,6 +897,8 @@ def cmd_estop(c: Client, a) -> None:
 
 
 def cmd_pi(c: Client, a) -> None:
+    """`pi`: one fcctl status on the robot's Pi (through the app, over ssh) -> temperature / load / phase line and the
+    heat line. Fail if the status did not run, has no temperature, or the Pi is at PI_STOP_C or hotter."""
     rid = a.robot
     mode = robot_ops_mode(c.state())
     if mode == "sim":
@@ -889,6 +962,8 @@ def run_op(c: Client, rid: str, body: dict, timeout: float, stream: bool = False
 
 
 def op_error(op: dict) -> str:
+    """The best one-line reason a finished robot op failed: the app's parsed progress line, else the last fcctl JSON
+    line with ok false, else the last plain output line, else the return code."""
     prog = op.get("progress") or next((o for _, o in reversed(json_lines(op.get("out", ""))) if o.get("ok") is False), {})
     err = prog.get("error") or prog.get("msg")
     if not err:
@@ -898,10 +973,21 @@ def op_error(op: dict) -> str:
 
 
 def is_dry(op: dict) -> bool:
+    """True if the app runs with --dry-run-ops: the op printed its command ("DRY-RUN: ...") and a pretend robot's
+    progress (app._dry_robot); nothing reached a robot."""
     return (op.get("out") or "").lstrip().startswith("DRY-RUN") or (op.get("cmd") or "").startswith("echo DRY-RUN")
 
 
 def cmd_ready(c: Client, a) -> None:
+    """`ready`: fcctl ready through the app: stand the robot and re-arm an e-stop latch, or with --home start the
+    stack, which HOMES the legs (robot on the stand).
+
+    The guards before the op, on a real robot: bridge acks mean the stack runs; otherwise fcctl status gives the
+    phase. Without --home a robot whose stack is not running is refused (ready would home it on the floor). With
+    --home a running stack is refused (ready would stand it, not home it). Then one op with confirm=true, progress
+    streamed. After it: an end at `homed` is fine (move the robot to the floor, ready again); any other end but
+    `ready`, or a stack running other caps than asked, is a Fail.
+    Sim: no robot op, only the sim's e-stop latch is cleared. Dry run: the guards are skipped, the app pretends."""
     rid = a.robot
     if a.preset:
         load_preset(c, a.preset)
@@ -929,7 +1015,7 @@ def cmd_ready(c: Client, a) -> None:
             # fcctl ready on a running stack re-arms and STANDS: --home asked for homing, so never stand instead
             raise Fail(f"{rid} stack alive ({'bridge acking' if phase == 'acking' else 'phase ' + phase}): ready"
                        f" --home would re-arm and STAND, not home. Run `down {rid}` first to re-home")
-    timeout = 330
+    timeout = 330   # s; the app gives up on a ready after 300 (app.OP_TIMEOUT_S), so its own result comes first
     pov = {"on": {"pov": True}, "off": {"pov": False}}.get(a.pov or "", {})   # default: on if robots.json has cam_url
     back = {"back_cap": a.back_cap} if a.back_cap is not None else {}
     # home only with --home: otherwise fcctl ready --no-home refuses if the stack died since the check above
@@ -990,6 +1076,9 @@ def cmd_getup(c: Client, a) -> None:
 
 
 def cmd_down(c: Client, a) -> None:
+    """`down`: zero speed first (ends a running test), then fcctl down through the app: the robot lies down and the
+    stack stops (--keep-stack: stays homed). Never sends --force (the app has no such argument). A failed down may
+    leave the robot standing: Fail says so. A lie-down cut short by an E-STOP is a HealthStop."""
     rid = a.robot
     st = c.state()
     if robot_ops_mode(st) == "sim":
@@ -1011,6 +1100,7 @@ def cmd_down(c: Client, a) -> None:
         raise HealthStop(f"down {rid}: lowering aborted by E-STOP ({last['aborted']}); Ready --confirm re-arms")
 
 
+# ---- tests and teleop ------------------------------------------------------------------
 def wait_seen(c: Client, rid: str | None, st: dict | None = None, timeout: float | None = None) -> bool:
     """Wait until the camera sees the robot (fresh observation), so a test does not start inside a tag dropout."""
     end = time.monotonic() + (SEEN_WAIT_S if timeout is None else timeout)
@@ -1046,6 +1136,9 @@ def wait_summary(c: Client, run: str, st: dict | None = None, wait_s: float = 4.
 
 
 def test_timeout(name: str, params: dict, kv: dict | None = None) -> float:
+    """How long `test --wait` waits (s) before it sends STOP, unless --timeout says: the test's own length from the
+    live params plus slack. autoplay: its minutes + 30 s, or no limit with minutes=0 (until stop). Anything else
+    (sim_eval): 900."""
     p = lambda k, d: float(params.get(k, d))  # noqa: E731
     if name == "autoplay":
         m = (kv or {}).get("minutes", 10)
@@ -1062,6 +1155,12 @@ def test_timeout(name: str, params: dict, kv: dict | None = None) -> float:
 
 
 def cmd_test(c: Client, a) -> None:
+    """`test`: start a test in the app (POST /action); with --wait follow it to its end and print the summary.
+
+    For SEEN_TESTS it first waits for a fresh camera sighting of the robot (wait_seen), else it does not start. While
+    waiting: past the timeout it sends STOP and fails; Ctrl-C / SIGTERM also send STOP before leaving. The run has
+    ended when /state shows no test or another run_dir. Returns the summary dict (None without --wait); raises
+    HealthStop when the result is one that should end a batch."""
     name = test_name(a.name)
     kv = parse_kv(a.pairs)
     if name == "imu_test":
@@ -1108,6 +1207,8 @@ def cmd_test(c: Client, a) -> None:
 
 
 def imu_test(c: Client, kv: dict) -> None:
+    """`test imu_test`: not an app test but a robot op (fcctl imu-test on the Pi, through the app). Prints the last
+    5 lines of its output; Fail on a non-zero return code. Skipped in sim."""
     bad = set(kv) - IMU_KEYS
     if bad:
         raise Usage(f"imu_test takes {sorted(IMU_KEYS)}")
@@ -1125,6 +1226,10 @@ def imu_test(c: Client, kv: dict) -> None:
 
 
 def cmd_drive(c: Client, a) -> None:
+    """`drive`: a timed teleop pulse. Starts the app's `drive` test, then sends the speeds every 0.1 s as fractions
+    of the live max_vx / max_vy / max_wz (so they are clipped to those), and ALWAYS ends with STOP (finally:),
+    also on an error or Ctrl-C. The app zeroes the robot by itself if the updates stop (param teleop_timeout_s).
+    If the app refuses an update (the drive run ended under us) the pulse ends early: HealthStop or Fail."""
     rid, secs = a.robot, a.secs
     if not 0 < secs <= 10:
         raise Usage("drive secs in (0, 10]")
@@ -1162,7 +1267,9 @@ def cmd_drive(c: Client, a) -> None:
         raise Fail(f"drive interrupted: {why} (result {result})")
 
 
+# ---- runs and calibration --------------------------------------------------------------
 def cmd_last(c: Client, a) -> None:
+    """`last`: the newest n runs (GET /runs, newest first), at most two lines each."""
     runs = c.get("/runs") or []
     if not runs:
         say("no runs")
@@ -1171,6 +1278,8 @@ def cmd_last(c: Client, a) -> None:
 
 
 def fmt_ballcal(res: dict) -> list[str]:
+    """The app's /ballcal reply -> lines: where the colour was sampled (when the reply has a sample), the HSV range,
+    and how many ball candidates that range finds now (exactly 1 is the goal)."""
     rng = " ".join(f"[{c['lo']}..{c['hi']}]" for c in res.get("colors") or [])
     out = []
     if res.get("how"):
@@ -1185,6 +1294,8 @@ def fmt_ballcal(res: dict) -> list[str]:
 
 
 def cmd_ballcal(c: Client, a) -> None:
+    """`ballcal`: calibrate the ball colour on the live camera frame (at pixel X Y, else auto-find), or --show the
+    current range. --k is passed on as the app's `k` (App.ballcal: MAD multiplier)."""
     if a.show:
         body = {"show": True}
     elif a.xy:
@@ -1197,6 +1308,8 @@ def cmd_ballcal(c: Client, a) -> None:
 
 
 def fmt_robotcal(res: dict) -> list[str]:
+    """The app's /robotcal reply -> lines: the sample (when the reply has one), the HSV range, board-sized blobs in
+    the field (exactly 1 is the goal) and the eye's fix counters by source."""
     rng = " ".join(f"[{c['lo']}..{c['hi']}]" for c in res.get("colors") or []) or "none (no blob tracking)"
     out = []
     if res.get("tag") is not None:
@@ -1212,6 +1325,7 @@ def fmt_robotcal(res: dict) -> list[str]:
 
 
 def cmd_robotcal(c: Client, a) -> None:
+    """`robotcal`: sample one robot's tag-board colour from the live frame (robot still, tag in view), or --show."""
     body = {"robot": a.robot, "show": True} if a.show else {"robot": a.robot, "k": a.k}
     say(*fmt_robotcal(need_ok(c.post("/robotcal", body), "robotcal")))
 
@@ -1220,6 +1334,8 @@ ROLLCAL_POLL_S = 0.5
 
 
 def fmt_rollcal(fit: dict, current) -> list[str]:
+    """ballvel.fit_decel's result -> one line per roll (m/s, m, s, m/s²; `[not used]` = fit_decel rejected it), then
+    the verdict with the `set ball_decel=` command. `current` = the live ball_decel, for comparison."""
     out = []
     for i, r in enumerate(fit.get("rolls") or [], 1):
         out.append(f"  roll {i}: v0 {num(r['v0'])} m/s over {num(r['dist_m'])} m in {num(r['secs'])} s ->"
@@ -1237,7 +1353,7 @@ def fmt_rollcal(fit: dict, current) -> list[str]:
 def cmd_rollcal(c: Client, a) -> None:
     """Collect raw ball sightings while the operator rolls the ball, then fit the deceleration."""
     from .ballvel import fit_decel   # stdlib only
-    first = c.get("/ball_track?since=1e18")
+    first = c.get("/ball_track?since=1e18")   # no point is that new: the reply is just the app's clock, to start from
     if not isinstance(first, dict) or "now" not in first:
         raise Fail("this app has no /ball_track (restart it with the current code)")
     since, pts = first["now"], []
@@ -1273,6 +1389,7 @@ def cmd_rollcal(c: Client, a) -> None:
 
 
 def cmd_sleep(c: Client, a) -> None:
+    """`sleep N`: for batch files."""
     time.sleep(a.secs)
 
 
@@ -1280,11 +1397,16 @@ def cmd_sleep(c: Client, a) -> None:
 # parser, batch, main
 # ---------------------------------------------------------------------------------------
 class Parser(argparse.ArgumentParser):
+    """argparse prints and exits the process on a bad command line; this one raises Usage instead, so run_batch
+    can check every line of a batch file before running any, and main() owns the exit code."""
+
     def error(self, message):
         raise Usage(f"{self.prog}: {message}")
 
 
 def build_parser() -> Parser:
+    """One subparser per command; each sets `fn` to its cmd_* handler (`batch`: None, main() runs run_batch). The
+    help text is the module docstring, printed as written."""
     ap = Parser(prog="python -m fc.ctl", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--url", default=os.environ.get("FC_URL", DEFAULT_URL))
     sub = ap.add_subparsers(dest="cmd", parser_class=Parser)
@@ -1384,6 +1506,13 @@ def build_parser() -> Parser:
 
 
 def run_batch(c: Client, a, ap: Parser, interactive: bool | None = None) -> None:
+    """Run a batch file line by line (format and exit codes: module docstring).
+
+    Every line is parsed before the first one runs. Tests are forced to --wait. A `pause` line: --no-pause sleeps;
+    on a terminal it asks (Enter / q); otherwise it prints the resume command and raises Paused. `interactive`
+    None = decide from stdin and --stop-at-pause (tests pass a value). The first Fail / HealthStop / Usage stops
+    the batch: the resume line is printed here and the exception is marked `_said`, so main() does not print a
+    Fail a second time. LOST_TAG_STREAK lost_tag results in a row become a HealthStop."""
     try:
         text = open(a.file).read()
     except OSError as e:
@@ -1443,15 +1572,22 @@ def run_batch(c: Client, a, ap: Parser, interactive: bool | None = None) -> None
 
 
 def _next_line(steps, lineno: int) -> int:
+    """The file line of the first command after `lineno`: where --from resumes after a pause."""
     later = [ln for ln, _ in steps if ln > lineno]
     return later[0] if later else lineno + 1
 
 
 def _sigterm(*_):
+    """SIGTERM handler: raise KeyboardInterrupt in the main thread, so a kill takes the same way out as Ctrl-C."""
     raise KeyboardInterrupt
 
 
 def main(argv=None) -> int:
+    """Parse, run one command (or a batch), return the exit code: 0 ok, 1 Fail, 2 Usage (also no command: prints the
+    help), 3 HealthStop, 4 Paused, 130 Ctrl-C / SIGTERM.
+
+    On an interrupt only cmd_test and cmd_drive send STOP on their way out. A robot op in flight (ready, getup,
+    down, ...) runs in the app, not here: it goes on after ctl is gone."""
     ap = build_parser()
     try:
         a = ap.parse_args(argv)

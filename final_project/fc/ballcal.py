@@ -5,6 +5,14 @@ and the app saves it to config/ball_color.json, which the Eye loads at startup (
 fieldcam's default pink range in overhead_perception/config/field.yaml).
 
 OpenCV HSV: H 0..179 (a circle: 179 is next to 0), S and V 0..255.
+
+Map of this file: hsv_ranges / sample_disk / widen_for_coverage / find_blob / count_candidates turn a picture and a
+pick into ranges (the Eye's ball_calibrate; robot_calibrate uses hsv_ranges for a tag board's colour); load / save
+read and write ball_color.json; the ball-profiles section (ball_profiles.json, field.json "ball_radius",
+other_ball, set_eye_radius) and overlap_warnings are called by the app. No threads, sockets or state of its own.
+A colour range is a list of boxes {"lo": [h, s, v], "hi": [h, s, v]}, bounds inclusive (cv2.inRange); a hue range
+that wraps 179 -> 0 is two boxes. Pixels (u right, v down) and radii in px are those of the picture passed in;
+ball radii in the profile files are metres.
 """
 from __future__ import annotations
 
@@ -24,6 +32,8 @@ S_FLOOR, V_FLOOR = 50, 40  # never accept greyer / darker than this (carpet, sha
 
 
 def _robust(x: np.ndarray, k: float, min_half: float) -> tuple[float, float]:
+    """(median, half-width) of x: half = k x 1.4826 x MAD (median absolute deviation), at least min_half. Median and
+    MAD instead of mean and std so a few carpet pixels in the sample do not stretch the range."""
     med = float(np.median(x))
     half = max(min_half, k * 1.4826 * float(np.median(np.abs(x - med))))
     return med, half
@@ -38,6 +48,7 @@ def hsv_ranges(hsv_pixels: np.ndarray, k: float = K_MAD) -> list[dict]:
     px = np.asarray(hsv_pixels, float).reshape(-1, 3)
     if len(px) < 10:
         raise ValueError(f"only {len(px)} pixels to calibrate from (need >= 10)")
+    # hue 0..180 -> angle 0..2 pi, so the mean is taken on the circle (hues 178 and 2 average to 0, not to 90)
     ang = px[:, 0] * (2 * math.pi / 180.0)
     mean_h = (math.degrees(math.atan2(np.sin(ang).mean(), np.cos(ang).mean())) / 2.0) % 180.0
     h_rot = (px[:, 0] - mean_h + 90.0) % 180.0
@@ -45,8 +56,10 @@ def hsv_ranges(hsv_pixels: np.ndarray, k: float = K_MAD) -> list[dict]:
     hh = min(hh, 45.0)                      # a ball is one colour family, not half the wheel
     sm, sh = _robust(px[:, 1], k, MIN_HALF[1])
     vm, vh = _robust(px[:, 2], k, MIN_HALF[2])
+    # lower bounds only: median - half, kept inside [S_FLOOR, 230] / [V_FLOOR, 230]
     s_lo = int(max(S_FLOOR, min(sm - sh, 230)))
     v_lo = int(max(V_FLOOR, min(vm - vh, 230)))
+    # undo the rotation: back to real hue, which may now be < 0 or > 179 (the range wraps: two boxes below)
     lo_h = hm - hh + mean_h - 90.0
     hi_h = hm + hh + mean_h - 90.0
     lo_h, hi_h = math.floor(lo_h), math.ceil(hi_h)
@@ -87,6 +100,7 @@ SPILL_MAX = 0.25      # the widening may add at most this x the ball disk's area
 
 
 def _in_range(hsv: np.ndarray, colors: list[dict]) -> np.ndarray:
+    """Bool mask of the HSV picture's pixels inside any of the colour boxes (bounds inclusive)."""
     m = np.zeros(hsv.shape[:2], bool)
     for c in colors:
         m |= cv2.inRange(hsv, np.array(c["lo"], np.uint8), np.array(c["hi"], np.uint8)) > 0
@@ -119,6 +133,7 @@ def widen_for_coverage(hsv: np.ndarray, u: float, v: float, r: float, colors: li
         return colors, {"cover_before": None, "cover": None, "spill_px": 0}
 
     def stats(cols):
+        """(share of the ball's disk in range, count of in-range pixels outside the ball) for the boxes cols."""
         m = _in_range(hsv, cols)
         return float(m[disk].mean()), int(m[away].sum())
 
@@ -134,6 +149,8 @@ def widen_for_coverage(hsv: np.ndarray, u: float, v: float, r: float, colors: li
         want = _floors(colors, np.quantile(ball[:, 1], q), np.quantile(ball[:, 2], q))
         if stats(want)[0] >= target:
             break
+    # (no quantile reached the target: the q 0.05 floors are used anyway)
+    # the first box's floors stand for all: hsv_ranges gives every box of one pick the same S / V floor
     s0, v0 = colors[0]["lo"][1], colors[0]["lo"][2]
     s1, v1 = want[0]["lo"][1], want[0]["lo"][2]
     for f in (1.0, 0.8, 0.6, 0.4, 0.2):       # too much outside the ball: back toward the pick's floors
@@ -158,10 +175,13 @@ def find_blob(bgr: np.ndarray, roi_mask: np.ndarray | None = None, min_area: flo
         return None
     am, bm = float(np.median(lab[:, :, 1][region])), float(np.median(lab[:, :, 2][region]))
     d = np.hypot(lab[:, :, 1] - am, lab[:, :, 2] - bm)
+    # stands out = at least 60 % of the region's 99.5th-percentile colour distance, and never under 20 Lab units
     thr = max(20.0, float(np.percentile(d[region], 99.5)) * 0.6)
     m = ((d >= thr) & (hsv[:, :, 2] >= 50) & (hsv[:, :, 1] >= 60) & region).astype(np.uint8) * 255
+    # open removes specks, close fills small holes
     m = cv2.morphologyEx(m, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)))
     m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)))
+    # default upper size: 2 % of the picture
     max_area = max_area or 0.02 * m.size
     best = None
     for c in cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]:
@@ -197,6 +217,8 @@ def load(path: Path) -> list[dict] | None:
 
 
 def save(path: Path, colors: list[dict], **meta) -> None:
+    """Write a ball_color.json: {"colors": colors} plus the meta keys given (the app passes how / u / v / k /
+    saved). Written in place, no temp file (save_profiles and save_field_radius use one)."""
     Path(path).write_text(json.dumps({"colors": colors, **meta}, indent=1) + "\n")
 
 
@@ -212,6 +234,7 @@ RADIUS_LIMITS = (0.03, 0.20)  # m
 
 
 def _clean_colors(cols) -> list[dict]:
+    """Colour boxes with int values; [] for None or when any box is malformed (not 3 + 3 numbers)."""
     try:
         ok = [{"lo": [int(x) for x in c["lo"]], "hi": [int(x) for x in c["hi"]]} for c in cols or []]
     except (KeyError, TypeError, ValueError):
@@ -236,6 +259,8 @@ def load_profiles(path: Path, colors: list[dict] | None, radius: float) -> dict:
         got = data.get("profiles") or {}
     except (OSError, ValueError, AttributeError):
         return base
+    # only the names in PROFILES are read; a profile's other keys ("how", ...) are kept, bad colours become [],
+    # a radius outside RADIUS_LIMITS falls back to the default
     for name in PROFILES:
         p = got.get(name)
         if not isinstance(p, dict):
@@ -257,6 +282,7 @@ def load_profiles(path: Path, colors: list[dict] | None, radius: float) -> dict:
 
 
 def save_profiles(path: Path, data: dict) -> None:
+    """Write ball_profiles.json through a temp file and a rename, so a crash mid-write leaves the old file whole."""
     path = Path(path)
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(json.dumps(data, indent=1) + "\n")
@@ -276,6 +302,7 @@ def hue_centre(colors: list[dict]) -> float | None:
 
 
 def _dh(a: float, b: float) -> float:
+    """Distance between two OpenCV hues the short way round the circle (0..90)."""
     d = abs(a - b) % 180.0
     return min(d, 180.0 - d)
 

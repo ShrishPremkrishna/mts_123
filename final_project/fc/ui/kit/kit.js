@@ -9,11 +9,22 @@
 //                  the keyboard all come from it; enabled/label/next-args come from /state avail[op], so a key
 //                  can never do something different from its button or from `fc.ctl op`.
 //   createToast(), ask()   one-line feedback, one-question dialog
+//   press(), pressOf(), setRepaint()   Sending / Sent / Not sent on a pressed control
+//   post()         POST JSON to the app. morph(), keyOf(), NAME(), cap(), clock(), closeDialog(): small helpers
+// Needs: a page that loads it as an ES module once <body> exists (on import it adds an icon sprite and the one
+// <dialog> to document.body) and that links tokens.css + ui.css. robots.js and feeds.js import it; pitch.js does not.
+// The test bench (index.html, /ops) does not use the kit.
+// Talks to the app: GET /state?lite=1 about 10 times a second (createStore), GET /api/ops once (createOps), POST
+// /api/op {op, args} for every operation (createOps run). State kept in this module: the one open question (dlg),
+// the press feedback (presses), the page's repaint and toast hooks. Everything else is read from /state.
 "use strict";
+// tags h() makes in the SVG namespace (an <svg> made with createElement does not draw)
 const SVG = new Set(["svg", "path", "circle", "use", "rect", "line", "polyline"]);
 // Handlers live on the element (el.__on) behind one shared listener, so patch() can hand a kept element the newest
 // render's handlers (no stale closures) without re-adding listeners.
 function dispatch(e) { const f = this.__on && this.__on[e.type]; if (f) return f.call(this, e); }
+// h(tag, props, ...kids) -> element. props: on<event> = handler (kept in el.__on), style = object or string, true = an
+// empty attribute, null / false = left out. kids: nodes or text; nested arrays are flattened, null / false skipped.
 export function h(tag, props, ...kids) {
   const el = SVG.has(tag) ? document.createElementNS("http://www.w3.org/2000/svg", tag) : document.createElement(tag);
   for (const [k, v] of Object.entries(props || {})) {
@@ -25,6 +36,8 @@ export function h(tag, props, ...kids) {
   for (const c of kids.flat(Infinity)) if (c != null && c !== false) el.append(c.nodeType ? c : document.createTextNode(String(c)));
   return el;
 }
+// patch(el, key, render): re-render el's children only when key differs from the last one; returns whether it did.
+// key: any string that changes with the content (pages pass keyOf(nodes) or a few state fields); render() -> node(s).
 export function patch(el, key, render) {
   if (el.__key === key) return false;
   el.__key = key; morph(el, [render()].flat(Infinity).filter((n) => n != null && n !== false)); return true;
@@ -60,12 +73,18 @@ export function morph(el, kids) {
   while (j < old.length) old[j++].remove();
 }
 
+// pulse: remove the attribute, force a reflow (offsetWidth), set it again: the CSS animation keyed on it restarts.
+// keyOf: a render key for patch(): the nodes' HTML. Handlers are not part of it, so with an unchanged key the old
+// nodes keep their old handlers (and whatever state those closed over).
+// NAME: a robot id as shown (BLUE). cap: first letter upper case. clock: seconds -> m:ss, rounded up, never below 0:00.
 export function pulse(el, attr) { if (!el) return; el.removeAttribute(attr); void el.offsetWidth; el.setAttribute(attr, ""); }
 export const keyOf = (nodes) => [nodes].flat(Infinity).filter(Boolean).map((n) => n.outerHTML || String(n)).join("");
 export const NAME = (id) => String(id ?? "").toUpperCase();
 export const cap = (t) => { t = String(t || ""); return t.charAt(0).toUpperCase() + t.slice(1); };
 export const clock = (s) => { s = Math.max(0, Math.ceil(s)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
 
+// icon(name): an <svg><use> of one symbol in the sprite below, which goes to the top of <body> once, on import.
+// No current page calls icon(); the sprite is still injected.
 export const icon = (name) => h("svg", { viewBox: "0 0 24 24", "aria-hidden": "true" }, h("use", { href: `#i-${name}` }));
 const ICONS = `<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
   <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></symbol>
@@ -82,6 +101,10 @@ document.body.insertAdjacentHTML("afterbegin", ICONS);
 // No answer: a poll that fails (app quit, JSON that does not parse) or is not answered within timeoutMs (app hung: the
 // fetch is aborted; without this a hung app looked alive, its clock still counting). `online` goes false at the SECOND
 // such poll in a row, so one slow or dropped poll of a healthy app shows nothing. stop(): end the polling (tests).
+// Subscribers are called as f(state, online) after EVERY poll, answered or not; state is then the last good one (null
+// until the first answer). at(): performance.now() of the last answer (pages count clocks on from it between polls).
+// Pace: the next poll starts 1000 / hz ms after this one ENDED (so a little under hz), 300 ms while offline, at once
+// after a poke() that came during a poll. window.__fcStore: the page's store, for the console and QA.
 const FAILS_OFFLINE = 2;
 export function createStore(url = "/state?lite=1", hz = 10, timeoutMs = 2000) {
   const subs = new Set(), stats = [];
@@ -164,6 +187,8 @@ export function stepGrid(grid, v, d) {
   return c.length ? (d < 0 ? Math.max(...c) : Math.min(...c)) : v;
 }
 
+// POST JSON, return the reply's JSON (a 4xx reply too: the app answers a refusal with {ok: false, error}). No answer,
+// or a reply that is not JSON: {ok: false, error: "app not reachable"}. No timeout: a hung app leaves it pending.
 export function post(path, body) {
   return fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
     .then((r) => r.json()).catch(() => ({ ok: false, error: "app not reachable" }));
@@ -171,6 +196,8 @@ export function post(path, body) {
 
 // ---- toast and dialog ----
 let askNote = null;              // the page's toast: says why a second question was not asked
+// createToast() -> toast(text, level): one line at the bottom for 2.4 s (level "bad": red, 6 s); a new text replaces
+// the old one. Each call makes its own element; the first toast made is also the one ask() uses (askNote).
 export function createToast() {
   const el = h("div", { class: "toast", role: "status" }); document.body.append(el);
   let t = 0;
@@ -179,11 +206,13 @@ export function createToast() {
   askNote = askNote || f;
   return f;
 }
+// The one <dialog> every question uses, made on import. showModal() shows it over the page, which goes inert.
 const dlg = h("dialog", { class: "dialog" }); document.body.append(dlg);
 dlg.addEventListener("cancel", (e) => e.preventDefault());       // Esc is E-stop, never "close dialog"
 export function closeDialog() { if (dlg.open) dlg.close("no"); }
 // showModal makes the rest of the page inert: the page's STOP ALL / E-STOP ALL pair (.stopall) moves into the open
 // question (same buttons, same click handler, pinned top right by ui.css) and back to its place when it closes.
+// stopsMark: a comment node that keeps the pair's place in the page while the pair is inside the dialog.
 let stopsMark = null;
 function stopsIn() {
   const st = document.querySelector(".stopall");
@@ -216,6 +245,8 @@ export function ask({ title, lines, yes, team, choices, focus }) {
     const opts = choices || [{ label: yes, value: true }];
     const gos = opts.map((c, i) => h("button", { class: "btn", type: "button", "data-tone": "go", "data-k": i ? `yes${i}` : "yes",
       "data-team": c.team || null, onclick: () => done(c.value) }, c.label));
+    // Enter is answered here and its default (the browser's click on the focused button) is cancelled, so a repeat can
+    // be dropped. Focus on an answer or on Cancel: that one; focus anywhere else in the dialog: the first answer.
     dlg.onkeydown = (e) => {
       if (e.key !== "Enter") return;
       e.preventDefault(); e.stopPropagation();
@@ -235,6 +266,8 @@ export function ask({ title, lines, yes, team, choices, focus }) {
 // Remote ops come from GET /api/ops. Local ops ({name, label, key, run, avail}) are view actions of one screen
 // (switch camera, open a drawer); they never touch a robot. Several ops may share a key when their availability
 // is mutually exclusive (the server guarantees this for P); the key runs whichever is enabled.
+// Returns {manifest, store, toast, get, local, avail, forKey, run, bindKeys, prompt}. Rejects if /api/ops does not
+// answer (a page that awaits it then renders nothing; its inline stop keys still work).
 export async function createOps(store, toast) {
   const m = await (await fetch("/api/ops")).json();
   const ops = new Map(m.ops.map((o) => [o.name, o])), local = new Map(), byKey = new Map();
@@ -243,6 +276,9 @@ export async function createOps(store, toast) {
     manifest: m, store, toast,
     get: (name) => ops.get(name) || local.get(name),
     local(o) { local.set(o.name, o); if (o.key) byKey.set(o.key, [...(byKey.get(o.key) || []), o.name]); return api; },
+    // {enabled, reason?, label?, state?, args?} for an op now. Remote: /state avail[name], computed by ops.py; before the
+    // first /state: disabled; a name the state does not list: enabled. Local: its own avail(state), enabled unless it
+    // gives a reason.
     avail(name) {
       const s = store.get(), lo = local.get(name);
       if (lo) { const a = lo.avail ? lo.avail(s) : {}; return { enabled: !a.reason, ...a }; }
@@ -251,6 +287,12 @@ export async function createOps(store, toast) {
     },
     // which op a key runs now: the enabled one, else the first (so its reason can be shown)
     forKey(key) { const names = byKey.get(key) || []; return names.find((n) => api.avail(n).enabled) || names[0]; },
+    // run(name, args, opts) -> the app's reply (a screen-local op: what its own run returns; no question, no POST).
+    // Not available: a toast with the reason, {ok: false}, nothing sent. An op with a question (the manifest's ask, or
+    // opts.ask) is asked first unless opts.confirmed: No -> {ok: false, cancelled: true}; Yes adds confirm: true. The
+    // server's next args (avail args) go under the caller's. Then a toast: the refusal, or opts.done (a text, or a
+    // function of the reply; opts.level its colour), and any warnings. opts.label: the name in the question. An
+    // unknown name returns undefined.
     async run(name, args = {}, opts = {}) {
       const lo = local.get(name);
       if (lo) {                 // a screen-local op runs only while available (an arrow key moved a goal while not
@@ -285,6 +327,7 @@ export async function createOps(store, toast) {
         if (!r || !r.ok) toast((r && r.error) || "NOT SENT: no answer from the app. If it quit, the robots zero their speed within 0.25 s (legs stay on)", "bad");
         else if (o && o.done) toast(o.done, o.level);
       };
+      // a key's name as the manifest spells it: Space, Esc, Tab, Enter, ArrowLeft..., or the character upper-cased
       const name = (e) => e.code === "Space" ? "Space" : e.key === "Escape" ? "Esc" : e.key === "Tab" ? "Tab"
         : e.key === "Enter" ? "Enter" : e.key.startsWith("Arrow") ? e.key : e.key.length === 1 ? e.key.toUpperCase() : null;
       const skip = new Set(extra.skipGroups || []);
@@ -303,10 +346,13 @@ export async function createOps(store, toast) {
         if (k === "Esc") closeDialog();
         api.run(op, e.shiftKey && extra.shift && extra.shift[op] ? extra.shift[op] : {}, extra.opts && extra.opts[op]);
       }, true);
+      // a browser clicks the focused button when Space is released: never here, Space is STOP
       document.addEventListener("keyup", (e) => { if (e.code === "Space") e.preventDefault(); }, true);
     },
     // a button for the op a key runs: label, enabled state and why-not come from the registry every refresh; the key
     // shows small on it (it stays a shortcut). opt: {args: fixed args, label: fixed label, cap: key cap text}
+    // No current page calls prompt() (the operator screen shows no key cap but Space / Esc). el.refresh() is the
+    // caller's to call on every render.
     prompt(key, extra, opt = {}) {
       const lbl = h("span", { class: "lbl" }), el = h("button", { class: "prompt", type: "button", "data-key": key,
         onclick: (e) => { e.currentTarget.blur(); const op = api.forKey(key); if (op) api.run(op, opt.args || {}); } },

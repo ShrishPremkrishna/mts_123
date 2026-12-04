@@ -11,7 +11,13 @@ Two frames:
 An edit moves a goal line along x (west_dx / east_dx, + = toward the east end) and its mouth centre along y (west_dy /
 east_dy, + = north), in metres in the camera frame; goal_width overrides field.json's mouth width. No edit = the two
 frames are the same. The price: the fence moves by the edit in the play frame (a few cm, inside wall_margin_m), and
-an edit of more than LIM_M is refused. Saved as "goal_edit" in config/field.json; Reset removes it.
+an edit stops at LIM_M per offset (clamped; nudge() says so). Saved as "goal_edit" in config/field.json; Reset removes
+it.
+
+Used by app.py only (ops goals.nudge / goals.save / goals.reset; camera source, idle): App._apply_goals builds the
+PlayFrame and resizes the shared Field to its length; App.tick maps every camera World through PlayFrame.world();
+App.overlay composes the eye's homographies with PlayFrame.affine(). Pure functions and one frozen dataclass: no
+threads, no state; the only file touched is field.json (load_edit / save_edit).
 """
 from __future__ import annotations
 
@@ -86,19 +92,25 @@ class PlayFrame:
 
     @staticmethod
     def build(fit_length: float, edit: dict) -> "PlayFrame":
+        """The play frame for the fitted field length (m, camera frame) and a clean edit: origin midway between the
+        two edited mouth centres, +x from the west one to the east one, length = the distance between them."""
         wx, wy = -fit_length / 2 + edit.get("west_dx", 0.0), edit.get("west_dy", 0.0)
         ex, ey = fit_length / 2 + edit.get("east_dx", 0.0), edit.get("east_dy", 0.0)
         return PlayFrame((wx + ex) / 2, (wy + ey) / 2, math.atan2(ey - wy, ex - wx), math.hypot(ex - wx, ey - wy))
 
     @property
     def identity(self) -> bool:
+        """True when both frames coincide (same origin, no rotation); callers then skip the mapping. The length can
+        still differ from the fit (goal lines moved by equal and opposite dx)."""
         return abs(self.ox) < 1e-9 and abs(self.oy) < 1e-9 and abs(self.th) < 1e-12
 
     def to_cam(self, x: float, y: float) -> tuple[float, float]:
+        """A play-frame point in the camera frame (m)."""
         c, s = math.cos(self.th), math.sin(self.th)
         return self.ox + c * x - s * y, self.oy + s * x + c * y
 
     def to_play(self, x: float, y: float) -> tuple[float, float]:
+        """A camera-frame point in the play frame (m): the inverse of to_cam."""
         c, s = math.cos(self.th), math.sin(self.th)
         dx, dy = x - self.ox, y - self.oy
         return c * dx + s * dy, -s * dx + c * dy

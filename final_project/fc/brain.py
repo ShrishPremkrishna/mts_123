@@ -109,6 +109,20 @@ import math
 
 from .core import Cmd, Field, Pose, RobotCfg, World, wrap
 
+# Entry points: Brain(cfg, field).decide(world, params) -> (Cmd, dbg), once per tick per robot; Brain.sent(cmd) when
+# the app sent something else; Coach(brains, field).update(world, params) -> per-robot params (1v1 tasks);
+# shape(cmd, prev, dt, params), the output limiter the app also puts its own commands through; TiltThrottle, the
+# app's late catch on a tilting robot; merged(params), the full parameter set. No files, sockets or threads here.
+# Units and frames: field frame in metres (origin at the field centre, +x toward the east goal, +y north; blue
+# defends -x), yaw in rad wrapped by core.wrap; a Cmd is in the body frame (vx forward, vy left, m/s; wz rad/s,
+# counter-clockwise positive). Settings named *_deg are degrees and converted where used; times are World.t
+# seconds (the app's clock; every observation carries its own capture time).
+# Names used throughout: B ball (x, y), bv its velocity, P the meeting point, u the unit push direction, n = u
+# turned +90 deg, S a stage point (where the robot stands behind the ball before pushing), G a goal / guard point,
+# s = +1 when our own goal is at +x else -1, c = ball_radius + robot_radius (centre distance at touch).
+# dbg (logged every tick): role (attack | defend | goto | idle), phase (what the robot is doing now; play.ACTION has
+# a label for each), target ([x, y] or None), plus extras per phase.
+
 DEFAULTS = {
     "role_mode": "auto",
     "max_vx": 0.30, "max_vy": 0.15, "max_wz": 1.0,
@@ -329,6 +343,7 @@ def merged(params: dict) -> dict:
 
 
 def clamp(v: float, lo: float, hi: float) -> float:
+    """v limited to [lo, hi]."""
     return lo if v < lo else hi if v > hi else v
 
 
@@ -336,6 +351,7 @@ ALONG = "along"   # _reach heading: walking along the fence (the half-width)
 
 
 def unit(x: float, y: float) -> tuple[float, float]:
+    """The unit vector along (x, y); (1, 0) for a zero vector."""
     d = math.hypot(x, y)
     return (x / d, y / d) if d > 1e-9 else (1.0, 0.0)
 
@@ -349,6 +365,7 @@ def seg_dist(p, q, c) -> float:
 
 
 def to_body(pose: Pose, wx: float, wy: float) -> tuple[float, float]:
+    """The field-frame vector (wx, wy) in the body frame of `pose` (x forward, y left)."""
     c, s = math.cos(pose.yaw), math.sin(pose.yaw)
     return c * wx + s * wy, -s * wx + c * wy
 
@@ -365,8 +382,8 @@ def shape(cmd: Cmd, prev: Cmd, dt: float, params: dict) -> Cmd:
     emergency stop never comes here: the app sends it as is and resets the ramp memory (App._decide). The caller keeps
     the returned Cmd as the next `prev`."""
     q = lambda k: params[k] if k in params else DEFAULTS[k] if k in DEFAULTS else TUNE[k]  # noqa: E731
-    dt = clamp(dt, 0.0, 0.25)
-    ay, aw = q("accel_vy") * dt, q("accel_wz") * dt
+    dt = clamp(dt, 0.0, 0.25)   # a stalled tick ramps as 0.25 s at most
+    ay, aw = q("accel_vy") * dt, q("accel_wz") * dt   # largest change this tick, per axis (ax below)
     if q("decel_wz") > 0 and prev.wz * (cmd.wz - prev.wz) < 0:
         aw = q("decel_wz") * dt
     vx = clamp(cmd.vx, -min(q("max_vx"), q("max_vx_back")), q("max_vx"))
@@ -415,12 +432,14 @@ class TiltThrottle:
     def __init__(self, deg: float = TILT_STOP_DEG, hold_s: float = TILT_STOP_HOLD_S, clear_s: float = TILT_CLEAR_S,
                  max_age_s: float = TILT_ACK_MAX_AGE_S):
         self.deg, self.hold_s, self.clear_s, self.max_age_s = deg, hold_s, clear_s, max_age_s
-        self.active = False
-        self.tilt: float | None = None
-        self._above: float | None = None
-        self._below: float | None = None
+        self.active = False                  # translation is being zeroed
+        self.tilt: float | None = None       # the last fresh reading, deg
+        self._above: float | None = None     # ack time since which the tilt has been above `deg` (None: it is not)
+        self._below: float | None = None     # ... since which it has been at or below it
 
     def update(self, now: float, tilt_deg, ack_age=None) -> bool:
+        """This tick's newest ack: its tilt (deg) and age (s). Returns `active`. Anything but a finite number, or an
+        ack older than max_age_s, is no reading: both timers restart and `active` stays as it was."""
         ok = isinstance(tilt_deg, (int, float)) and not isinstance(tilt_deg, bool) and math.isfinite(tilt_deg)
         age = ack_age if isinstance(ack_age, (int, float)) and not isinstance(ack_age, bool) else None
         if not ok or (age is not None and age > self.max_age_s):
@@ -441,12 +460,23 @@ class TiltThrottle:
         return self.active
 
     def apply(self, cmd: Cmd) -> Cmd:
+        """cmd with vx = vy = 0 (wz kept, tag "tilt") while active; otherwise cmd itself."""
         if not self.active or (cmd.vx == 0.0 and cmd.vy == 0.0):
             return cmd
         return Cmd(0.0, 0.0, cmd.wz, "tilt")
 
 
 class Brain:
+    """One robot's decision maker: decide(world, params) -> (Cmd, dbg) each tick. Everything remembered between
+    ticks is an attribute set in reset(). cfg gives the robot id and team; the Field is the live shared one.
+
+    The path through decide: parameters (merged, _gait_p) -> own pose rolled forward to now (_predict, _steer_yaw)
+    -> ball estimate (_ball_est) -> role (_role) -> that role's command (_attack_dribble or _corner_hold; _defend:
+    guard, return, block, clear, sweep, jockey; _goto_test for role_mode goto) -> _pace -> _guards (_fence_guard,
+    _opp_guard) -> gait choice (_fast_gate, _gallop) -> _smooth (_gait, shape) = the Cmd sent, kept in self.out.
+    Two-valued states with hysteresis (reset() lists them): behind, pushing, returning, clearing, sweeping, dr_line,
+    dr_spin, fast, head_on, hold_on, goto_done, corner; shot goes 0 none -> 1 strike -> 2 release -> 0."""
+
     def __init__(self, cfg: RobotCfg, field: Field):
         self.cfg, self.f = cfg, field
         self.reset()
@@ -461,22 +491,22 @@ class Brain:
         return self.f.goal_center(self.cfg.team, own=False)[0]
 
     def reset(self) -> None:
-        self.role: str | None = None
-        self.role_t = -1e9
+        self.role: str | None = None   # attack | defend | goto; None before the first choice
+        self.role_t = -1e9             # when the role last changed (the solo rules hold a role for a while)
         self.solo = True          # no Coach task this tick: play alone (vs a human)
-        self.out = Cmd()
-        self.last_t: float | None = None
+        self.out = Cmd()          # the command sent last tick: every ramp starts from it
+        self.last_t: float | None = None  # time of the last decide (for dt)
         self.hist: list[tuple[float, float, float, float]] = []  # commands sent (t, vx, vy, wz), for _predict
         self.blind_m = 0.0        # distance _predict rolled the pose forward from the last fix (m)
         self.blind_t = -1e9       # capture time of the fix whose blind walk hit blind_max_m (stopped until a newer one)
         self.pose_age = 0.0       # s since our pose's capture (this tick)
-        self.behind = False
-        self.orbit_side = 0.0
+        self.behind = False       # behind the ball for the push (|phi| > behind_cone_deg, 15 deg less to stay)
+        self.orbit_side = 0.0     # which way round the ball (_route), +-1; kept until side_until
         self.side_until = -1e9
-        self.goto_done = False
-        self.pushing = False
-        self.returning = False
-        self.clearing = False
+        self.goto_done = False    # goto: inside goto_tol_m (2x to stay)
+        self.pushing = False      # on the shot line at the ball (_clear_push) / carrying it (dribble)
+        self.returning = False    # defender walking back to its point (_defend)
+        self.clearing = False     # keeper clearing a slow ball in front of goal (_defend)
         self.sweeping, self.sweep_sg = False, 0.0  # keeper sweep on, and its latched side (+-1 = toward +-y)
         self.fast = False         # commanding the walker's fast gait (vx >= gait_hi)
         self.upshift_t = -1e9     # earliest time the next up-shift is allowed
@@ -526,6 +556,13 @@ class Brain:
 
     # ------------------------------------------------------------------ entry
     def decide(self, world: World, params: dict) -> tuple[Cmd, dict]:
+        """One tick for this robot. world: the latest World (world.t = now; poses and ball carry capture times).
+        params: the live settings, plus per call the Coach's coach_* keys or goto_x / goto_y / goto_yaw.
+        Returns (Cmd in the body frame, already limited and ramped by _smooth: send it as is, or call sent() with
+        what went out instead; the dbg dict). When there is nothing to act on it returns a ramped stop: own pose
+        missing or too old (pose_stale_s; solo occl_pose_s if longer), the blind walk past blind_max_m, the ball
+        lost (solo, with a ball seen before: guard the goal centre instead), or 1v1 by a goal with our tag or the
+        ball hidden."""
         p = self._gait_p(merged(params))
         t = world.t
         dt = 1.0 / p.get("loop_hz", 30) if self.last_t is None else clamp(t - self.last_t, 0.0, 0.25)
@@ -687,6 +724,7 @@ class Brain:
         if not self.hist:
             return Pose(pose.x, pose.y, wrap(pose.yaw + bias(self.out.vx))) if fb else pose
         x, y, yaw = pose.x, pose.y, pose.yaw
+        # a command acts act_lag_s after it was sent: those sent in [lo, hi] moved the robot between capture and now
         lo, hi = t_obs - lag, t - lag
         v_now = self.hist[0][1]
         for i, (ti, vx, vy, wz) in enumerate(self.hist):
@@ -696,7 +734,7 @@ class Brain:
             seg = min(tj, hi) - max(ti, lo)
             if seg <= 0:
                 continue
-            ym = yaw + 0.5 * wz * seg + bias(vx)
+            ym = yaw + 0.5 * wz * seg + bias(vx)   # heading at the middle of this command's stretch (walking direction)
             c, s = math.cos(ym), math.sin(ym)
             x += (c * vx - s * vy) * seg * gain
             y += (s * vx + c * vy) * seg * gain
@@ -952,6 +990,9 @@ class Brain:
         return "attack", "attack"
 
     def _role(self, pose: Pose, B, t: float, p: dict, bv=(0.0, 0.0)):
+        """(role, info for dbg). role_mode attack / defend: that role. A Coach task: attack plays the ball, any
+        other task defends. Alone: under pressure (a foreign touch within press_s) _hard_role decides and is
+        followed at once; otherwise _solo_role, changed at most every solo_hold_s."""
         mode = p["role_mode"]
         if mode in ("attack", "defend"):
             self.role = mode
@@ -978,7 +1019,9 @@ class Brain:
     # centre wall_margin_m away; each goal (mouth + net, goal_depth behind the line) is open space whose nets keep
     # it robot_radius + goal_clear_m away. The posts are segment ends shared by fence and net: the larger margin.
     def _walls(self, p: dict):
-        """[(ax, ay, bx, by, nx, ny, margin)]: each fence / net segment, its inward unit normal, the centre margin."""
+        """[(ax, ay, bx, by, nx, ny, margin, is_fence)]: each fence / net segment, its inward unit normal, the centre
+        margin, and True for a fence (the body footprint applies, _margin) / False for a goal net. Rebuilt only when
+        the field size or the margins change."""
         f = self.f
         m, g = max(p["field_margin"], p["wall_margin_m"]), f.robot_radius + p["goal_clear_m"]
         key = (f.length, f.width, f.goal_width, f.goal_depth, m, g)
@@ -1256,6 +1299,8 @@ class Brain:
         return self._clamp_field(J, p), False
 
     def _repel(self, pose: Pose, others, p: dict):
+        """Steering push away from the other robots within avoid_radius, as a vector added to the unit direction to
+        the target: 0 at avoid_radius, avoid_gain at two robot radii (at most twice that), turned 0.5 rad clockwise."""
         rx = ry = 0.0
         r0, rmin = p["avoid_radius"], 2 * self.f.robot_radius
         for o in others:
@@ -1275,6 +1320,11 @@ class Brain:
     def _goto(self, pose: Pose, tgt, p: dict, vmax: float, others=(), avoid: float = 1.0,
               slow_r: float = 0.0, allow_back: bool = False, lateral: bool = True, tag: str = "",
               back_blend: float = 0.0) -> Cmd:
+        """Walk to the field point tgt: turn toward it (k_turn x heading error, through the heading deadband) with
+        vx = vmax cos^2(error), so nothing forward beyond 90 deg off; inside slow_r the speed falls linearly to 0.
+        others: robots steered round (_repel x avoid). allow_back: within 0.4 m and more than 2 rad off, back up to
+        it instead of turning. back_blend: a target 90 deg or more off is backed toward at up to this speed while
+        turning round. lateral: within 0.25 m, vy closes the sideways error (k_vy)."""
         dx, dy = tgt[0] - pose.x, tgt[1] - pose.y
         d = math.hypot(dx, dy)
         ux, uy = (dx / d, dy / d) if d > 1e-6 else (math.cos(pose.yaw), math.sin(pose.yaw))
@@ -1485,6 +1535,9 @@ class Brain:
         return p["dribble_onset_s"] * (1.0 - min(1.0, v0 / v)) + d / v + 0.5 * turn / max(0.1, p["max_wz"])
 
     def _dr_dir(self, P, p: dict):
+        """Unit push direction for a ball at P: toward the aim point (_aim; x at the back of the attacked goal unless
+        aiming past a keeper), a fence ball along its fence (_wall_aim), turned until its stage is reachable
+        (_feasible_dir)."""
         aim = self._aim(P, p, self.att_x * (1 + self.f.goal_depth / max(1e-3, abs(self.att_x))))
         return self._feasible_dir(P, self._wall_aim(P, aim, p) or unit(aim[0] - P[0], aim[1] - P[1]), p)
 
@@ -2195,6 +2248,11 @@ class Brain:
         return want if (v, wz) == (want.vx, want.wz) else Cmd(v, want.vy, wz, want.tag)
 
     def _smooth(self, want: Cmd, dt: float, p: dict, t: float) -> Cmd:
+        """The last stage of every path: want -> the Cmd sent (self.out), recorded in hist for _predict. In order: a
+        pose older than pose_turn_s gets wz 0 and no speed-up or reversal; a small forward <-> backward change
+        waits vx_reversal_hold_s at zero (off by default; a fence guard's command passes); shape's centripetal cap
+        is put on the want so the gait band sees the capped speed; _gait; shape; and a vx the ramp leaves inside
+        (gait_lo, gait_hi) steps to one edge of the band."""
         o = self.out
         if p["pose_turn_s"] > 0 and self.pose_age > p["pose_turn_s"]:  # stale pose: no new turn, no speed-up
             want = Cmd(clamp(want.vx, min(0.0, o.vx), max(0.0, o.vx)), clamp(want.vy, min(0.0, o.vy), max(0.0, o.vy)),
@@ -2244,11 +2302,12 @@ class Coach:
         self.reset()
 
     def reset(self) -> None:
+        # poss: the owner's id or "loose"; changes: times the ball changed owner (sim_eval)
         self.poss, self.last_owner, self.changes = "loose", None, 0
         self.cand: dict = {}       # id -> since when it meets the gain condition
         self.lose_t = None         # since when the owner meets a lose condition
         self.touch: dict = {}      # id -> last touch
-        self.first, self.first_t = None, -1e9
+        self.first, self.first_t = None, -1e9   # who plays a loose ball, since when
         self.aim: dict = {}        # id -> aim y in the attacked mouth
 
     def possession(self, t: float, poses: dict, B, bv, p: dict) -> str:
@@ -2308,6 +2367,10 @@ class Coach:
         return side
 
     def update(self, world: World, params: dict) -> dict:
+        """{robot id: {coach_task: attack | defend, coach_why, coach_adv (s by which this robot reaches the ball
+        before the other), coach_poss, and for the attacker coach_aim_y}}: the caller adds each dict to that
+        robot's params for Brain.decide. {} unless exactly two of the brains' robots were seen within opp_keep_s
+        and the ball within ball_stale_s."""
         p = merged(params)
         t, ball = world.t, world.ball
         # Every robot on the field (seen within opp_keep_s) is in the plan: an occluded one (keeper under the goal
@@ -2323,6 +2386,8 @@ class Coach:
         poss = self.possession(t, {k: poses[k] for k in live}, B, bv, p)
         eta = {k: self._eta(k, poses[k], B, bv, p) for k in ids}
         a, o = ids
+        # "first" plays a loose ball. The owner is first. With no first among the live robots: the lower ETA (within
+        # 0.2 s: not the last owner). Otherwise it changes only to a robot first_hyst_s quicker, after first_hold_s.
         if poss in ids:
             self.first = poss
         elif self.first not in live:

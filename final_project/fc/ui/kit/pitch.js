@@ -10,11 +10,24 @@
 // Past the newest sample it extrapolates at most 0.15 s, then holds: a robot that is not seen stops on screen.
 // Colours come from the CSS tokens, so the canvas and the HTML always agree.
 //
+// Needs: nothing from the kit (no imports). Colours and the display font are read once from the CSS tokens
+// (tokens.css) in createPitch. Talks to the app only for the picture: GET /view.jpg (the clean camera frame), one
+// request at a time, at most every 66 ms; everything else comes from the page's last /state through opts.state().
+// Units: /state positions are metres in the play frame: origin at the field centre, x along the length (the west
+// goal at -x is blue's own, the east at +x red's), y across, yaw in rad (0 = facing +x, positive toward +y). The
+// canvas is in device pixels (CSS px * devicePixelRatio). mapping() builds the transform between them (M.p, M.s).
+// Exports: fieldUi (view state shared with robots.js), FIELD_SHIFT, fieldKeys(ops), createPitch(canvas, opts).
+// App not reachable: the page keeps handing over its last /state, so objects stop where they were last seen. After
+// a failed picture request the drawn pitch takes the picture's place (a request that never ends leaves it up).
+//
 // Field overlay (Dec 1 floor ask): fence, keep-in band (the brain's wall margin, dashed), goal mouths with both posts,
 // centre line / circle / spot and kickoff spots, from /state goals.geom (play frame, app.goals_state). Full and labelled
 // while idle or editing, faint during a match / test, hidden with F (fieldUi.show). Edit goals (L, fieldKeys): the
 // arrows move the selected goal the way they point on the picture, +/- the mouth width, X the other goal, Enter saves.
 
+// View state shared by the pitch, the field keys and the Camera card (robots.js). show: lines visible (F); editing:
+// Edit goals on (L); sel: the goal being edited (west | east); axes: where field +x / +y point on the picture, in px
+// (draw() sets it every frame, fieldDir() reads it).
 // pick(u, v): next camera click; big: the goal edit's 5 cm step (Shift with a key does the same once)
 export const fieldUi = { show: true, editing: false, sel: "west", big: false, axes: null, pick: null };
 // Shift+arrow = the big step: merge into bindKeys({ shift })
@@ -34,6 +47,8 @@ function fieldDir(dir) {
 
 // keys for the field overlay and Edit goals (screen-local ops; the edits themselves are the goals.* server ops,
 // idle + camera only). Returns ops for chaining.
+// Keys: F lines, L edit / done, arrows move, X other goal, = or + wider, - or _ narrower (the same physical keys with
+// and without Shift: kit names a key by the character typed), Enter save. All but F and L work only while editing.
 export function fieldKeys(ops) {
   const G = (s) => (s && s.goals) || {};
   const editing = () => fieldUi.editing ? {} : { reason: "Arrow keys move a goal only while editing goals (Camera card: Edit goals)" };
@@ -67,11 +82,19 @@ export function fieldKeys(ops) {
   return ops;
 }
 
+// D: how far the playhead runs behind the newest observation (s). EXTRAP: longest extrapolation past it (s). TRAIL_S:
+// length of a robot's tail (s). PRED_H / PRED_STEP: horizon and step of the predicted ball path (s).
 const D = 0.11, EXTRAP = 0.15, TRAIL_S = 1.4, PRED_H = 3.0, PRED_STEP = 0.1, TAU = Math.PI * 2;
 const CORNER_R = 0.23;   // m (3/4 ft): the out-of-bounds corner marking. Visual only, not the brain's corner rule
 
+// createPitch(canvas, opts) starts the frame loop at once and returns {canvas, goal(team), camOk()} (no current page
+// reads canvas or camOk). opts.state(): the page's last /state (null before the first answer: nothing is drawn).
+// opts.view(): "camera" = draw on the camera picture while the source is the camera and frames arrive; anything
+// else = always the drawn pitch.
 export function createPitch(cv, opts) {
   const css = getComputedStyle(document.documentElement), tok = (n) => css.getPropertyValue(n).trim();
+  // The token colours are #rrggbb: the code appends two hex digits for alpha (COL[team] + "40"). CALM: the OS asks for
+  // reduced motion, so most marching and pulsing is skipped (the kickoff spots still breathe, the goal ripple plays).
   const COL = { blue: tok("--c-blue"), red: tok("--c-red") }, SOFT = { blue: tok("--c-blue-soft"), red: tok("--c-red-soft") };
   const DEEP = { blue: tok("--c-blue-deep"), red: tok("--c-red-deep") }, VOLT = tok("--c-volt"), CHALK = tok("--c-ink"), STOP = tok("--c-stop");
   const DISPLAY = tok("--f-display"), CALM = matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -81,6 +104,8 @@ export function createPitch(cv, opts) {
   const teamOf = (rid) => ((S.robots.find((q) => q.id === rid)) || {}).team || "blue";
 
   // ---- motion ----
+  // One observation into a track (tracks[key]). ts: the server time it was made (s). The last 10 are kept; a jump of
+  // more than 0.8 m starts the track again, so a moved object does not slide across the field.
   function feed(key, ts, o) {
     let tr = tracks[key];
     if (!tr) tr = tracks[key] = { s: [], ph: null, at: 0 };
@@ -91,6 +116,9 @@ export function createPitch(cv, opts) {
     tr.at = performance.now() / 1000;
   }
   const angLerp = (a, b, u) => a + Math.atan2(Math.sin(b - a), Math.cos(b - a)) * u;
+  // The track's pose at its playhead. The playhead (tr.ph, server time) runs with the frame clock and is pulled toward
+  // "newest observation + time since it arrived - D", so an early or late poll does not make the motion jump; more
+  // than 0.4 s off, it snaps. Between two observations: linear (yaw the short way round); past the newest: extrapolated.
   function sample(key, nowS, dt) {
     const tr = tracks[key]; if (!tr || !tr.s.length) return null;
     const s = tr.s, n = s[s.length - 1], want = n.ts + (nowS - tr.at) - D;
@@ -108,6 +136,8 @@ export function createPitch(cv, opts) {
     return { x: n.x + (n.x - p.x) * g, y: n.y + (n.y - p.y) * g,
              yaw: n.yaw === undefined ? undefined : angLerp(n.yaw, n.yaw + Math.atan2(Math.sin(n.yaw - p.yaw), Math.cos(n.yaw - p.yaw)), g) };
   }
+  // Once per new /state object: world (what the brain sees; each entry carries its age) into tracks w:<id> and wb, the
+  // sim's truth (no age: it is of now) into t:<id> and tb. Tracks of objects the state no longer has are dropped.
   let ingested = null;
   function ingest(s) {
     if (s === ingested) return; ingested = s;
@@ -121,8 +151,8 @@ export function createPitch(cv, opts) {
     for (const k of Object.keys(tracks)) if (!keys.has(k)) delete tracks[k];
   }
 
-  // Pick colour (Home camera card): the next click on the camera picture goes to fieldUi.pick(u, v), u, v in [0, 1]
-  // of the camera frame.
+  // Pick colour (the Camera card: robots.js ballRow): the next click on the camera picture goes to fieldUi.pick(u, v),
+  // u, v in [0, 1] of the camera frame. A click outside the picture, or on the drawn pitch, is ignored.
   cv.addEventListener("click", (e) => {
     if (!fieldUi.pick || !M || !M.cam) return;
     const rc = cv.getBoundingClientRect(), [ix, iy, iw, ih] = M.img;
@@ -131,6 +161,8 @@ export function createPitch(cv, opts) {
   });
 
   // ---- field camera picture ----
+  // pollCam() runs every frame: GET /view.jpg, one request at a time, at most every 66 ms. A failed one (404: no frame
+  // yet; app gone) clears camOk, so the drawn pitch shows, and the next try waits about a second.
   let camImg = null, camBusy = false, camT = 0, camOk = false;
   const camOn = () => opts.view() === "camera" && S && S.source === "camera" && camOk;
   function pollCam() {
@@ -143,6 +175,12 @@ export function createPitch(cv, opts) {
   }
 
   // ---- mapping field (x, y) -> canvas px ----
+  // M = {cam, ok, p(x, y, tag) -> [px, py], s, img}. On the camera picture: the picture is fitted into the canvas,
+  // centred (img = [x, y, w, h] px), and a point goes through a homography from /state play.overlay (field m ->
+  // picture 0..1): "floor" for things on the floor, "tag" for the plane at the robots' tag height (p's third
+  // argument), so a token sits on the robot and not at its feet. No overlay (camera not calibrated): ok false, p gives
+  // NaN and only the picture is drawn. Drawn pitch: one scale, origin at the canvas centre, y up, 0.36 m around the
+  // field. s: px per metre; on the picture measured at the field centre (0.5 m along x), so sizes there are approximate.
   function mapping(W, H) {
     const F = S.field, ov = S.play.overlay;
     if (camOn() && camImg) {
@@ -157,6 +195,8 @@ export function createPitch(cv, opts) {
     const m = 0.36, s = Math.min(W / (F.length + 2 * m), H / (F.width + 2 * m));
     return { cam: false, ok: true, s, p: (x, y) => [W / 2 + x * s, H / 2 - y * s] };
   }
+  // poly: a path through field points (m), mapped by M.p; a list marked by tagged() uses the tag-height plane.
+  // circlePts: a circle as field points, so on the picture it is drawn in perspective.
   const tagged = (pts, tag) => { pts.tag = tag; return pts; };
   function poly(pts, close = true) { cx.beginPath(); pts.forEach(([x, y], i) => i ? cx.lineTo(...M.p(x, y, pts.tag)) : cx.moveTo(...M.p(x, y, pts.tag))); if (close) cx.closePath(); }
   const circlePts = (x, y, r, n = 28) => Array.from({ length: n }, (_, i) => [x + r * Math.cos(i / n * TAU), y + r * Math.sin(i / n * TAU)]);
@@ -188,6 +228,8 @@ export function createPitch(cv, opts) {
 
   // ---- the drawn pitch, cached offscreen per size ----
   let pitchCache = null, pitchKey = "";
+  // Paints the whole drawn pitch (background, grass stripes, light pools, goals, corners, lines, vignette) into the
+  // context cx points at: drawField swaps cx to the offscreen cache for this call.
   function drawPitch(W, H) {
     const F = S.field, L = F.length / 2, Wd = F.width / 2, G = F.goal_width / 2, Dp = F.goal_depth, [ox, oy] = M.p(0, 0);
     const bg = cx.createRadialGradient(ox, oy, 0, ox, oy, Math.max(W, H) * .7);
@@ -241,6 +283,9 @@ export function createPitch(cv, opts) {
     if (!sel) { cx.strokeStyle = col; cx.lineWidth = Math.max(1, fs * .08); cx.stroke(); }
     cx.fillStyle = sel ? "#08131f" : col; cx.fillText(text, x + fs * .45, y + h / 2 + fs * .06); cx.restore();
   }
+  // The calibrated field overlay from /state goals.geom (play frame, m): level 1 = fence and goal lines, faint;
+  // level 2 = everything with labels, and the edit HUD while editing. Returns false when the state has no geom, so
+  // drawField can fall back.
   function drawOverlay(level, now) {
     const g = S.goals && S.goals.geom;
     if (!g) return false;
@@ -302,6 +347,11 @@ export function createPitch(cv, opts) {
     lines.forEach(([t, c], i) => { cx.fillStyle = c; cx.fillText(t, x0 + fs * .8, y0 + fs * .3 + lh * (i + .5)); });
     cx.restore();
   }
+  // The field for this frame. Camera picture: the frame, then the corner marks and the overlay (if calibrated and not
+  // hidden). Drawn pitch: it does not change between frames, so it is painted once into an offscreen canvas and
+  // copied; repainted when the canvas size or the field dimensions change. Then, on either, the match's floor marks:
+  // kickoff spots and the first-ball spot (phase kickoff), the free kick's kicker spot (stages walk, place) and the
+  // ring where the ball goes (stage place).
   function drawField(W, H, now) {
     const F = S.field, L = F.length / 2, Wd = F.width / 2, G = F.goal_width / 2, Dp = F.goal_depth;
     if (M.cam) {
@@ -386,6 +436,7 @@ export function createPitch(cv, opts) {
     if (p.yaw !== undefined) { poly([[p.x + Math.cos(p.yaw) * r * .7, p.y + Math.sin(p.yaw) * r * .7], [p.x + Math.cos(p.yaw) * r * 1.2, p.y + Math.sin(p.yaw) * r * 1.2]], false); cx.stroke(); }
     cx.restore();
   }
+  // a robot the camera lost (its pose older than stale_stop_s): a grey dashed ring where it was last seen
   function drawLost(p, tag) {
     cx.save(); cx.strokeStyle = "#c7d3df"; cx.globalAlpha = .7; cx.lineWidth = Math.max(2, px(0.014)); cx.setLineDash([px(0.03), px(0.03)]);
     poly(tagged(circlePts(p.x, p.y, S.field.robot_radius, 40), tag)); cx.stroke(); cx.restore();
@@ -409,6 +460,7 @@ export function createPitch(cv, opts) {
     if (role) { cx.fillStyle = lost ? "#c7d3df" : DEEP[team]; cx.fillText(role, x0 + w1 + pad, y - h / 2 + fs * .08); }
     cx.restore();
   }
+  // ghost: rings, no disc: the ball as the brain sees it, over the sim's true ball or over the real one in the picture
   function drawBall(b, ghost) {
     const r = S.field.ball_radius, pts = circlePts(b.x, b.y, r, 28), [qx, qy] = M.p(b.x, b.y), R = px(r);
     cx.save();
@@ -483,6 +535,7 @@ export function createPitch(cv, opts) {
     out.stopped = sp / a <= PRED_H;
     return out;
   }
+  // the predicted path as a fading streak with dots running along it, and a dashed ring where the ball would stop
   function drawPrediction(b, v, now) {
     const pts = ballPath(b, v);
     if (!pts.length) return;
@@ -520,12 +573,18 @@ export function createPitch(cv, opts) {
   }
 
   // ---- frame ----
+  // One animation frame, whatever the poll rate: read the page's state, feed new observations to the tracks, draw.
+  // dt: seconds since the last frame, capped at 0.1.
   function frame(now) {
     requestAnimationFrame(frame);
     const dt = Math.min(0.1, (now - last) / 1000); last = now;
     S = opts.state(); if (!S) return;
     try { ingest(S); draw(now, dt); } catch (e) { console.error("pitch", e); }   // a drawing bug must not stop the loop
   }
+  // Order, bottom to top: field, each robot's tail / plan / target, goal ripple, predicted ball path, ball(s), robot
+  // tokens, labels. Per robot: truth = the sim's pose (solid token); seen = the pose the brain has (alone: the token,
+  // hollow and at tag height on the picture; with a truth: a dashed ring; lost: a grey ring). Robots that do not
+  // play are dimmed.
   function draw(now, dt) {
     pollCam();
     const W = Math.round(cv.clientWidth * dpr()), H = Math.round(cv.clientHeight * dpr());

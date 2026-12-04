@@ -15,12 +15,16 @@
 # Undo: sudo bash awdl_guard_install.sh uninstall (then sudo ifconfig awdl0 up).
 LOG=/var/log/fc-awdl-guard.log
 IF=awdl0
+# note: append one time-stamped line to the log
 note() { echo "$(date '+%F %T') $*" >> "$LOG"; }
+# down_if_up WHY: take the interface down if ifconfig's first line shows the UP flag; WHY (start / event / poll) is
+# only for the log line
 down_if_up() {
   if /sbin/ifconfig "$IF" 2> /dev/null | head -1 | grep -q '<UP'; then
     /sbin/ifconfig "$IF" down && note "$IF re-raised ($1): down again"
   fi
 }
+# on exit take the route-monitor subshell below down too (kill 0 = every process in this process group)
 trap "kill 0" EXIT
 note "guard start (pid $$)"
 down_if_up start
@@ -28,4 +32,5 @@ down_if_up start
 ( /sbin/route -n monitor 2> /dev/null | while read -r line; do
     case "$line" in *RTM_IFINFO*|*"$IF"*) down_if_up event ;; esac
   done ) &
+# the 1 s backup poll; this loop never ends, the daemon runs until it is killed
 while true; do sleep 1; down_if_up poll; done

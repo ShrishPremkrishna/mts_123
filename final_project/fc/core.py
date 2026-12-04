@@ -1,4 +1,13 @@
-"""Shared types: the only contract between fc modules. SI units, field frame (see SPEC.md)."""
+"""Shared types: the only contract between fc modules. SI units, field frame (see SPEC.md).
+
+Data flow: eye.py (camera) or sim.py builds a World each tick; brain.py turns World + params into one Cmd per robot;
+link.py sends the Cmd to the robot's Pi, or sim.py consumes it. Also the loaders for fc/config/*.json.
+
+Units and frames (SPEC.md "Conventions"): metres, radians, seconds; angles wrapped to (-pi, pi].
+Field frame: origin at the field centre, +x toward the east goal, +y north; yaw 0 faces +x, counter-clockwise positive.
+Body frame (Cmd): +x forward, +y left. Times are laptop time.monotonic() seconds.
+Teams: blue defends the west goal (x < 0) and attacks east; red the reverse.
+"""
 from __future__ import annotations
 
 import json
@@ -17,6 +26,7 @@ def wrap(a: float) -> float:
 
 @dataclass(frozen=True)
 class Pose:
+    """A robot's body centre and heading in the field frame: x, y in metres, yaw in radians (0 = facing +x)."""
     x: float
     y: float
     yaw: float
@@ -24,33 +34,42 @@ class Pose:
 
 @dataclass(frozen=True)
 class Ball:
+    """Ball centre (m) and velocity (m/s) in the field frame. From the camera both come out of the velocity
+    estimator (ballvel.py); the sim adds noise to its true values."""
     x: float
     y: float
     vx: float = 0.0
     vy: float = 0.0
-    t: float = 0.0  # capture time
+    t: float = 0.0  # capture time (time.monotonic(); the eye subtracts eye_latency_s from the receive time)
 
 
 @dataclass(frozen=True)
 class RobotObs:
+    """One robot as last observed. The eye keeps the last observation for a while after the tag is lost, so `t` can be
+    old: consumers compare it with World.t (the app zeroes a robot not seen for stale_stop_s)."""
     id: str
     pose: Pose
     t: float  # capture time of the position
     # Optional (Nov 25, eye blob tracking): how the position was measured and how old the heading is.
-    src: str = "tag"            # "tag" (decoded) | "blob" (coloured tag board, heading carried) | "sim"
+    src: str = "tag"            # "tag" (decoded) | "blob" (coloured tag board, heading carried); sim.py leaves "tag"
     yaw_t: float | None = None  # capture time of the last decoded-tag heading (None = same as t)
     yaw_conf: float = 1.0       # 1 = decoded tag this frame; lower = heading carried by commands / travel
 
 
 @dataclass(frozen=True)
 class World:
-    t: float  # time this snapshot was assembled
+    """One snapshot of the field: what the brain decides on. `ball` is None when it is not (or no longer) seen; a robot
+    never seen, or lost for longer than the eye keeps it (eye.py KEEP_ROBOT_S), is missing from `robots`."""
+    t: float  # time this snapshot was assembled (the app sets it to the tick's "now": ages are measured against it)
     ball: Ball | None
     robots: dict[str, RobotObs] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
 class Cmd:
+    """A velocity command for one robot's walker, in the robot's body frame (+x forward, +y left, wz counter-clockwise
+    positive). `tag` names what produced it ("stale", "teleop", a brain phase, ...): for logs and Metrics only, it is
+    not sent to the robot."""
     vx: float = 0.0  # body frame, m/s
     vy: float = 0.0
     wz: float = 0.0  # rad/s
@@ -58,6 +77,7 @@ class Cmd:
 
     @staticmethod
     def stop(tag: str = "stop") -> "Cmd":
+        """Zero speed in every axis (the robot stands still; this is not the E-STOP)."""
         return Cmd(0.0, 0.0, 0.0, tag)
 
 
@@ -84,6 +104,7 @@ class Field:
 
 @dataclass(frozen=True)
 class RobotCfg:
+    """One entry of fc/config/robots.json: who a robot is and how to reach it. Fixed for the life of the process."""
     id: str
     team: str          # "blue" | "red"
     tag: int           # overhead AprilTag id
@@ -100,10 +121,13 @@ def load_field(path: Path = CONFIG / "field.json") -> Field:
 
 
 def load_params(path: Path = CONFIG / "params.json") -> dict:
+    """The saved knobs only. The app layers them over the code defaults (app.py PARAM_FALLBACKS, BRAIN_DEFAULTS)."""
     return json.loads(path.read_text())
 
 
 def load_robots(path: Path = CONFIG / "robots.json") -> list[RobotCfg]:
+    """robots.json -> RobotCfg list. Strict: a key RobotCfg does not declare raises TypeError (the app's own loader,
+    app.load_robot_config, drops unknown keys instead)."""
     return [RobotCfg(**r) for r in json.loads(path.read_text())]
 
 
@@ -113,6 +137,8 @@ ROBOT_ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,32}$")   # same rule as robot/stage
 
 
 def _kind(v) -> str:
+    """Type name for the override check: int and float both count as "number"; bool is tested first because a
+    Python bool is also an int."""
     if isinstance(v, bool):
         return "bool"
     if isinstance(v, (int, float)):

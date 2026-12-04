@@ -1,6 +1,9 @@
 /* Pupper FC design tokens. Every colour, size, space, radius, motion and layer value in the UI comes from here.
    Components never hard-code a value; teams are a scope ([data-team]) that rebinds --team*, so every
    component is team-agnostic. */
+/* Loaded first by play.html (then ui.css). pitch.js and feeds.js read some of these with getComputedStyle for their
+ * canvases, and pitch.js appends two hex digits of alpha to --c-blue, --c-red, --c-ink and --c-stop: keep those four
+ * as #rrggbb. The test bench (index.html) has its own colours and does not load this file. */
 :root {
   /* surface */
   --c-bg:#08131f; --c-bg-2:#0c1b2c; --c-glass:rgb(8 19 31 / .78); --c-raise:#12263b; --c-stroke:rgb(243 246 239 / .10);
@@ -16,6 +19,7 @@
   /* type: one display face (stadium signage), one text face (system UI). Scale ratio 1.25 on a fluid root. */
   --f-display:"DIN Condensed", "Avenir Next Condensed", "Arial Narrow", sans-serif;
   --f-text:-apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+  /* --root: the html font size (ui.css), so every rem follows the window width; play.html sets its own */
   --root:clamp(12px, 0.9vw, 20px);
   --t-1:.8rem; --t-2:1rem; --t-3:1.25rem; --t-4:1.563rem; --t-5:1.953rem; --t-6:2.441rem; --t-7:3.815rem; --t-8:7.451rem;
 
@@ -30,10 +34,13 @@
   /* layers */
   --z-canvas:0; --z-hud:2; --z-banner:3; --z-drawer:5; --z-dialog:8; --z-toast:9;
 }
+/* scopes: an element with data-team / data-level binds --team* / --level for itself and everything inside it */
 [data-team="blue"] { --team:var(--c-blue); --team-soft:var(--c-blue-soft); --team-deep:var(--c-blue-deep); }
 [data-team="red"]  { --team:var(--c-red);  --team-soft:var(--c-red-soft);  --team-deep:var(--c-red-deep); }
 [data-level="ok"]   { --level:var(--c-ok); }
 [data-level="warn"] { --level:var(--c-warn); }
 [data-level="bad"]  { --level:var(--c-stop); }
 [data-level="off"]  { --level:var(--c-off); }
+/* reduced motion (OS setting): the token durations become 0, so transitions and the animations timed by them do not
+ * play. Animations with a fixed time (blink, flash...) are not covered here. */
 @media (prefers-reduced-motion: reduce) { :root { --d-fast:0s; --d-med:0s; --d-slow:0s; } }

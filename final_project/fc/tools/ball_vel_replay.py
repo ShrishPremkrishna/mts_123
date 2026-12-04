@@ -24,6 +24,11 @@ from pathlib import Path
 
 from ..ballvel import BallVelocity, fit_decel
 
+# Layout (the module docstring above is the --help text, so the map is here): load_track reads one run folder's
+# events.jsonl; rest_spans finds where the ball lay still; replay() feeds the track to a fresh BallVelocity and to
+# fit_decel; synthetic() makes rolls with known truth. The estimator lives in fc/ballvel.py (fc.eye re-exports
+# both names). Offline: reads run folders, writes only stdout. Units: field frame metres, seconds, m/s, m/s^2.
+
 
 def load_track(run: Path) -> tuple[list[tuple], list[tuple]]:
     """events.jsonl -> (raw [(t_cap, x, y)], logged [(t_cap, speed)]) with one entry per sighting."""
@@ -64,6 +69,7 @@ def rest_spans(raw, min_s: float = 1.0, tol: float = 0.02) -> list[tuple[float, 
 
 
 def stats(v: list[float]) -> str:
+    """median / p95 / max of the speeds v (m/s) and the share of them that is not zero, as one string."""
     if not v:
         return "-"
     v = sorted(v)
@@ -73,6 +79,9 @@ def stats(v: list[float]) -> str:
 
 
 def replay(run: Path, decel: float) -> dict:
+    """One run folder: its track through a fresh BallVelocity (`decel` = ball_decel, m/s^2). Returns the run name,
+    sighting count, seconds at rest, the at-rest speeds as logged at the time ("old") and as estimated now ("new"),
+    fit_decel's result ("rolls") and the filter's reset / outlier counts."""
     raw, logged = load_track(run)
     f = BallVelocity()
     est = [(p[0], math.hypot(*f.update(p[0], p[1], p[2], decel)[2:])) for p in raw]
@@ -103,6 +112,10 @@ def synthetic(seed: int = 1, fps: float = 31.0, noise: float = 0.003, flicker: f
             ex, ey, vx, vy = f.update(t, x + jx + rng.gauss(0, noise), y + jy + rng.gauss(0, noise), a)
             rows.append((t, v_true, math.hypot(vx, vy), math.hypot(ex - x, ey - y)))
             t += 1.0 / fps
+        # rows: (t, true speed, estimated speed, position error). rest: estimates before the release at t = 1 s;
+        # t50 / t90: time after release until the estimate reaches 50 / 90 % of the true speed; rolling: from 0.5 s
+        # after release to 0.3 s before the stop; stop: when the estimate first reads exactly 0, relative to the
+        # true stop
         rest = [r[2] for r in rows if r[0] < 1.0]
         t50 = next((r[0] - 1.0 for r in rows if r[0] >= 1.0 and r[2] >= 0.5 * r[1]), None)
         t90 = next((r[0] - 1.0 for r in rows if r[0] >= 1.0 and r[2] >= 0.9 * r[1]), None)
@@ -117,6 +130,8 @@ def synthetic(seed: int = 1, fps: float = 31.0, noise: float = 0.003, flicker: f
 
 
 def main(argv=None) -> int:
+    """Print the synthetic table (--synthetic) and one block per run folder given (folders without events.jsonl are
+    skipped), then the at-rest comparison over all runs. Always returns 0."""
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("runs", nargs="*", type=Path)
     ap.add_argument("--decel", type=float, default=0.45, help="ball_decel used for the slope correction")

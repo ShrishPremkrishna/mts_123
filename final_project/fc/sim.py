@@ -4,6 +4,14 @@ Deterministic per seed (stdlib `random`). Time is the sim's own clock `self.t` (
 `observe(now)` shifts capture times into the caller's clock so World.t and RobotObs.t
 stay consistent whatever clock the caller uses.
 
+Where it sits: the stand-in for the camera and the robots. The app in sim mode, and sim_eval, loop brain ->
+Sim.step(cmds, dt) -> Sim.observe(now) -> brain, and draw Sim.truth(). Entry points: Sim(field, robots, params,
+seed) with reset(scenario), step, observe, truth, set_params, the `events` list and `score`, plus the scripted
+human and leg-kick calls described below; vx_actual is the walker speed curve. No files, sockets or threads.
+Units and frames: field frame in metres and radians (origin at the field centre, +x toward the east goal, the one
+blue attacks; +y north); commands and robot velocities are in the robot body frame (vx forward, vy left, wz
+counter-clockwise); knobs in degrees end in _deg.
+
 Error knobs (params.json, `sim_*`; `sim_errors: 0` turns every error off):
   sim_dt                internal step (s)
   sim_gain_vx/vy/wz     measured travel per commanded (0.92 / 0.70 / 1.08); vx gain holds up to
@@ -103,6 +111,8 @@ SCENARIOS = ("kickoff", "attack_solo", "shot_on_goal", "random", "return", "roll
 
 
 class _Bot:
+    """One simulated robot: its true pose (x, y, yaw; field frame), its velocity in the body frame (vx, vy, wz),
+    the command it is following, and this episode's error state."""
     __slots__ = ("cfg", "x", "y", "yaw", "vx", "vy", "wz", "cmd", "drift", "burst_until",
                  "fast", "switches", "kick", "kick_until", "phase", "touch", "fence", "tipped")
 
@@ -110,10 +120,11 @@ class _Bot:
         self.cfg = cfg
         self.x = self.y = self.yaw = self.vx = self.vy = self.wz = 0.0
         self.cmd = (0.0, 0.0, 0.0)
-        self.drift = 0.0
-        self.burst_until = -1.0
+        self.drift = 0.0          # yaw drift per metre of sideways travel (rad/m, signed; drawn in reset)
+        self.burst_until = -1.0   # the camera misses this robot until then (a dropout burst)
         self.fast = False         # running the fast gait (cmd vx >= sim_gait_switch)
         self.switches = 0         # gait switches this episode
+        # yaw-rate kick after a gait switch (rad/s, until kick_until; not the leg kick) and the fast-gait wobble phase
         self.kick, self.kick_until, self.phase = 0.0, -1.0, 0.0
         self.touch = set()        # what this robot is touching now: "ball", other robot ids
         self.fence = False        # body against a fence now
@@ -156,6 +167,11 @@ def _wall_dist(f: Field, x: float, y: float) -> list[tuple[float, float, float]]
 
 
 class Sim:
+    """The simulated field. step(cmds, dt) moves robots and ball; observe(now) is the World a brain gets (delayed,
+    noisy, with dropouts); truth() is the exact state for drawing and scoring. `events` collects goal / out /
+    trapped / wall / tip / kick / leg_kick records, `score` the goals per team. One random.Random(seed) drives
+    every draw, so the same seed and the same calls give the same run."""
+
     def __init__(self, field: Field, robots: list[RobotCfg], params: dict, seed: int = 0):
         self.f, self.cfgs = field, list(robots)
         self.rng = random.Random(seed)
@@ -171,6 +187,7 @@ class Sim:
         self.reset("kickoff")
 
     def set_params(self, params: dict) -> None:
+        """Take a params dict (SIM_DEFAULTS underneath); sim_errors 0 sets every error knob to its OFF value."""
         p = {**SIM_DEFAULTS, **params}
         if not p["sim_errors"]:
             p.update(OFF)
@@ -178,6 +195,10 @@ class Sim:
 
     # ------------------------------------------------------------------ scenarios
     def reset(self, scenario: str = "kickoff", **opts) -> None:
+        """Start a scenario (SCENARIOS): place the robots and the ball and empty the camera pipeline. The clock,
+        score, events and `hide` carry on; a running leg kick ends aborted. opts: robots = the ids on the field
+        (default all; the one-robot scenarios then take the first), team = whose goal the shot_on_goal / return /
+        rolling_ball set-up uses (default the first robot's)."""
         if scenario not in SCENARIOS:
             raise ValueError(f"unknown scenario {scenario!r}")
         self.scenario = scenario
@@ -296,11 +317,14 @@ class Sim:
         return True
 
     def shoot(self, tx: float, ty: float, v_end: float, x: float | None = None, y: float | None = None) -> bool:
+        """Roll the ball from (x, y) (default: where it is) so it reaches (tx, ty) still moving at v_end. False (and
+        nothing happens) during the pause after a goal."""
         x = self.ball[0] if x is None else x
         y = self.ball[1] if y is None else y
         return self.kick(x, y, *self.aim(x, y, tx, ty, v_end))
 
     def schedule(self, t: float, **shot) -> None:
+        """Do shoot(**shot) at sim time t (see the module docstring for `spot`)."""
         self.scheduled.append((t, shot))
         self.scheduled.sort(key=lambda e: e[0])
 
@@ -329,6 +353,8 @@ class Sim:
             k.update(phase="returning", t_ret=self.t, why="aborted", fire=True)
 
     def kick_status(self, rid: str) -> dict | None:
+        """The bridge ack's kick block for a robot: {id, side, phase, ok, why, ms since the request}; None before
+        any request."""
         k = self.kicks.get(rid)
         if k is None:
             return None
@@ -336,10 +362,16 @@ class Sim:
                 "ms": int(round((self.t - k["t0"]) * 1000))}
 
     def kicking(self, rid: str) -> bool:
+        """True while the robot's kick is not in a terminal phase: it stands still and ignores its commands."""
         k = self.kicks.get(rid)
         return k is not None and k["phase"] not in KICK_TERMINAL
 
     def _kick_tick(self) -> None:
+        """Advance every running leg kick (each substep). Phases by time since the request: switching (KICK_SWITCH_S)
+        -> blending (KICK_BLEND_S) -> armed (only when requested with fire false: waits, the clip clock starts at the
+        fire) -> playing (the paw meets the ball KICK_QUEUE_S + KICK_CONTACT_S in: leg_kick, once; it ends
+        KICK_QUEUE_S + KICK_CLIP_S in) -> returning (KICK_RETURN_S; kick_abort jumps here) -> done, or aborted after
+        an abort. Terminal phases: play.KICK_TERMINAL."""
         for rid, k in self.kicks.items():
             if k["phase"] in KICK_TERMINAL:
                 continue
@@ -380,6 +412,8 @@ class Sim:
 
     # ------------------------------------------------------------------ stepping
     def step(self, cmds: dict, dt: float) -> None:
+        """Advance dt seconds in substeps of about sim_dt. cmds: {robot id: Cmd} (body frame), held for the whole
+        step; a robot not in it keeps its last command, a kicking robot gets zero."""
         h = self.p["sim_dt"]
         n = max(1, int(round(dt / h)))
         h = dt / n
@@ -390,6 +424,10 @@ class Sim:
             self._substep(h)
 
     def _substep(self, h: float) -> None:
+        """One internal step of h seconds, in this order: leg kicks; the kickoff reset when a goal / out pause is
+        over; scheduled shots; each robot (speeds follow the walker model through the actuation lag, then the pose
+        is integrated); robot-robot and fence contacts; the ball (not during a pause); a camera frame every
+        1 / sim_cam_hz; delivery of frames older than the latency."""
         p, f, r = self.p, self.f, self.rng
         self.t += h
         if self.kicks:
@@ -407,6 +445,7 @@ class Sim:
             if spot and near:  # a robot is on the ball: the human picks it up and shoots from the spot
                 shot["x"], shot["y"] = spot
             self.shoot(**shot)
+        # first-order lag: each substep closes h / sim_lag_s of the gap between the speed and its target
         alpha = 1.0 if p["sim_lag_s"] <= 0 else min(1.0, h / p["sim_lag_s"])
         walk = math.radians(p["sim_yaw_walk_deg"])
         for b in self.bots.values():
@@ -441,6 +480,9 @@ class Sim:
         self._deliver()
 
     def _collide_robots(self) -> None:
+        """Robots as robot_radius circles: overlapping ones are pushed apart by equal shares, and a first touch
+        records a bump (closing speed along the line of centres). Then each centre is kept 0.08 m inside the
+        fences, or inside the nets of the goal it has walked into."""
         f = self.f
         bots = list(self.bots.values())
         rr = f.robot_radius
@@ -472,9 +514,11 @@ class Sim:
                     b.x, b.y = max(-gx, min(gx, b.x)), max(-gy, min(gy, b.y))
 
     def _fences(self) -> None:
-        """Fence contacts: the body footprint (sim_body_half_w / _l, oriented) against a side fence or an end fence
-        outside the goal mouth. A contact faster than sim_tip_v into the fence, or one pressing sim_tip_pen deeper,
-        would tip the robot (floor Nov 27: walked into the fence, tipped, fallen cutoff at 137 deg): a "tip" event."""
+        """Fence contacts: the body footprint (sim_body_half_w / _l, oriented) against each boundary segment of
+        _wall_dist (side and end fences, goal nets, posts). Events only: the robot is not moved or stopped here.
+        A first contact is a "wall" event. A contact faster than sim_tip_v into the fence, or one pressing
+        sim_tip_pen deeper, would tip the robot (floor Nov 27: walked into the fence, tipped, fallen cutoff at
+        137 deg): a "tip" event."""
         p = self.p
         for b in self.bots.values():
             c, s = math.cos(b.yaw), math.sin(b.yaw)
@@ -501,10 +545,16 @@ class Sim:
 
     @staticmethod
     def _vel(b: _Bot) -> tuple[float, float]:
+        """The robot's velocity in the field frame (m/s)."""
         c, s = math.cos(b.yaw), math.sin(b.yaw)
         return c * b.vx - s * b.vy, s * b.vx + c * b.vy
 
     def _ball_step(self, h: float) -> None:
+        """The ball for one substep: rolling deceleration and its own curve; contact with each robot (the ball is
+        put on the robot's circle and bounces off its moving surface with restitution sim_ball_e_robot); the posts;
+        a goal (centre a ball radius past the line, inside the mouth: the east goal scores for blue), then the
+        goal pause or, with keep_ball, the net / bounce; the fences (bounce, sim_ball_e_wall) or an out; and the
+        referee's nudge for a ball trapped by a fence."""
         p, f = self.p, self.f
         if self.netted:   # resting in the net: the robot cannot reach it, a person rolls it out (kick)
             return
@@ -619,6 +669,8 @@ class Sim:
         self.frames.append((self.t, ball, frame_r))
 
     def _deliver(self) -> None:
+        """Frames at least sim_latency_s old become what the camera has seen (seen_ball, seen[id]). A frame that
+        missed the ball or a robot leaves the earlier sighting, with its old capture time."""
         lat = self.p["sim_latency_s"]
         while self.frames and self.frames[0][0] + lat <= self.t + 1e-9:
             tc, ball, robots = self.frames.pop(0)
@@ -638,6 +690,8 @@ class Sim:
         return World(t, ball, robots)
 
     def truth(self) -> dict:
+        """The exact state now: t, ball (x, y, vx, vy), robots {id: x, y, yaw, team}, score, paused (the pause
+        after a goal or an out)."""
         bx, by, vx, vy = self.ball
         return {"t": self.t, "ball": {"x": bx, "y": by, "vx": vx, "vy": vy},
                 "robots": {k: {"x": b.x, "y": b.y, "yaw": b.yaw, "team": b.cfg.team} for k, b in self.bots.items()},
