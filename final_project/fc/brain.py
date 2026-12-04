@@ -84,6 +84,10 @@ constant in TUNE, measured or found in the sim; notes/brain.md has the experimen
   gk_lag_s          keeper reaction delay, s (0 = off): the guard-line target (_gk_target) follows the ball as it was
                     gk_lag_s ago, so a quick change of direction beats it; the clear / sweep / block decisions, the
                     sweep's goal guard and the safety guards stay on the current ball (_gk_ball)
+  gk_commit         how early the keeper commits, a scale on the ball distances (gk_far_m, gk_near_m; from our goal
+                    centre) between which it slides from the middle of the mouth onto the ball's line (_gk_target).
+                    1 = as before (2.2 m -> 1.0 m); 0.7 = 1.54 m -> 0.7 m: it holds the middle longer and has further
+                    to go when the shot comes. A ball rolling at goal still pulls it over by time (gk_tgoal_s)
   gait_mode         the gait as a decision, per match (auto = today: the gait follows the vx a phase happens to want):
                     trot = never the fast gait (max_vx capped at gait_lo: the clean max_vx 0.45); gallop = the fast
                     gait wherever there is room: a running phase (dribble route / chase, goto, return) that wants
@@ -153,6 +157,8 @@ DEFAULTS = {
     "end_along": 0.0,
     # keeper reaction delay (_gk_ball), s, 0 = off: the guard-line target follows the ball as it was this long ago
     "gk_lag_s": 0.0,
+    # how early the keeper commits (_gk_target): scales gk_far_m / gk_near_m; 1 = as before, smaller = later
+    "gk_commit": 1.0,
     # the gait as a decision (_gallop): "auto" = today (the gait follows the wanted vx), "trot" = never the fast gait
     # (max_vx capped at gait_lo), "gallop" = the fast gait wherever there is room (app CHOICES)
     "gait_mode": "auto",
@@ -207,7 +213,7 @@ TUNE = {
     "goalie_vmax": 0.45,   # guard stays in the slow gait (0.75 -> 0.45 Nov 30: no gait-band steps in goal, -1 pt saves)
     "return_vx": 0.75, "return_back_vx": 0.25,
     "clear_depth": 0.55, "clear_width_extra": 0.25, "clear_max_speed": 0.25, "clear_lat_v": 0.3, "clear_line_m": 0.15,
-    "gk_edge_m": 0.15, "gk_far_m": 2.2, "gk_near_m": 1.0, "gk_tgoal_s": 2.5,
+    "gk_far_m": 2.2, "gk_near_m": 1.0, "gk_edge_m": 0.15, "gk_tgoal_s": 2.5,
     "gk_asym_m": 0.15,     # pre-shot keeper offset toward its slow (backward) side, m (_gk_target)
     "gk_line_min": 0.6,    # no shot coming: guard y >= this share of the ball's y (ball-goal line nearer in)
     # square up at the ball (push_max_heading_deg off the line): step back this fast while the body is that close
@@ -1939,7 +1945,7 @@ class Brain:
     def _gk_target(self, B, bv, x_line: float, approach: float, t: float, p: dict, pose: Pose | None = None):
         """(guard point (x_line, y), a shot is coming). At rest in the middle of the mouth; shifted toward the ball
         (its predicted crossing of the guard line when it comes at goal, else toward the ball-goal-centre line) by a
-        weight w that grows as the ball gets closer (gk_far_m -> gk_near_m from the goal centre) or sooner (time to
+        weight w that grows as the ball gets closer (gk_far_m -> gk_near_m from the goal centre, both times gk_commit) or sooner (time to
         the line gk_tgoal_s -> 0.8 s). Before a shot (no crossing predicted) the point sits gk_asym_m * (1 - w)^2 * sin(yaw) toward
         the keeper's backward side: it walks back at ~half its forward speed (max_vx_back), so this evens out the
         time to either post. Clamped to the mouth less gk_edge_m."""
@@ -1954,7 +1960,7 @@ class Brain:
             if T < 3.0:
                 y_aim = y_c
         d = math.hypot(B[0] - self.own_x, B[1])
-        far, near = p["gk_far_m"], p["gk_near_m"]
+        far, near = p["gk_far_m"] * p["gk_commit"], p["gk_near_m"] * p["gk_commit"]
         w = clamp((far - d) / max(1e-3, far - near), 0.0, 1.0)
         if T < math.inf:
             w = max(w, clamp((p["gk_tgoal_s"] - T) / max(1e-3, p["gk_tgoal_s"] - 0.8), 0.0, 1.0))

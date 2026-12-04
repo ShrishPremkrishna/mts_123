@@ -116,8 +116,10 @@ Settled Dec 1 (see "Decided Dec 1" above). Still open:
 3. **Shot** (`shot_vx`, off): leave off unless a floor run shows it scores without stalling at the keeper.
 4. **Which ball for the show**: purple (active, 0.089 m) or orange (Tej's Dec 2 range, 0.103 m). Switch with Ball on
    the camera card, then Pick colour on the still ball under the show lights.
-5. **Keeper strength**: hold `gk_lag_s` 0.35 (Tej's 0.6 was measured while robots froze near the goals from laptop lag,
-   now fixed); re-judge by goals in today's matches before changing it.
+5. **Keeper strength** (owner Dec 3: still too good): play / gallop now have `gk_lag_s` 0.6 (reacts later, was
+   0.35) and `gk_commit` 0.7 (commits later: slides over between 1.54 m and 0.7 m, was 2.2 m and 1.0 m). Not on the
+   floor yet: judge by goals at CODA. Too weak: `gk_commit` toward 1, `gk_lag_s` toward 0.35. Still too strong:
+   `gk_commit` 0.5, then `gk_lag_s` 0.8. Both are settings in the UI, no restage.
 6. **Fence ball near a corner** (Dec 3 audit, code trace): a ball on a side fence within ~0.3-0.5 m of a corner has
    no reachable push stage; the attacker circles or presses it and only the 5 cm corner box makes it stand off.
    Today: the referee moves those balls. Option: treat "no reachable stage" as a corner ball (a clean hold, bigger

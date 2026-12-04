@@ -84,9 +84,9 @@ setting that defaults to off (root causes first; stopgaps only as off-by-default
 - **His fixes:** `gk_lag_s` 0.35 → 0.6 (keeper plays the ball of 0.6 s ago) in play/gallop; and an own-goal speed cap
   (`own_goal_slow_m` 0.6, TUNE `own_goal_vmax` 0.35 m/s, `_own_goal_cap`) for any robot within 0.6 m of its own goal
   line. No sim measurement (floor only).
-- **fc-v1:** `gk_lag_s` **held at 0.35** (owner decision open, DEMO (c)5). Own-goal cap **rejected**: a second way to
+- **fc-v1:** `gk_lag_s` held at 0.35 on Dec 2; **0.6 since Dec 3** with `gk_commit` 0.7 (owner: keeper still too good, DEMO (c)5). Own-goal cap **rejected**: a second way to
   weaken the keeper, and it also slows a robot's own clearances near its goal.
-- **If the keeper is still too strong:** the one knob is `gk_lag_s` (live-settable); his 0.6 is the floor-tried value.
+- **If the keeper is still too strong:** `gk_commit` down (commits later), then `gk_lag_s` up; both live-settable.
 
 ## 6. Stalls by a goal, including the ball dead at the post
 

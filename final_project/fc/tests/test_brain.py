@@ -30,7 +30,7 @@ def run(brain, w_fn, n, params=P, dt=1 / 30):
 
 
 def test_settings_are_few_and_everything_else_is_fixed_tuning():
-    assert len(DEFAULTS) <= 36 and not set(DEFAULTS) & set(TUNE)   # 36: shot_vx (Dec 2)
+    assert len(DEFAULTS) <= 36 and not set(DEFAULTS) & set(TUNE)   # 36: gk_commit (Dec 3)
     assert merged({"max_vx": 0.9})["max_vx"] == 0.9 and merged({})["dribble_close"] == 0.55
 
 
@@ -1062,6 +1062,33 @@ def test_fence_guard_in_decide_with_dribble_preset_near_wall():
     res = run(b, lambda t: world(t, (-0.4, hw - 0.22, math.pi / 2), (0.3, hw - 0.1)), 30, pw)
     assert all(c.vx * math.sin(math.pi / 2) < 0.2 for c, _ in res[5:])
     assert res[-1][1].get("fence") == 1
+
+
+def test_keeper_commits_later_with_a_smaller_gk_commit():
+    """Owner Dec 3 (keeper too good in open play): gk_commit scales the distances between which the keeper slides
+    from the middle onto the ball's line (2.2 m -> 1.0 m). With the play preset's 0.7 (1.54 m -> 0.7 m) it still holds
+    the middle for a still ball 1.6 m out, is partly over at 1.1 m, and is fully on the ball's line at 0.7 m exactly
+    as before; with 1 it is already well over at 1.6 m. Both teams, both sides."""
+    import json
+    from pathlib import Path
+    assert DEFAULTS["gk_commit"] == 1.0 and (TUNE["gk_far_m"], TUNE["gk_near_m"]) == (2.2, 1.0)   # base unchanged
+    preset = json.loads((Path(__file__).resolve().parents[1] / "config" / "presets" / "play.json").read_text())
+    late = dict(gk_commit=preset["gk_commit"])
+    assert late == dict(gk_commit=0.7) and preset["gk_lag_s"] == 0.6
+    for cfg in (BLUE, RED):
+        b = Brain(cfg, WF)
+        s = 1.0 if b.own_x > 0 else -1.0
+        for sy in (1.0, -1.0):
+            def y(d, **kw):   # the guard point's y (toward the ball's side) for a still ball d from our goal centre
+                q = {**P, "gk_asym_m": 0.0, **kw}
+                B = (b.own_x - s * d * math.cos(0.5), sy * d * math.sin(0.5))
+                G, shot = b._gk_target(B, (0.0, 0.0), b.own_x - s * q["goalie_dist"], 0.0, 0.0, q)
+                assert not shot and abs(G[1]) <= WF.goal_width / 2 - q["gk_edge_m"] + 1e-9
+                return sy * G[1]
+            assert abs(y(1.6, **late)) < 1e-9 and y(1.6) > 0.1       # holds the middle; before: over
+            assert 0.0 < y(1.1, **late) < y(1.1) - 0.05                                  # partly over, less than before
+            assert abs(y(0.7, **late) - y(0.7)) < 1e-9 and y(0.7) > 0.1             # close in: the same full cover
+            assert abs(y(1.6, gk_commit=0.0)) < 1e-9                 # 0: no crash, never slides
 
 
 def test_gk_track_holds_the_middle_still_and_aligns_with_a_near_ball():
