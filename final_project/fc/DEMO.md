@@ -88,8 +88,9 @@ Untested changes to check on first use, with troubleshooting: [RUNBOOK "Untested
 4. Red's touchscreen cable (nice to have).
 5. Spare batteries and a charging plan (count packs; fresh pair right before the slot; both stands to re-home after a swap).
 6. Rigid wired overhead camera mount (phone on a data cable straight into the Mac, not the hub) + lighting check under CODA lights (`ballcal`).
-7. **CODA Wi-Fi: the owner's TP-Link router, `TP-Link_03CC`** (owner Dec 3; venue `coda`), eduroam the backup. Not
-   joined from a robot yet: RUNBOOK [Network](RUNBOOK.md#network) steps 1-4 (the owner types the password once).
+7. **CODA Wi-Fi: the owner's TP-Link router by its 5 GHz name `TP-Link_03CC_5G`** (venue `coda`); both robots are on
+   it (Dec 3 18:40). Left: the laptop on it too, then judge the bursty link in play; Stanford Visitor / eduroam if it
+   stutters (RUNBOOK [Network](RUNBOOK.md#network)).
    Backup: **eduroam** (if the personal router fails in the room). Test with one robot (RUNBOOK U21): login
    saved with `net add eduroam --eap ...`, control over Tailscale; pass = no NO LINK pause and `Link` p95 ≤ 120 ms
    over a few minutes of driving, then one short two-robot match. After the demo: `net forget eduroam` on both and

@@ -41,7 +41,7 @@ def config(tmp_path):
 
 def test_venues_file_has_the_demo_order():
     coda = VENUES["venues"]["coda"]
-    assert coda["ssids"] == ["TP-Link_03CC", "TP-Link_03CC_5G", "Stanford Visitor"] and coda["control"] == "lan"
+    assert coda["ssids"] == ["TP-Link_03CC_5G", "Stanford Visitor", "TP-Link_03CC"] and coda["control"] == "lan"
     assert VENUES["venues"]["eduroam"]["ssids"][:2] == ["eduroam", "TP-Link_03CC"]     # the backup, then the router
     assert not [s for v in VENUES["venues"].values() for s in v["ssids"] if "TBD" in s]   # no placeholder left
     assert not re.search(r"pass|psk|secret", json.dumps(VENUES["venues"]), re.I)   # names only: passwords are typed

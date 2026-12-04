@@ -170,22 +170,19 @@ Tailscale is relayed and slower). `fc/run.sh net …` does both robots over ssh 
 [robot/net.sh](robot/net.sh)); venues and their order: [config/venues.json](config/venues.json). Change networks
 before **Ready** (a switching robot loses its link; the bridge holds zero).
 
-**CODA (owner Dec 3): the owner's TP-Link router, SSID `TP-Link_03CC` (venue `coda`); eduroam is the backup.** The
-robots do not know `TP-Link_03CC` yet (they know its 5 GHz name `TP-Link_03CC_5G` from home, and Stanford Visitor).
-1. Power the robots. Each joins a network it knows (Stanford Visitor signs in by itself). `fc/run.sh net status coda`
-   shows where each one is; the laptop reaches them over Tailscale.
-2. **Owner, once** (the only typed step: the password is typed hidden, goes over ssh stdin into a root-only file on
-   each robot, and is never stored in the repo or a log): `fc/run.sh net add "TP-Link_03CC"`. Both robots print
-   `saved … (in range now)`. `not in range here` = the router is off, too far, or the name is spelled differently.
-3. Agent, one robot first: `fc/run.sh net join "TP-Link_03CC" --robots blue`, then `fc/run.sh net status coda --robots
-   blue` must show `TP-Link_03CC` and an address. A wrong password fails here and the robot goes back to the network
-   it was on (repeat step 2). The same for red. Only then `fc/run.sh net prefer coda` (`TP-Link_03CC` 100,
-   `TP-Link_03CC_5G` 90, Stanford Visitor 80: after a reboot the robots come back to the router by themselves).
-4. Laptop on `TP-Link_03CC` too (never "Stanford": it blocks UDP to Visitor robots), then `fc/run.sh camera`: the
-   banner must say `(lan)` for both robots. `(tailscale)` = laptop and robot on different networks: fix before a match.
-5. Router without internet: Tailscale is down, so ssh falls back to `pi@<name>.local` by itself (each command ~3 s
-   slower) and the laptop has no internet either (no agent help from this Mac). Give the router an uplink if the room
-   has an Ethernet port.
+**CODA (Dec 3): the owner's TP-Link router by its 5 GHz name `TP-Link_03CC_5G` (venue `coda`); Stanford Visitor
+and eduroam are the backups.** Both robots are on it since 18:40 (blue 192.168.1.111, red 192.168.1.36; saved from
+home, no password step) and prefer it after a reboot (`TP-Link_03CC_5G` 100, Stanford Visitor 90). The router has
+internet, so Tailscale works on it.
+1. **Laptop on `TP-Link_03CC_5G` too** (never "Stanford": it blocks UDP to Visitor robots), then `fc/run.sh camera`:
+   the banner must say `(lan)` for both robots. `(tailscale)` = laptop and robot on different networks (240 ms average
+   with 1 s spikes measured Dec 3): fix before a match.
+2. Do not move a robot to the 2.4 GHz name `TP-Link_03CC`: red's saved profile for it fails, and the try left red off
+   every network for 5 min before it fell back (Dec 3). To use that name, save it first: `fc/run.sh net add
+   "TP-Link_03CC" --replace` (the owner types the password, hidden).
+3. The room's 5 GHz link is bursty (robot to router, 30 Hz pings, power save off, no loss: between 0 % and 32 % of
+   pings over 50 ms from one half minute to the next, stalls of 250-420 ms in the bad ones). If robots stutter in
+   play: `fc/run.sh net up visitor` and the laptop on Stanford Visitor, or eduroam (below).
 
 Wrong network later: `fc/run.sh net up coda` (~10–30 s). Change networks before **Ready**.
 
